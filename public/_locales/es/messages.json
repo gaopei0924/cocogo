@@ -1,9 +1,9 @@
 {
   "app_name": {
-    "message": "KISS Traductor"
+    "message": "Cocogo"
   },
   "app_description": {
-    "message": "Una extensión de traducción bilingüe minimalista que admite la traducción de páginas web, selección de texto y subtítulos de video."
+    "message": "Lectura bilingüe: una línea en el idioma original y otra traducida, para que por fin termines ese libro entero."
   },
   "translate_selection": {
     "message": "Traducir \"%s\""

@@ -106,8 +106,10 @@ export default function Options() {
 
           // 循环轮询 8 次 (共 8 秒) 后判定为连接油猴后台超时
           if (++i > 8) {
+            // 该提示渲染于 SettingProvider 之外（useI18n 依赖 useSetting，此处不可用），
+            // 故沿用中英双语内联文案，仅品牌名走构建期环境变量。
             setError(
-              "Time out. Please confirm whether to install or enable KISS Translator GreaseMonkey script? 连接超时，请检查是否安装或启用简约翻译油猴脚本。"
+              `Time out. Please confirm whether to install or enable ${process.env.REACT_APP_NAME} GreaseMonkey script? 连接超时，请检查是否安装或启用${process.env.REACT_APP_NAME_CN}油猴脚本。`
             );
             return;
           }
@@ -136,7 +138,7 @@ export default function Options() {
         <Divider>
           <Link
             href={process.env.REACT_APP_HOMEPAGE}
-          >{`KISS Translator v${process.env.REACT_APP_VERSION}`}</Link>
+          >{`${process.env.REACT_APP_NAME} v${process.env.REACT_APP_VERSION}`}</Link>
         </Divider>
         <Alert severity="error">{error}</Alert>
         <Stack spacing={2}>

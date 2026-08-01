@@ -71,7 +71,10 @@ export default function Layout() {
         </Box>
 
         {/* 右侧主设置面板内容渲染区域 (使用 react-router-dom 的 Outlet 渲染子路由) */}
-        <Box component="main" sx={{ flex: 1, p: 2, width: "100%" }}>
+        <Box
+          component="main"
+          sx={{ flex: 1, p: { xs: 2, md: 3 }, width: "100%" }}
+        >
           {latestVersion && (
             <Alert severity="warning" sx={{ mb: 2 }}>
               {i18n("version_warning")

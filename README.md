@@ -194,3 +194,37 @@ window.dispatchEvent(new CustomEvent("kiss_translator", {detail: { action: "togg
 一个面向开发者的 AI 模型 API 中转与聚合平台，支持 OpenAI、Claude、Gemini、DeepSeek、GLM 等多家大模型。
 </a>
 </p>
+
+## 授權 / License
+
+本專案（Cocogo）以 **GNU General Public License v3.0（GPL-3.0-only）** 授權釋出。授權全文見 [`LICENSE`](LICENSE)。
+
+**衍生自 KISS Translator**
+
+Cocogo 是 [KISS Translator](https://github.com/fishjar/kiss-translator) 的修改版（衍生作品），原作者為 **Gabe \<yugang2002@gmail.com\>**。
+
+```
+Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
+Copyright (C) 2026 Cocogo（僅就修改部分）
+```
+
+Cocogo 並非原創作品，原始設計與絕大部分實作均出自原作者及 KISS Translator 的貢獻者，謹此致謝。修改起始日期為 **2026-07-30**，完整的修改項目清單、著作權聲明與無擔保聲明請見 [`NOTICE`](NOTICE)。
+
+**原始碼取得**
+
+- 本作品原始碼：`<SOURCE_REPO_URL>`
+- 上游原版原始碼：<https://github.com/fishjar/kiss-translator>
+
+依 GPL-3.0 之要求，任何取得本作品二進位版本的使用者，均可自上述網址取得完整且對應的原始碼。
+
+**無擔保聲明**
+
+本程式係基於「現狀」（AS IS）提供，**不附任何形式之擔保**，包括但不限於可售性及特定用途適用性之默示擔保。本程式之品質與效能風險全部由您自行承擔。詳見 [`LICENSE`](LICENSE) 第 15、16、17 條。
+
+**第三方授權**
+
+本專案使用之第三方相依套件另有其各自的授權條款（MIT、Apache-2.0、BSD、ISC 等），摘要與條文全文請見 [`public/THIRD-PARTY-LICENSES.txt`](public/THIRD-PARTY-LICENSES.txt)。
+
+**商標**
+
+GPL-3.0 未授予任何商標權。「KISS Translator」為原專案名稱，本專案引用該名稱僅為標示來源與歸屬，不代表原作者對 Cocogo 有任何背書、贊助或關聯。

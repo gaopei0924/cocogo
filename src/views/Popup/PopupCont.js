@@ -610,7 +610,7 @@ export default function PopupCont({
             variant="text"
             onClick={() => {
               window.open(
-                "https://github.com/fishjar/kiss-translator#%E8%B5%9E%E8%B5%8F",
+                "https://github.com/gaopei0924/cocogo-rules#support",
                 "_blank"
               );
             }}

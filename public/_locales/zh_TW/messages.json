@@ -1,9 +1,9 @@
 {
   "app_name": {
-    "message": "簡約翻譯"
+    "message": "Cocogo"
   },
   "app_description": {
-    "message": "一個簡約的雙語對照翻譯擴充功能，支持網頁、劃詞、影片字幕翻譯等功能，支持多種翻譯服務及 AI 翻譯接口，擁有豐富靈活的自定義選項。"
+    "message": "雙語對照閱讀：原文一行、譯文一行，陪你把整本原文書讀完。支援網頁、選字翻譯與影片字幕。"
   },
   "translate_selection": {
     "message": "翻譯 \"%s\""

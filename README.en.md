@@ -194,3 +194,37 @@ window.dispatchEvent(new CustomEvent("kiss_translator", {detail: { action: "togg
 An AI model API relay and aggregation platform for developers, supporting multiple large models such as OpenAI, Claude, Gemini, DeepSeek, and GLM.
 </a>
 </p>
+
+## License
+
+This project (Cocogo) is released under the **GNU General Public License v3.0 (GPL-3.0-only)**. The full text is in [`LICENSE`](LICENSE).
+
+**Derived from KISS Translator**
+
+Cocogo is a modified version (derivative work) of [KISS Translator](https://github.com/fishjar/kiss-translator), originally authored by **Gabe \<yugang2002@gmail.com\>**.
+
+```
+Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
+Copyright (C) 2026 Cocogo (modifications only)
+```
+
+Cocogo is not an original work: the original design and the overwhelming majority of the implementation are the work of the original author and the KISS Translator contributors, with thanks. Modifications began on **2026-07-30**; the complete list of modifications, the copyright notice and the warranty disclaimer are in [`NOTICE`](NOTICE).
+
+**Obtaining the source code**
+
+- Source for this work: `<SOURCE_REPO_URL>`
+- Upstream original source: <https://github.com/fishjar/kiss-translator>
+
+As required by the GPL-3.0, anyone who receives a binary of this work can obtain the complete, corresponding source code from the location above.
+
+**No warranty**
+
+This program is distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. The entire risk as to the quality and performance of the program is with you. See sections 15, 16 and 17 of [`LICENSE`](LICENSE).
+
+**Third-party licenses**
+
+Third-party dependencies used by this project are covered by their own licenses (MIT, Apache-2.0, BSD, ISC and others). A summary together with the full license texts is provided in [`public/THIRD-PARTY-LICENSES.txt`](public/THIRD-PARTY-LICENSES.txt).
+
+**Trademarks**
+
+The GPL-3.0 grants no trademark rights. "KISS Translator" is the name of the upstream project; it is referenced here solely to identify the origin of and attribution for this work, and does not imply any endorsement, sponsorship, or affiliation on the part of the original author.

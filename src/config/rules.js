@@ -3,7 +3,7 @@
  * @description 网页翻译规则相关的配置参数。定义匹配选择器、翻译时机、段落切分、生词高亮策略以及兜底和内置的定制网站翻译规则。
  */
 
-import { OPT_TRANS_MICROSOFT } from "./api";
+import { OPT_TRANS_OPENAI } from "./api";
 import { OPT_STYLE_NONE } from "./styles";
 
 // --- 规则模式关键字 ---
@@ -121,9 +121,9 @@ export const GLOBLA_RULE = {
   blockSelector: "",
   terms: "",
   aiTerms: "",
-  apiSlug: OPT_TRANS_MICROSOFT, // 默认采用微软翻译
+  apiSlug: OPT_TRANS_OPENAI, // 默认采用 OpenAI（可在设置页随时切换引擎）
   fromLang: "auto", // 默认自动识别原文语言
-  toLang: "zh-CN", // 默认翻译为简体中文
+  toLang: "zh-TW", // 默认翻译为繁体中文（台湾）
   textStyle: OPT_STYLE_NONE, // 默认译文不加额外线条/高亮背景
   transOpen: "false", // 默认不自动开始翻译网页 (需要手动点击或快捷键)
   // bgColor: DEFAULT_COLOR, // 译文颜色 (作废)
@@ -208,6 +208,20 @@ const RULES_MAP = {
     autoScan: `false`,
     selector: `h1, h2, h3, h4, h5, h6, .markdown-body li, p, dd, blockquote, figcaption, label, legend, .user-profile-bio>div, [data-testid="results-list"] .search-match, .Subhead-description, [class^="prc-SelectPanel-Subtitle-"], [class^="prc-ActionList-ItemLabel-"], [role="dialog"] .overflow-auto, .h4, .repos-list-description, .discussion-title, [class*="PinnedIssue-module__Link"] span, .js-wiki-sidebar-page-container :is(.Truncate-text, .Link--primary)`,
     ignoreSelector: `button, p.pinned-item-desc+p`,
+  },
+
+  // === Kobo 电子书 Web Reader ===
+  // 让 Kobo 网页阅读器（kobo.com 登入后在线阅读）的原文书内文逐段双语翻译。
+  // apiSlug / toLang 未列出 → 继承全局（OpenAI + zh-TW）。
+  // TODO(POC): selector / pattern 为暂定值，待用真书按 F12 确认后收窄；
+  //   确认阅读器专属网址后，把 pattern 收窄到该路径，并将 transOpen 设为 "true" 以进书自动翻译。
+  "*.kobo.com, kobo.com, read.kobobooks.com": {
+    selector: `p, h1, h2, h3, h4, h5, h6, blockquote, li, figcaption`,
+    keepSelector: `code, cite, a:has(code)`,
+    ignoreSelector: `button, nav, header, footer, [role='navigation'], [role='toolbar'], [aria-hidden='true']`,
+    autoScan: `false`,
+    hasShadowroot: `true`,
+    selectStyle: `-webkit-line-clamp: unset; max-height: none; height: auto;`,
   },
 };
 

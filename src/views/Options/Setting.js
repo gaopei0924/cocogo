@@ -30,6 +30,7 @@ import {
   MSG_UPDATE_CSP,
   DEFAULT_HTTP_TIMEOUT,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
+  SYNC_FILE_PREFIX,
 } from "../../config";
 import { useShortcut } from "../../hooks/Shortcut";
 import ShortcutInput from "./ShortcutInput";
@@ -207,7 +208,7 @@ export default function Settings() {
           <DownloadButton
             handleData={() => JSON.stringify(setting, null, 2)}
             text={i18n("export")}
-            fileName={`kiss-setting_v2_${Date.now()}.json`}
+            fileName={`${SYNC_FILE_PREFIX}-setting_v2_${Date.now()}.json`}
           />
         </Stack>
 

@@ -111,12 +111,59 @@ const apiListControlSx = {
   flex: `0 0 ${API_LIST_CONTROL_SIZE}px`,
 };
 
-const EPHONEAI_MODELS = [
-  "gpt-5.4-mini",
-  "gpt-5.4-nano",
+// Gemini 原生接口与 OpenAI 兼容接口共用同一份模型建议
+const GEMINI_MODEL_SUGGESTIONS = [
+  "gemini-3.1-pro-preview",
   "gemini-3.1-flash-lite-preview",
-  "grok-4.20-beta-0309-non-reasoning",
+  "gemini-2.5-pro",
+  "gemini-2.5-flash",
+  "gemini-2.0-flash",
 ];
+
+// 各 AI 服务的内置模型建议清单：无需先填 Key 即可直接下拉选择最新模型；
+// 聚焦输入框后还会自动拉取服务商的实时模型列表（modelListUrl）合并展示。
+const BUILTIN_MODEL_SUGGESTIONS = {
+  // 以下均为 2026-07 经官方文档核实存在的模型 ID（developers.openai.com/api/docs/models）
+  [OPT_TRANS_OPENAI]: [
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-4o-mini",
+  ],
+  [OPT_TRANS_CLAUDE]: [
+    "claude-fable-5",
+    "claude-sonnet-5",
+    "claude-opus-4-8",
+    "claude-haiku-4-5-20251001",
+  ],
+  [OPT_TRANS_GEMINI]: GEMINI_MODEL_SUGGESTIONS,
+  [OPT_TRANS_GEMINI_2]: GEMINI_MODEL_SUGGESTIONS,
+  [OPT_TRANS_DEEPSEEK]: ["deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"],
+  [OPT_TRANS_OPENROUTER]: [
+    "openai/gpt-5.5",
+    "openai/gpt-5.4-mini",
+    "openai/gpt-4o-mini",
+    "anthropic/claude-sonnet-5",
+    "google/gemini-2.5-flash",
+    "deepseek/deepseek-chat",
+  ],
+  [OPT_TRANS_OLLAMA]: ["llama3.1", "qwen3", "gemma3"],
+  [OPT_TRANS_SILICONFLOW]: ["Pro/zai-org/GLM-4.7", "deepseek-ai/DeepSeek-V3"],
+  [OPT_TRANS_ZAI]: ["glm-5.1", "glm-4.7"],
+  [OPT_TRANS_XIAOMIMIMO]: ["mimo-v2.5-pro"],
+  [OPT_TRANS_ALIYUNBAILIAN]: ["qwen-plus", "qwen-turbo", "qwen-max"],
+  [OPT_TRANS_CEREBRAS]: ["gpt-oss-120b"],
+  [OPT_TRANS_OPENCODEGO]: ["deepseek-v4-flash"],
+  [OPT_TRANS_EPHONEAI]: [
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gemini-3.1-flash-lite-preview",
+    "grok-4.20-beta-0309-non-reasoning",
+  ],
+};
 
 // Keep icon paths tied to apiType because apiName is user editable.
 const API_ICON_FILES = {
@@ -524,8 +571,12 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
   );
 
   const allModelOptions = useMemo(() => {
-    const baseOptions = apiType === OPT_TRANS_EPHONEAI ? EPHONEAI_MODELS : [];
-    return Array.from(new Set([...baseOptions, ...modelOptions]));
+    // 实时拉取成功后，以服务商返回的真实模型列表为准（用户 Key 实际可用的模型，
+    // 避免从静态建议中选到不存在的型号导致 404）；未拉取前退回内置建议清单。
+    if (modelOptions.length > 0) {
+      return modelOptions;
+    }
+    return BUILTIN_MODEL_SUGGESTIONS[apiType] || [];
   }, [apiType, modelOptions]);
 
   const modelListHelperText = useMemo(() => {
@@ -1632,7 +1683,7 @@ export default function Apis() {
           <br />
           {i18n("about_api_3")}
           <Link
-            href="https://github.com/fishjar/kiss-translator/blob/master/custom-api_v2.md"
+            href="https://github.com/gaopei0924/cocogo-rules/blob/main/custom-api_v2.md"
             target="_blank"
           >
             {i18n("goto_custom_api_example")}

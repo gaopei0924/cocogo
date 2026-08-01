@@ -18,6 +18,7 @@ import {
   OPT_HIGHLIGHT_WORDS_DISABLE,
   OPT_SPLIT_PARAGRAPH_ALL,
   OPT_HIGHLIGHT_WORDS_ALL,
+  SYNC_FILE_PREFIX,
 } from "../../config";
 import { useState, useEffect, useMemo } from "react";
 import { useI18n } from "../../hooks/I18n";
@@ -1152,7 +1153,7 @@ function UserRules({ subRules, rules }) {
         <DownloadButton
           handleData={() => JSON.stringify([...rules.list], null, 2)}
           text={i18n("export")}
-          fileName={`kiss-rules_v2_${Date.now()}.json`}
+          fileName={`${SYNC_FILE_PREFIX}-rules_v2_${Date.now()}.json`}
         />
 
         <ShareButton

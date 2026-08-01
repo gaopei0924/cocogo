@@ -575,7 +575,7 @@ Object.entries(OPT_LANGS_TO_SPEC).forEach(([t, m]) => {
   OPT_LANGS_TO_CODE[t] = specToCode(m);
 });
 
-export const defaultNobatchPrompt = `You are a professional, authentic machine translation engine.`;
+export const defaultNobatchPrompt = `You are a professional literary translator. Produce natural, fluent, idiomatic translations that preserve the author's tone, register, and readability — never stiff or word-for-word. When translating to Chinese, output Traditional Chinese using Taiwan conventions and vocabulary (臺灣繁體中文用語).`;
 export const defaultNobatchUserPrompt = `# Context
 Title: ${INPUT_PLACE_TITLE}
 Description: ${INPUT_PLACE_DESCRIPTION}
@@ -612,6 +612,7 @@ Rules:
 6.  Apply the specified tone to the translation.
 7.  Detect sourceLanguage for each segment.
 8.  Return empty or unchanged inputs as is.
+9.  Style: Produce natural, fluent, idiomatic prose that preserves the source's tone and literary quality; avoid stiff, word-for-word output. When targetLanguage is Chinese (zh-TW), output Traditional Chinese using Taiwan conventions and vocabulary (臺灣繁體中文用語).
 
 Example:
 Input: {"targetLanguage":"zh-CN","segments":[{"id":1,"text":"A <b>React</b> component."}],"glossary":{"component":"组件","React":""}}
@@ -954,7 +955,7 @@ const defaultApiOpts = {
     ...defaultApi,
     url: "https://api.openai.com/v1/chat/completions",
     modelListUrl: "https://api.openai.com/v1/models",
-    model: "gpt-4",
+    model: "gpt-5.4-mini",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_GEMINI]: {
@@ -975,7 +976,7 @@ const defaultApiOpts = {
     ...defaultApi,
     url: "https://api.anthropic.com/v1/messages",
     modelListUrl: "https://api.anthropic.com/v1/models",
-    model: "claude-3-haiku-20240307",
+    model: "claude-haiku-4-5-20251001",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_CLOUDFLAREAI]: {
@@ -993,7 +994,7 @@ const defaultApiOpts = {
     ...defaultApi,
     url: "https://openrouter.ai/api/v1/chat/completions",
     modelListUrl: "https://openrouter.ai/api/v1/models",
-    model: "openai/gpt-4o",
+    model: "openai/gpt-4o-mini",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_CUSTOMIZE]: {

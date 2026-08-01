@@ -19,6 +19,39 @@ import { trySyncRules } from "./sync";
 import { kissLog } from "./log";
 
 /**
+ * 遠端訂閱規則中禁止攜帶的可執行腳本欄位。
+ * 這些欄位會被 Sval 直譯器實際執行（見 libs/translator.js），
+ * 若允許來自遠端，等同讓訂閱來源持有者在使用者造訪的任何網頁執行任意 JS。
+ */
+const REMOTE_FORBIDDEN_SCRIPT_KEYS = [
+  "injectJs",
+  "transStartHook",
+  "transEndHook",
+];
+
+/**
+ * 剝除遠端訂閱規則中的可執行腳本欄位。
+ *
+ * 安全邊界：只信任使用者本機輸入的個人規則可攜帶腳本；任何經由網路取得的規則
+ * 一律視為不可信資料。同時滿足 Chrome MV3 對「以直譯器執行遠端取得指令」的禁止規定。
+ *
+ * @param {object|null} rule 由遠端訂閱來源取得並比對成功的規則物件
+ * @returns {object|null} 已剝除腳本欄位的新規則物件（不變更傳入物件）
+ */
+function sanitizeRemoteRule(rule) {
+  if (!rule) {
+    return rule;
+  }
+
+  // 以空字串覆寫而非 delete：下游 mergeRules 以 `?.trim()` 判斷是否覆蓋，
+  // 空字串會被視為「未設定」而繼續繼承，行為與使用者未填寫完全一致。
+  return {
+    ...rule,
+    ...Object.fromEntries(REMOTE_FORBIDDEN_SCRIPT_KEYS.map((key) => [key, ""])),
+  };
+}
+
+/**
  * 差分合并 CSS 选择器。
  * 支持用户使用 “+” 号前缀在默认/基准选择器上追加自定义选择器，
  * 以及使用 “-” 号前缀从基准选择器中剔除某些被误伤的默认选择器。
@@ -205,7 +238,13 @@ export const matchRule = async (href, { injectRules, subrulesList }) => {
       const selectedSub = subrulesList.find((item) => item.selected);
       if (selectedSub?.url) {
         const subRules = await loadOrFetchSubRules(selectedSub.url);
-        matchedSubRule = findMatchingRule(subRules, href);
+        // 🔒 安全邊界：遠端訂閱規則一律剝除可執行腳本欄位。
+        //    這些欄位原本會被 Sval 直譯器執行 (translator.js 的 transStartHook /
+        //    transEndHook / injectJs)，等同讓訂閱來源的持有者在使用者造訪的任何網頁
+        //    執行任意 JS —— 既是重大資安風險，也逐字命中 Chrome MV3 對
+        //    「以直譯器執行遠端取得的指令（即使以資料形式取得）」的禁止規定。
+        //    使用者自行在本機輸入的個人規則不受影響。
+        matchedSubRule = sanitizeRemoteRule(findMatchingRule(subRules, href));
         // If the matched subscribed rule is disabled by user for this source, ignore it
         try {
           const disabled = await getDisabledSubRules(selectedSub.url);

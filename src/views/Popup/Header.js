@@ -41,10 +41,20 @@ export default function Header({ onClose, toggleTab, openSeparateWindow }) {
           sx={{
             userSelect: "none",
             WebkitUserSelect: "none",
-            fontWeight: "bold",
+            fontWeight: 700,
+            fontSize: 15,
+            display: "flex",
+            alignItems: "baseline",
+            gap: 0.75,
           }}
         >
-          {`${process.env.REACT_APP_NAME} v${process.env.REACT_APP_VERSION}`}
+          {process.env.REACT_APP_NAME}
+          <Typography
+            component="span"
+            sx={{ fontSize: 11, fontWeight: 500, color: "text.secondary" }}
+          >
+            {`v${process.env.REACT_APP_VERSION}`}
+          </Typography>
         </Typography>
       </Stack>
 

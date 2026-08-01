@@ -15,7 +15,7 @@ export default function ContentFab({
   fabConfig: { x: fabX, y: fabY, fabClickAction = 0 } = {},
   processActions,
 }) {
-  const fabWidth = 40; // 悬浮球的固定宽度 40px
+  const fabWidth = 44; // 悬浮球的固定宽度 44px（满足最小可触控目标 44x44）
   const windowSize = useWindowSize();
   const [moved, setMoved] = useState(false); // 标记是否发生了拖动
 
@@ -64,7 +64,13 @@ export default function ContentFab({
           onStart={handleStart}
           onMove={handleMove}
           handler={
-            <Fab size="small" color="primary" onClick={handleClick}>
+            <Fab
+              size="small"
+              color="primary"
+              onClick={handleClick}
+              aria-label="Toggle translation"
+              sx={{ width: fabWidth, height: fabWidth }}
+            >
               <TranslateIcon
                 sx={{
                   width: 24,

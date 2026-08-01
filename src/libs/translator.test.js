@@ -254,9 +254,9 @@ describe("Translator rule styles", () => {
       <main id="root">
         <h3>
           <a href="/discussion/1">How to fix playback buttons?</a>
-          <kiss-translator class="kiss-translator-wrapper notranslate">
-            <font lang="zh-CN" class="kiss-translator-inner">Existing translation</font>
-          </kiss-translator>
+          <cocogo-t class="cocogo-wrapper notranslate">
+            <font lang="zh-CN" class="cocogo-inner">Existing translation</font>
+          </cocogo-t>
         </h3>
       </main>
     `;
@@ -289,10 +289,10 @@ describe("Translator rule styles", () => {
       <main id="root">
         <h3>
           <a href="/discussion/1">How to fix playback buttons?</a>
-          <kiss-translator class="kiss-translator-wrapper notranslate">
+          <cocogo-t class="cocogo-wrapper notranslate">
             <br>
-            <font lang="zh-CN" class="kiss-translator-inner">Existing translation</font>
-          </kiss-translator>
+            <font lang="zh-CN" class="cocogo-inner">Existing translation</font>
+          </cocogo-t>
         </h3>
       </main>
     `;
@@ -327,13 +327,13 @@ describe("Translator rule styles", () => {
     document.body.innerHTML = `
       <main id="root">
         <h3>
-          <kiss-translator class="kiss-translator-wrapper notranslate">
+          <cocogo-t class="cocogo-wrapper notranslate">
             <br hidden>
-            <font lang="zh-CN" class="kiss-translator-inner">Existing translation</font>
-            <template class="kiss-translator-backup">
+            <font lang="zh-CN" class="cocogo-inner">Existing translation</font>
+            <template class="cocogo-backup">
               <a href="/discussion/1">How to fix playback buttons?</a>
             </template>
-          </kiss-translator>
+          </cocogo-t>
         </h3>
       </main>
     `;
@@ -364,7 +364,7 @@ describe("Translator rule styles", () => {
     document.body.innerHTML = `
       <main id="root">
         <div id="page-host">Page content</div>
-        <div id="kiss-translator-fab">
+        <div id="cocogo-fab">
           <div id="plugin-child">Plugin content</div>
         </div>
       </main>

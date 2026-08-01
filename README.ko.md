@@ -194,3 +194,37 @@ window.dispatchEvent(new CustomEvent("kiss_translator", {detail: { action: "togg
 개발자를 위한 AI 모델 API 중계 및 통합 플랫폼으로, OpenAI, Claude, Gemini, DeepSeek, GLM 등 다양한 대형 모델을 지원합니다.
 </a>
 </p>
+
+## 라이선스 / License
+
+본 프로젝트(Cocogo)는 **GNU General Public License v3.0(GPL-3.0-only)** 로 배포됩니다. 전문은 [`LICENSE`](LICENSE) 파일을 참조하십시오.
+
+**KISS Translator 파생 저작물**
+
+Cocogo는 [KISS Translator](https://github.com/fishjar/kiss-translator)의 수정판(파생 저작물)이며, 원저작자는 **Gabe \<yugang2002@gmail.com\>** 입니다.
+
+```
+Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
+Copyright (C) 2026 Cocogo (수정 부분에 한함)
+```
+
+Cocogo는 독창적인 저작물이 아닙니다. 원래의 설계와 구현의 대부분은 원저작자와 KISS Translator 기여자들의 작업이며, 이에 깊이 감사드립니다. 수정 시작일은 **2026-07-30** 이며, 전체 수정 항목 목록과 저작권 표시, 무보증 조항은 [`NOTICE`](NOTICE) 에 기재되어 있습니다.
+
+**소스 코드 입수 방법**
+
+- 본 저작물의 소스 코드: `<SOURCE_REPO_URL>`
+- 상위 원본 소스 코드: <https://github.com/fishjar/kiss-translator>
+
+GPL-3.0의 요구에 따라, 본 저작물의 바이너리를 받은 사람은 누구든 위 주소에서 완전하고 대응하는 소스 코드를 입수할 수 있습니다.
+
+**무보증 고지**
+
+본 프로그램은 "있는 그대로(AS IS)" 제공되며 **어떠한 형태의 보증도 제공되지 않습니다**. 상품성 및 특정 목적 적합성에 대한 묵시적 보증도 포함되지 않습니다. 프로그램의 품질과 성능에 관한 모든 위험은 사용자가 부담합니다. 자세한 내용은 [`LICENSE`](LICENSE) 의 제15조, 제16조, 제17조를 참조하십시오.
+
+**서드파티 라이선스**
+
+본 프로젝트가 사용하는 서드파티 의존 패키지에는 각각 고유한 라이선스(MIT, Apache-2.0, BSD, ISC 등)가 적용됩니다. 목록과 라이선스 전문은 [`public/THIRD-PARTY-LICENSES.txt`](public/THIRD-PARTY-LICENSES.txt) 에 수록되어 있습니다.
+
+**상표**
+
+GPL-3.0은 어떠한 상표권도 부여하지 않습니다. "KISS Translator"는 상위 프로젝트의 명칭이며, 본 프로젝트에서 해당 명칭을 언급하는 것은 출처와 귀속을 밝히기 위한 목적일 뿐입니다. 이는 원저작자가 Cocogo를 보증, 후원하거나 제휴 관계에 있음을 의미하지 않습니다.

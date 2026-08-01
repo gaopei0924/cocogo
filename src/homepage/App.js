@@ -30,7 +30,7 @@ import ThemeProvider from "@mui/material/styles/ThemeProvider";
 import Tooltip from "@mui/material/Tooltip";
 import Typography from "@mui/material/Typography";
 import useMediaQuery from "@mui/material/useMediaQuery";
-import { homepageContent, languageOptions } from "./content";
+import { BRAND_NAME, homepageContent, languageOptions } from "./content";
 import { getHomepageTheme, getHomepageTokens } from "./theme";
 import { useHomepageSettings } from "./useHomepageSettings";
 
@@ -56,7 +56,7 @@ function LogoMark({ tokens }) {
     <Box
       component="img"
       src="images/logo192.png"
-      alt="KISS Translator"
+      alt={BRAND_NAME}
       sx={{
         width: { xs: 34, sm: 38 },
         height: { xs: 34, sm: 38 },
@@ -94,7 +94,7 @@ function Header({
         <LogoMark tokens={tokens} />
         <Box sx={{ minWidth: 0 }}>
           <Typography variant="h6" sx={{ fontWeight: 760, lineHeight: 1 }}>
-            KISS Translator
+            {BRAND_NAME}
           </Typography>
           <Typography
             variant="caption"
@@ -526,8 +526,8 @@ function Ecosystem({ content, tokens }) {
       />
       <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
         {[
-          "kiss-worker",
-          "kiss-rules",
+          "cocogo-sync",
+          "cocogo-rules",
           "WebDAV",
           "Hooks",
           "Streaming",

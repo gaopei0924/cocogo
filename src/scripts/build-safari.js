@@ -12,7 +12,7 @@ async function main() {
 
   const ProjectName = "Kiss Translator";
   const AppCategory = "public.app-category.productivity";
-  const Identifier = "com.fishjar.kiss-translator";
+  const Identifier = "io.github.gaopei0924.cocogo";
   const DevelopmentTeam = process.env.DEVELOPMENT_TEAM;
   const DistPath = "build";
 

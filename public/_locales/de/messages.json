@@ -1,9 +1,9 @@
 {
   "app_name": {
-    "message": "KISS Übersetzer"
+    "message": "Cocogo"
   },
   "app_description": {
-    "message": "Eine minimalistische zweisprachige Übersetzungserweiterung, die Webseiten-, Textauswahl- und Videountertitel-Übersetzung unterstützt."
+    "message": "Zweisprachig lesen: eine Zeile Original, eine Zeile Übersetzung – so schaffst du endlich ein ganzes Buch im Original."
   },
   "translate_selection": {
     "message": "\"%s\" übersetzen"

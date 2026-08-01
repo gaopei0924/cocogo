@@ -8,7 +8,7 @@ import {
   OPT_DICT_BING,
   OPT_SUG_YOUDAO,
   DEFAULT_HTTP_TIMEOUT,
-  OPT_TRANS_MICROSOFT,
+  OPT_TRANS_OPENAI,
   DEFAULT_API_LIST,
 } from "./api";
 import {
@@ -37,18 +37,24 @@ export const TRANS_NEWLINE_LENGTH = 20; // 文本被认定为需要单独换行�
 
 // 默认不参与整页翻译的网站黑名单 (例如翻译工具本身、特定系统页，避免死循环翻译)
 export const DEFAULT_BLACKLIST = [
-  "https://fishjar.github.io/kiss-translator/options.html",
+  // 走环境变量而非写死：确保挡掉的是「本产品自己的」线上设定页，
+  // 否则换品牌后会变成挡上游的页面、自家设定页反而会被翻译（无限循环）。
+  process.env.REACT_APP_OPTIONSPAGE,
   "https://translate.google.com",
   "https://www.deepl.com/translator",
-];
+].filter(Boolean);
 export const DEFAULT_CSPLIST = []; // 默认禁用 CSP 安全策略的网址列表
 export const DEFAULT_ORILIST = ["https://dict.youdao.com"]; // 默认在跨域请求中需要重写 Origin 请求头的域名
 
 // --- 配置同步设置 ---
-export const OPT_SYNCTYPE_WORKER = "KISS-Worker"; // 自建 Cloudflare Worker 同步方案
+// ⚠️ 此值同时是下拉选单的显示文字与存进 setting 的值（原设计两者共用同一字串）。
+//    改动等同变更既有使用者已存的 syncType 值 —— 本 fork 尚未对外发布，故可安全更名。
+export const OPT_SYNCTYPE_WORKER = "Cocogo Sync"; // 自建 Cloudflare Worker 同步方案
 export const OPT_SYNCTYPE_WEBDAV = "WebDAV"; // 通用 WebDAV 网盘同步方案
 export const OPT_SYNCTYPE_GIST = "GitHub Gist"; // GitHub Gist 同步方案
-export const OPT_SYNCTOKEN_PERFIX = "kt_"; // 自建同步服务的 Token 前缀
+// 分享字串的格式前缀（`<前缀><base64 设定>`）。写入与读取两侧都引用此常量，
+// 故改动是原子的；但它是**资料格式契约** —— 上线后改动会让旧分享字串无法汇入。
+export const OPT_SYNCTOKEN_PERFIX = "cg_"; // 自建同步服务的 Token 前缀
 export const OPT_SYNCTYPE_ALL = [
   OPT_SYNCTYPE_WORKER,
   OPT_SYNCTYPE_WEBDAV,
@@ -76,7 +82,7 @@ export const DEFAULT_INPUT_SHORTCUT = ["AltLeft", "KeyI"]; // 触发输入框翻
 export const DEFAULT_INPUT_RULE = {
   transOpen: true, // 是否开启输入框翻译功能
   blacklist: "", // 禁用输入框翻译的域名列表
-  apiSlug: OPT_TRANS_MICROSOFT, // 默认使用的翻译服务 API 标识
+  apiSlug: OPT_TRANS_OPENAI, // 默认使用的翻译服务 API 标识
   fromLang: "auto", // 默认自动检测输入源语言
   toLang: "en", // 默认翻译目标语言为英文
   triggerShortcut: DEFAULT_INPUT_SHORTCUT, // 快捷键组合
@@ -113,7 +119,7 @@ export const DEFAULT_TRANBOX_SHORTCUT = ["AltLeft", "KeyS"]; // 呼出划词翻�
 export const DEFAULT_TRANBOX_SETTING = {
   transOpen: true, // 是否启用划词翻译功能
   blacklist: "", // 划词翻译禁用的域名列表
-  apiSlugs: [OPT_TRANS_MICROSOFT], // 启用的翻译 API (支持多选)
+  apiSlugs: [OPT_TRANS_OPENAI], // 启用的翻译 API (支持多选)
   singleWordNoTrans: false, // 划词为单个单词时是否仅查询词典，不请求整句翻译服务
   fromLang: "auto",
   toLang: "zh-CN",
@@ -156,7 +162,7 @@ export const OPT_ENHANCE_MOBILE_OFF = "mobile_off"; // 移动端浏览器中默�
 // --- 字幕翻译核心配置 ---
 export const DEFAULT_SUBTITLE_SETTING = {
   enabled: true, // 是否自动开启视频字幕翻译功能
-  apiSlug: OPT_TRANS_MICROSOFT, // 默认的字幕翻译接口 (使用微软翻译)
+  apiSlug: OPT_TRANS_OPENAI, // 默认的字幕翻译接口（改用 OpenAI：微软免费端点为共享额度，长期处于 429 限流）
   segSlug: "-", // 智能 AI 断句/字幕合并的算法选择 ("-" 表示禁用 AI 段落合并)
   forceSubtitleRetranslate: false, // AI 断句服务与翻译服务不同时，是否强制使用翻译服务重翻译文
   chunkLength: 2000, // 触发 AI 翻译的单包最大字幕字符数
@@ -165,7 +171,7 @@ export const DEFAULT_SUBTITLE_SETTING = {
   preTrans: 90, // 字幕翻译提前发送的时长 (毫秒)，防止接口网络延迟导致字幕不同步
   throttleTrans: 30, // 节流延迟：两次翻译请求的最小时间间隔 (毫秒)
   // fromLang: "en",
-  toLang: "zh-CN", // 字幕译文的目标语言
+  toLang: "zh-TW", // 字幕译文的目标语言（繁体中文）
   isBilingual: true, // 字幕是否启用双语对照显示
   displayOrder: "original-first", // 字幕双语显示顺序：原文在前或译文在前
   blurTranslation: false, // 是否模糊显示译文 (用于听力/口语训练)
@@ -210,7 +216,7 @@ line-height: 1.5;
 box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
 backdrop-filter: blur(8px);`;
 export const DEFAULT_MOUSE_HOVER_SETTING = {
-  useMouseHover: false, // 是否开启鼠标悬停翻译
+  useMouseHover: true, // 是否开启鼠标悬停翻译（默认开启：按住 Ctrl + 悬停段落即翻，对齐沉浸式翻译体验）
   blacklist: "", // 鼠标悬停翻译禁用的网页黑名单
   mouseHoverKey: DEFAULT_MOUSEHOVER_KEY, // 主按键
   mouseHoverKey2: [], // 备用快捷按键
@@ -222,7 +228,7 @@ export const DEFAULT_MOUSE_HOVER_SETTING = {
 export const DEFAULT_SETTING = {
   version: CURRENT_SETTINGS_VERSION,
   darkMode: "auto", // 主题外观模式 ("light" 浅色, "dark" 深色, "auto" 跟随浏览器系统)
-  uiLang: "en", // 插件设置面板界面的显示语言
+  uiLang: "zh", // 插件设置面板界面的显示语言（默认中文，向沉浸式翻译体验对齐）
   // fetchLimit: DEFAULT_FETCH_LIMIT, // 最大任务数量(移至rule，作废)
   // fetchInterval: DEFAULT_FETCH_INTERVAL, // 任务间隔时间(移至rule，作废)
   minLength: TRANS_MIN_LENGTH, // 整页翻译的段落最小有效长度限制
@@ -231,7 +237,7 @@ export const DEFAULT_SETTING = {
   httpTimeout: DEFAULT_HTTP_TIMEOUT, // 接口请求超时时间
   clearCache: false, // 每次浏览器重启时，是否自动清空翻译结果的本地网络缓存
   injectRules: true, // 页面加载时是否自动匹配并注入云端订阅的翻译规则
-  fabClickAction: 0, // 工具栏悬浮球按钮双击或单击的默认响应行为 (如开启/关闭翻译)
+  fabClickAction: 1, // 悬浮球单击行为：1=直接切换整页翻译（对齐沉浸式翻译的点球即翻体验），0=弹出控制面板
   // injectWebfix: true, // 是否注入修复补丁(作废)
   // detectRemote: false, // 是否使用远程语言检测 （从rule移回）
   // contextMenus: true, // 是否添加右键菜单(作废)

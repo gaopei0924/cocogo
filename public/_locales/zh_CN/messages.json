@@ -1,9 +1,9 @@
 {
   "app_name": {
-    "message": "简约翻译"
+    "message": "Cocogo"
   },
   "app_description": {
-    "message": "一个简约的双语对照翻译扩展，支持网页、划词、视频字幕翻译等功能，支持多种翻译服务及AI翻译接口，拥有丰富灵活的自定义选项。"
+    "message": "双语对照阅读：原文一行、译文一行，陪你把整本原著读完。支持网页、划词翻译和视频字幕。"
   },
   "translate_selection": {
     "message": "翻译 \"%s\""

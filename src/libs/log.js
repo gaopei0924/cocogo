@@ -31,12 +31,13 @@ class Logger {
   /**
    * @param {object} [options={}] 配置选项
    * @param {LogLevel} [options.level=LogLevel.INFO]  要显示的最低日志级别
-   * @param {string}   [options.prefix='App']         日志前缀，用于区分模块
+   * @param {string}   [options.prefix]               日志前缀，用于区分模块，默认取品牌名
    */
   constructor(options = {}) {
     this.config = {
       level: options.level || LogLevel.INFO,
-      prefix: options.prefix || "KISS-Translator",
+      // 品牌名走构建期注入的环境变量，避免 libs/log 反向依赖 config 造成循环引用
+      prefix: options.prefix || process.env.REACT_APP_NAME || "Cocogo",
     };
   }
 

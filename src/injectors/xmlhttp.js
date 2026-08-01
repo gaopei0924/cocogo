@@ -18,7 +18,10 @@ export const XMLHttpRequestInjector = () => {
           // 推荐同步劫持 `window.fetch` 方法，以实现对不同 HTTP 请求客户端的完整兼容拦截。
           window.postMessage(
             {
-              type: "KISS_XHR_DATA_YOUTUBE",
+              // ⚠️ 必须与 src/config/msg.js 的 MSG_XHR_DATA_YOUTUBE 保持一致。
+              //    注入器以序列化方式送入页面环境，无法 import 常量，故只能硬编码。
+              //    两处不同步会导致 YouTube 字幕拦截「静默失效」。
+              type: "COCOGO_XHR_DATA_YOUTUBE",
               url: this.responseURL,
               response: this.responseText,
             },

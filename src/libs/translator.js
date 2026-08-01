@@ -1,5 +1,6 @@
 import {
-  APP_LCNAME,
+  DOM_PREFIX,
+  TRANSLATION_TAG,
   APP_CONSTS,
   OPT_STYLE_FUZZY,
   GLOBLA_RULE,
@@ -170,17 +171,17 @@ export class Translator {
     ]),
   };
 
-  // 译文相关 CSS 类名配置
+  // 译文相关 CSS 类名配置（使用 config/brand.js 的契约层前缀，不由品牌名衍生）
   static KISS_CLASS = {
-    warpper: `${APP_LCNAME}-wrapper`,
-    inner: `${APP_LCNAME}-inner`,
-    term: `${APP_LCNAME}-term`,
-    br: `${APP_LCNAME}-br`,
-    space: `${APP_LCNAME}-space`,
-    highlight: `${APP_LCNAME}-highlight`,
-    retry: `${APP_LCNAME}-retry`,
-    backup: `${APP_LCNAME}-backup`,
-    hoverBubble: `${APP_LCNAME}-hover-bubble`,
+    warpper: `${DOM_PREFIX}-wrapper`,
+    inner: `${DOM_PREFIX}-inner`,
+    term: `${DOM_PREFIX}-term`,
+    br: `${DOM_PREFIX}-br`,
+    space: `${DOM_PREFIX}-space`,
+    highlight: `${DOM_PREFIX}-highlight`,
+    retry: `${DOM_PREFIX}-retry`,
+    backup: `${DOM_PREFIX}-backup`,
+    hoverBubble: `${DOM_PREFIX}-hover-bubble`,
   };
 
   // 内置过滤与跳过翻译的正则表达式规则（URL、邮箱、路径、数字、日期、模板等）
@@ -332,7 +333,7 @@ export class Translator {
   #combinedSkipsRegex; // 跳过文本正则表达式
 
   #placeholderCache = null; // 缓存正则对象
-  #translationTagName = APP_LCNAME; // 翻译容器的标签名
+  #translationTagName = TRANSLATION_TAG; // 翻译容器的标签名（必须含连字号，见 config/brand.js）
   #eventName = ""; // 通信事件名称
   #docInfo = {}; // 网页信息
   #glossary = {}; // AI词典

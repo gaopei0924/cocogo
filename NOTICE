@@ -1,0 +1,264 @@
+================================================================================
+NOTICE — Cocogo
+================================================================================
+
+繁體中文說明在前，English notice follows below.
+（Traditional Chinese first, English version follows.）
+
+本檔案依 GNU General Public License version 3（GPL-3.0）第 4 條與第 5(a) 條之
+要求提供，用以標示原著作權歸屬、說明本作品之修改情形，並揭露無擔保聲明。
+本檔案不取代、亦不修改 GPL-3.0 授權條款本身；完整條款請見同層目錄的 `LICENSE`。
+
+This file is provided to satisfy the requirements of sections 4 and 5(a) of the
+GNU General Public License version 3 (GPL-3.0): to preserve the original
+copyright notice, to state that this work has been modified, and to carry the
+warranty disclaimer. It does not replace or alter the license itself — the full
+terms are in the `LICENSE` file in the same directory.
+
+
+================================================================================
+1. 原著作權聲明 / Original copyright notice
+================================================================================
+
+【繁體中文】
+
+Cocogo 是以下自由軟體的修改版（衍生作品）：
+
+    專案名稱：KISS Translator（簡約翻譯）
+    原作者：  Gabe <yugang2002@gmail.com>
+    原專案：  https://github.com/fishjar/kiss-translator
+    授權：    GNU General Public License version 3 (GPL-3.0-only)
+
+    Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
+
+上述著作權聲明必須保留，不得移除或淡化。KISS Translator 的原始設計、程式碼架構
+與絕大部分實作均出自原作者 Gabe 及 KISS Translator 的貢獻者，Cocogo 對此深表
+感謝。Cocogo **不是**原創作品，而是建立在 KISS Translator 之上的修改版。
+
+【English】
+
+Cocogo is a modified version (derivative work) of the following free software:
+
+    Project:   KISS Translator
+    Author:    Gabe <yugang2002@gmail.com>
+    Upstream:  https://github.com/fishjar/kiss-translator
+    License:   GNU General Public License version 3 (GPL-3.0-only)
+
+    Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
+
+This copyright notice must be preserved and must not be removed or obscured.
+The original design, code architecture and the overwhelming majority of the
+implementation are the work of Gabe and the KISS Translator contributors, to
+whom Cocogo is grateful. Cocogo is **not** an original work; it is a modified
+version built on top of KISS Translator.
+
+（著作權年份依原專案公開的提交歷史推定：首次提交 2023-07-18，上游持續維護中。
+  Copyright years are derived from the upstream public commit history: first
+  commit 2023-07-18, upstream still maintained.）
+
+
+================================================================================
+2. 修改標示 / Notice of modification — GPL-3.0 §5(a)
+================================================================================
+
+【繁體中文】
+
+本作品為修改版，並非原版 KISS Translator。
+
+    修改者：      Cocogo
+    修改起始日期：2026-07-30
+    修改後名稱：  Cocogo
+
+主要修改項目（非窮盡列舉）：
+
+  1. 品牌更名：將產品顯示名稱、圖示與相關文案由 KISS Translator 更名為 Cocogo。
+  2. UI 主題重寫：重新設計介面主題（色彩、排版與元件樣式）。
+  3. 預設翻譯引擎改為 OpenAI。
+  4. 預設目標語言改為繁體中文（zh-TW）。
+  5. 新增 Kobo Web Reader 網站翻譯規則。
+  6. 更新 AI 模型清單。
+  7. DOM / 儲存契約層重構：將顯示層品牌字串與程式契約（DOM class 前綴、
+     注入標籤名稱、儲存鍵前綴、同步檔名前綴）分離為獨立設定層。
+
+上述修改均以 GPL-3.0 授權釋出，與原作品相同（詳見第 4 節）。
+
+【English】
+
+This work is a MODIFIED VERSION and is not the original KISS Translator.
+
+    Modified by:            Cocogo
+    Modifications began on: 2026-07-30
+    Name of modified work:  Cocogo
+
+Principal modifications (non-exhaustive):
+
+  1. Rebranding: product display name, icons and related copy changed from
+     KISS Translator to Cocogo.
+  2. UI theme rewritten: redesigned interface theme (colors, typography,
+     component styling).
+  3. Default translation engine changed to OpenAI.
+  4. Default target language changed to Traditional Chinese (zh-TW).
+  5. Added website translation rules for Kobo Web Reader.
+  6. Updated the list of available AI models.
+  7. Refactored the DOM / storage contract layer: display-level brand strings
+     were separated from program contracts (DOM class prefix, injected tag
+     name, storage key prefix, sync filename prefix) into a dedicated
+     configuration layer.
+
+All of the above modifications are released under the GPL-3.0, the same license
+as the original work (see section 4).
+
+
+================================================================================
+3. 原始碼取得方式 / How to obtain the source code — GPL-3.0 §6
+================================================================================
+
+【繁體中文】
+
+本作品完整、對應的原始碼（包含上述所有修改）可於下列網址取得：
+
+    <SOURCE_REPO_URL>
+
+上游原版 KISS Translator 的原始碼可於下列網址取得：
+
+    https://github.com/fishjar/kiss-translator
+
+若上述連結失效，或您希望以其他方式取得原始碼，請透過本作品發佈頁面所列的
+聯絡方式與 Cocogo 聯繫，我們會依 GPL-3.0 之要求提供對應原始碼。
+
+【English】
+
+The complete, corresponding source code for this work (including all of the
+modifications listed above) is available at:
+
+    <SOURCE_REPO_URL>
+
+The source code of the original upstream KISS Translator is available at:
+
+    https://github.com/fishjar/kiss-translator
+
+If the link above is unreachable, or if you would prefer to receive the source
+by another means, please contact Cocogo using the contact details published on
+this work's distribution page; we will provide the corresponding source as
+required by the GPL-3.0.
+
+
+================================================================================
+4. 授權 / License
+================================================================================
+
+【繁體中文】
+
+本作品整體（原版程式碼與 Cocogo 所做的修改）持續以
+GNU General Public License version 3（GPL-3.0-only）授權散布。
+
+    Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
+    Copyright (C) 2026 Cocogo（僅就上述修改部分）
+
+本程式為自由軟體：您可以依據自由軟體基金會所發布的 GNU 通用公共授權條款
+第 3 版重新散布及/或修改本程式。
+
+請注意：原專案明確指定 GPL 第 3 版，因此本作品同樣為 **GPL-3.0-only**，
+不適用「或任何後續版本（or any later version）」之選項。
+
+GPL-3.0 完整條款請見本專案根目錄的 `LICENSE` 檔，或參閱：
+https://www.gnu.org/licenses/gpl-3.0.en.html
+
+本作品所使用之第三方相依套件另有其各自的授權條款，摘要請見
+`public/THIRD-PARTY-LICENSES.txt`。該檔所列授權與 GPL-3.0 是各自獨立的義務。
+
+【English】
+
+This work as a whole — the original code together with the modifications made
+by Cocogo — continues to be distributed under the
+GNU General Public License version 3 (GPL-3.0-only).
+
+    Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
+    Copyright (C) 2026 Cocogo (with respect to the modifications listed above)
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License version 3 as published by the Free
+Software Foundation.
+
+Note: the upstream project explicitly designates version 3 of the GPL.
+Accordingly this work is **GPL-3.0-only**; the "or any later version" option
+does not apply.
+
+The full text of the GPL-3.0 is in the `LICENSE` file at the root of this
+project, or see: https://www.gnu.org/licenses/gpl-3.0.en.html
+
+Third-party dependencies used by this work are covered by their own separate
+licenses; a summary is provided in `public/THIRD-PARTY-LICENSES.txt`. Those
+licenses are obligations independent of the GPL-3.0.
+
+
+================================================================================
+5. 無擔保聲明 / Warranty disclaimer — GPL-3.0 §§4, 15, 16, 17
+================================================================================
+
+【繁體中文】
+
+本程式係基於「現狀」（AS IS）提供，不附任何形式之擔保。
+
+在適用法律允許的最大範圍內，除書面另有約定外，著作權人及/或其他散布本程式之
+第三方，均不就本程式提供任何明示或默示之擔保，包括但不限於**可售性**及
+**特定用途適用性**之默示擔保。本程式之品質與效能風險，全部由您自行承擔；
+若本程式證實有缺陷，您應自行負擔一切必要的維修、修正或更正費用。
+
+在適用法律允許的最大範圍內，任何著作權人或依上述授權修改及/或散布本程式之
+任何一方，均不對您因使用或無法使用本程式所生之任何損害負責，包括一般性、
+特殊性、附隨性或衍生性損害（含但不限於資料遺失、資料失真、您或第三人所受
+損失，或本程式無法與其他程式併同運作等），即使該著作權人或第三方已被告知
+發生此等損害之可能性亦同。
+
+完整之免責與責任限制條款，請見 `LICENSE` 第 15、16、17 條。
+
+【English】
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE.
+
+THERE IS NO WARRANTY FOR THE PROGRAM, TO THE EXTENT PERMITTED BY APPLICABLE
+LAW. EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT HOLDERS AND/OR
+OTHER PARTIES PROVIDE THE PROGRAM "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER
+EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. THE ENTIRE RISK AS TO
+THE QUALITY AND PERFORMANCE OF THE PROGRAM IS WITH YOU. SHOULD THE PROGRAM
+PROVE DEFECTIVE, YOU ASSUME THE COST OF ALL NECESSARY SERVICING, REPAIR OR
+CORRECTION.
+
+IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN WRITING WILL ANY
+COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MODIFIES AND/OR CONVEYS THE PROGRAM
+AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES, INCLUDING ANY GENERAL,
+SPECIAL, INCIDENTAL OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE USE OR
+INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED TO LOSS OF DATA OR
+DATA BEING RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD PARTIES OR
+A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER PROGRAMS), EVEN IF SUCH
+HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+For the complete disclaimer and limitation of liability, see sections 15, 16
+and 17 of the `LICENSE` file.
+
+
+================================================================================
+6. 商標 / Trademarks
+================================================================================
+
+【繁體中文】
+
+「Cocogo」為本修改版之名稱。GPL-3.0 並未授予任何商標權（見 `LICENSE` 第 7(e) 條
+之相關說明）。「KISS Translator」為原專案之名稱，Cocogo 使用該名稱僅為說明本作品
+之來源與歸屬，並不表示原作者對 Cocogo 有任何背書、贊助或關聯。
+
+【English】
+
+"Cocogo" is the name of this modified version. The GPL-3.0 grants no trademark
+rights (cf. section 7(e) of the `LICENSE`). "KISS Translator" is the name of
+the upstream project; Cocogo uses that name solely to identify the origin of
+and attribution for this work, and this does not imply any endorsement,
+sponsorship, or affiliation on the part of the original author.
+
+================================================================================
+End of NOTICE
+================================================================================

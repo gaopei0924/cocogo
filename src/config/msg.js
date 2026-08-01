@@ -46,11 +46,13 @@ export const MSG_UPDATE_ICON = "update_icon"; // 通知后台脚本更新扩展�
 export const MSG_SHA256 = "sha256"; // 请求后台脚本代算 SHA-256 签名
 
 // --- 用于 Window.postMessage 与自定义事件通信的事件名称 ---
-export const EVENT_KISS_INNER = "kiss_translator_inner"; // 插件沙箱/内容脚本内部事件
-export const EVENT_KISS_TRANSLATOR = "kiss_translator"; // 暴露给网页环境的外部交互事件
+export const EVENT_KISS_INNER = "cocogo_inner"; // 插件沙箱/内容脚本内部事件
+export const EVENT_KISS_TRANSLATOR = "cocogo_translator"; // 暴露给网页环境的外部交互事件
 
 // --- 视频与字幕翻译特定消息类型 ---
-export const MSG_XHR_DATA_YOUTUBE = "KISS_XHR_DATA_YOUTUBE"; // 传递 YouTube 拦截到的字幕 XHR 数据
+// ⚠️ 此值同时被硬编码在 src/injectors/xmlhttp.js 中（注入器以序列化方式送入页面环境，
+//    无法 import 常量）。两处必须同步修改，否则 YouTube 字幕拦截会「静默失效」。
+export const MSG_XHR_DATA_YOUTUBE = "COCOGO_XHR_DATA_YOUTUBE"; // 传递 YouTube 拦截到的字幕 XHR 数据
 
 // --- 字幕菜单控制状态类型 ---
 export const MSG_MENUS_PROGRESSED = "progressed"; // 进度事件

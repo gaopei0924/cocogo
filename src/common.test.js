@@ -3,6 +3,7 @@ let mockIsIframe = false;
 
 jest.mock("./config", () => ({
   OPT_HIGHLIGHT_WORDS_DISABLE: "-",
+  DOM_PREFIX: "cocogo",
 }));
 
 jest.mock("./libs/storage", () => ({
@@ -348,7 +349,7 @@ describe("common iframe startup", () => {
 
       expect(injectInlineJs).toHaveBeenCalledTimes(1);
       expect(injectInlineJs.mock.calls[0][1]).toBe(
-        "kiss-translator-options-injector"
+        "cocogo-options-injector"
       );
       expectNoNormalUserscriptStartup();
     } finally {
@@ -398,7 +399,7 @@ describe("common iframe startup", () => {
 
       expect(injectInlineJs).toHaveBeenCalledTimes(1);
       expect(injectInlineJs.mock.calls[0][1]).toBe(
-        "kiss-translator-options-injector"
+        "cocogo-options-injector"
       );
       expectNoNormalUserscriptStartup();
     } finally {
@@ -418,7 +419,7 @@ describe("common iframe startup", () => {
 
       expect(injectInlineJs).toHaveBeenCalledTimes(1);
       expect(injectInlineJs.mock.calls[0][1]).toBe(
-        "kiss-translator-options-injector"
+        "cocogo-options-injector"
       );
       expectNoNormalUserscriptStartup();
     } finally {
@@ -438,7 +439,7 @@ describe("common iframe startup", () => {
 
       expect(injectInlineJs).toHaveBeenCalledTimes(1);
       expect(injectInlineJs.mock.calls[0][1]).toBe(
-        "kiss-translator-options-injector"
+        "cocogo-options-injector"
       );
       expectNoNormalUserscriptStartup();
     } finally {

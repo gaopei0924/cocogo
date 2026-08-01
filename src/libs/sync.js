@@ -1,5 +1,6 @@
 import {
   APP_LCNAME,
+  SYNC_FILE_PREFIX,
   KV_SETTING_KEY,
   KV_RULES_KEY,
   KV_WORDS_KEY,
@@ -140,7 +141,8 @@ const findGistByDescription = async (syncKey) => {
 };
 
 const getGistFilename = (key) => {
-  if (key.startsWith("kiss-rules_")) return `sync-rules_${key}`;
+  // ⚠️ 必须改用常数：此前缀与 KV_RULES_KEY 耦合，写成字面量会在改动同步档名前缀时静默失效
+  if (key.startsWith(`${SYNC_FILE_PREFIX}-rules_`)) return `sync-rules_${key}`;
   if (key === KV_WORDS_KEY) return `sync-words_${key}`;
   return key;
 };

@@ -3,6 +3,8 @@
  * @description 国际化本地化字典文件，包含支持的界面语言、自定义 API 请求帮助文档，以及多语言文案对照（支持中文、英文、繁体中文、日文、韩文）。
  */
 
+import { DOM_PREFIX } from "./brand";
+
 export const UI_LANGS = [
   ["en", "English"],
   ["zh", "简体中文"],
@@ -254,11 +256,11 @@ async ({ res, ...args }) => {
 
 export const I18N = {
   app_name: {
-    zh: `简约翻译`,
-    en: `KISS Translator`,
-    zh_TW: `簡約翻譯`,
-    ja: `KISS Translator`,
-    ko: `KISS Translator`,
+    zh: `Cocogo`,
+    en: `Cocogo`,
+    zh_TW: `Cocogo`,
+    ja: `Cocogo`,
+    ko: `Cocogo`,
   },
   translate: {
     zh: `翻译`,
@@ -989,11 +991,11 @@ export const I18N = {
     ko: `3. 규칙 작성 관련: 입력란을 비워두거나 드롭다운에서 "*"를 선택하면 전역 규칙이 사용됩니다. CSS 선택자는 접두사를 지원합니다. "+"는 전역 규칙에 추가, "-"는 제외를 의미합니다.`,
   },
   sync_warn: {
-    zh: `涉及隐私数据的同步请谨慎选择第三方同步服务，建议自行搭建 kiss-worker 或 WebDAV 服务。`,
-    en: `When synchronizing data that involves privacy, please be cautious about choosing third-party sync services. It is recommended to set up your own sync service using kiss-worker or WebDAV.`,
-    zh_TW: `同步涉及隱私資料時，請謹慎選擇第三方同步服務；建議自行架設 kiss-worker 或 WebDAV 服務。`,
-    ja: `プライバシーに関わるデータを同期する場合、サードパーティの同期サービスは慎重に選択してください。kiss-worker や WebDAV サービスを自己ホスティングすることをお勧めします。`,
-    ko: `개인정보가 포함된 데이터를 동기화할 경우, 타사 동기화 서비스 선택에 신중을 기하십시오. 자체 kiss-worker 또는 WebDAV 서비스를 구축하는 것을 권장합니다.`,
+    zh: `涉及隐私数据的同步请谨慎选择第三方同步服务，建议自行搭建 Cocogo Sync 或 WebDAV 服务。`,
+    en: `When synchronizing data that involves privacy, please be cautious about choosing third-party sync services. It is recommended to set up your own sync service using Cocogo Sync or WebDAV.`,
+    zh_TW: `同步涉及隱私資料時，請謹慎選擇第三方同步服務；建議自行架設 Cocogo Sync 或 WebDAV 服務。`,
+    ja: `プライバシーに関わるデータを同期する場合、サードパーティの同期サービスは慎重に選択してください。Cocogo Sync や WebDAV サービスを自己ホスティングすることをお勧めします。`,
+    ko: `개인정보가 포함된 데이터를 동기화할 경우, 타사 동기화 서비스 선택에 신중을 기하십시오. 자체 Cocogo Sync 또는 WebDAV 서비스를 구축하는 것을 권장합니다.`,
   },
   sync_warn_gist: {
     zh: `GitHub Gist 不会出现在公开搜索或发现页面中，但任何拥有该链接的人都可以查看内容。`,
@@ -1017,11 +1019,11 @@ export const I18N = {
     ko: `새 버전은 기존 일반 텍스트 동기화 데이터를 암호화 데이터로 자동 마이그레이션합니다. 동기화 암호화 암호문은 데이터 복호화에 독립적으로 사용되므로 안전하게 보관하세요. 분실하면 암호화된 클라우드 데이터를 읽을 수 없습니다.`,
   },
   about_sync_api: {
-    zh: `自建kiss-wroker数据同步服务`,
-    en: `Self-hosting a Kiss-worker data sync service`,
-    zh_TW: `自行架設 kiss-worker 資料同步服務`,
-    ja: `Kiss-worker データ同期サービスをセルフホストする`,
-    ko: `Kiss-worker 데이터 동기화 서비스 자체 호스팅`,
+    zh: `自建 Cocogo Sync 数据同步服务`,
+    en: `Self-hosting a Cocogo Sync data sync service`,
+    zh_TW: `自行架設 Cocogo Sync 資料同步服務`,
+    ja: `Cocogo Sync データ同期サービスをセルフホストする`,
+    ko: `Cocogo Sync 데이터 동기화 서비스 자체 호스팅`,
   },
   about_api: {
     zh: `1、其中 BuiltinAI 为浏览器内置AI翻译，目前仅 Chrome 138 及以上版本得到支持。`,
@@ -1456,11 +1458,11 @@ export const I18N = {
     ko: `수정 함수`,
   },
   fixer_function_helper: {
-    zh: `1、br是将<br>换行替换成<p "kiss-p">。2、bn是将\\n换行替换成<p "kiss-p">。3、brToDiv和bnToDiv是替换成<div class="kiss-p">。`,
-    en: `1. br replaces <br> line breaks with <p "kiss-p">. 2. bn replaces \\n newline with <p "kiss-p">. 3. brToDiv and bnToDiv are replaced with <div class="kiss-p">.`,
-    zh_TW: `1. br 會將 <br> 換行替換為 <p "kiss-p">。2. bn 會將 \\n 換行替換為 <p "kiss-p">。3. brToDiv 與 bnToDiv 會替換為 <div class="kiss-p">。`,
-    ja: `1. br は <br> 改行を <p "kiss-p"> に置き換えます。 2. bn は \\n 改行を <p "kiss-p"> に置き換えます。 3. brToDiv と bnToDiv は <div class="kiss-p"> に置き換えます。`,
-    ko: `1. br은 <br> 줄바꿈을 <p "kiss-p">로 대체합니다. 2. bn은 \\n 줄바꿈을 <p "kiss-p">로 대체합니다. 3. brToDiv 및 bnToDiv는 <div class="kiss-p">로 대체됩니다.`,
+    zh: `1、br是将<br>换行替换成<p "${DOM_PREFIX}-p">。2、bn是将\\n换行替换成<p "${DOM_PREFIX}-p">。3、brToDiv和bnToDiv是替换成<div class="${DOM_PREFIX}-p">。`,
+    en: `1. br replaces <br> line breaks with <p "${DOM_PREFIX}-p">. 2. bn replaces \\n newline with <p "${DOM_PREFIX}-p">. 3. brToDiv and bnToDiv are replaced with <div class="${DOM_PREFIX}-p">.`,
+    zh_TW: `1. br 會將 <br> 換行替換為 <p "${DOM_PREFIX}-p">。2. bn 會將 \\n 換行替換為 <p "${DOM_PREFIX}-p">。3. brToDiv 與 bnToDiv 會替換為 <div class="${DOM_PREFIX}-p">。`,
+    ja: `1. br は <br> 改行を <p "${DOM_PREFIX}-p"> に置き換えます。 2. bn は \\n 改行を <p "${DOM_PREFIX}-p"> に置き換えます。 3. brToDiv と bnToDiv は <div class="${DOM_PREFIX}-p"> に置き換えます。`,
+    ko: `1. br은 <br> 줄바꿈을 <p "${DOM_PREFIX}-p">로 대체합니다. 2. bn은 \\n 줄바꿈을 <p "${DOM_PREFIX}-p">로 대체합니다. 3. brToDiv 및 bnToDiv는 <div class="${DOM_PREFIX}-p">로 대체됩니다.`,
   },
   import: {
     zh: `导入`,
@@ -1715,11 +1717,11 @@ export const I18N = {
     ko: `죄송합니다, 오류가 발생했습니다!`,
   },
   error_sync_setting: {
-    zh: `您的同步类型必须为“KISS-Worker”，且需填写完整`,
-    en: `Your sync type must be "KISS-Worker" and must be filled in completely`,
-    zh_TW: `您的同步型態必須為「KISS-Worker」，且需填寫完整。`,
-    ja: `同期タイプは「KISS-Worker」である必要があり、すべて入力する必要があります。`,
-    ko: `동기화 유형은 "KISS-Worker"여야 하며, 모든 항목을 빠짐없이 입력해야 합니다.`,
+    zh: `您的同步类型必须为“Cocogo Sync”，且需填写完整`,
+    en: `Your sync type must be "Cocogo Sync" and must be filled in completely`,
+    zh_TW: `您的同步型態必須為「Cocogo Sync」，且需填寫完整。`,
+    ja: `同期タイプは「Cocogo Sync」である必要があり、すべて入力する必要があります。`,
+    ko: `동기화 유형은 "Cocogo Sync"여야 하며, 모든 항목을 빠짐없이 입력해야 합니다.`,
   },
   click_test: {
     zh: `点击测试`,

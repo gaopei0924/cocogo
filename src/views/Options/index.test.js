@@ -25,6 +25,8 @@ jest.mock("../../libs/sync", () => ({
 }));
 
 jest.mock("../../libs/log", () => ({
+  // 保留真实的 LogLevel 等导出，config/setting.js 在模块初始化时依赖 LogLevel.INFO
+  ...jest.requireActual("../../libs/log"),
   kissLog: jest.fn(),
 }));
 
@@ -45,6 +47,8 @@ jest.mock("../../hooks/Setting", () => ({
     mockSettingProvider(props);
     return props.children;
   },
+  // useI18n() 會呼叫 useSetting() 取 uiLang，缺這個 mock 會讓整個套件在渲染時拋錯
+  useSetting: () => ({ setting: { uiLang: "en" } }),
 }));
 
 jest.mock("../../hooks/Theme", () => {

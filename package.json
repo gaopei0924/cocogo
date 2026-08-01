@@ -1,8 +1,8 @@
 {
-  "name": "kiss-translator",
-  "description": "A minimalist bilingual translation Extension & Greasemonkey Script",
+  "name": "cocogo",
+  "description": "Cocogo — bilingual side-by-side reading for the web. Read the original with the translation right beside it.",
   "version": "2.0.28",
-  "author": "Gabe<yugang2002@gmail.com>",
+  "author": "Cocogo",
   "private": true,
   "dependencies": {
     "@emotion/cache": "^11.11.0",
