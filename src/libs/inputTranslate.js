@@ -424,7 +424,7 @@ export class InputTranslator {
     this.#floatBtn.style.cssText = `
         position: fixed;
         width: ${size}; height: ${size};
-        background: #209CEE;
+        background: #0891B2;
         border-radius: 50%;
         z-index: 2147483647;
         cursor: pointer;

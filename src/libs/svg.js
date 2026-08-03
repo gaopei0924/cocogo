@@ -3,13 +3,13 @@
  */
 export const loadingSvg = `<svg viewBox="-20 0 100 100" 
      style="display: inline-block; width: 1em; height: 1em; vertical-align: middle;">
-  <circle fill="#209CEE" stroke="none" cx="6" cy="50" r="6">
+  <circle fill="#0891B2" stroke="none" cx="6" cy="50" r="6">
     <animateTransform attributeName="transform" dur="1s" type="translate" values="0 15 ; 0 -15; 0 15" repeatCount="indefinite" begin="0.1"/>
   </circle>
-  <circle fill="#209CEE" stroke="none" cx="30" cy="50" r="6">
+  <circle fill="#0891B2" stroke="none" cx="30" cy="50" r="6">
     <animateTransform attributeName="transform" dur="1s" type="translate" values="0 10 ; 0 -10; 0 10" repeatCount="indefinite" begin="0.2"/>
   </circle>
-  <circle fill="#209CEE" stroke="none" cx="54" cy="50" r="6">
+  <circle fill="#0891B2" stroke="none" cx="54" cy="50" r="6">
     <animateTransform attributeName="transform" dur="1s" type="translate" values="0 5 ; 0 -5; 0 5" repeatCount="indefinite" begin="0.3"/>
   </circle>
 </svg>
@@ -44,7 +44,7 @@ export function createLoadingSVG() {
 
   circleData.forEach((data) => {
     const circle = createSVGElement("circle", {
-      fill: "#209CEE",
+      fill: "#0891B2",
       stroke: "none",
       cx: data.cx,
       cy: "50",
@@ -94,12 +94,40 @@ export function createRetrySVG() {
 }
 
 /**
- * 动态创建 Kiss-Translator 主徽标 LOGO SVG 元素节点
+ * Cocogo 品牌标记的几何定义 —— **单一事实来源**。
+ *
+ * 造型：圆角方块 + 两条横线（上长下短）= 原文一行、译文一行。
+ * 比例与 public/images/logo*.png 完全一致（产生器见 src/scripts/gen-icons.mjs）。
+ *
+ * ⚠️ 任何需要绘制品牌标记的地方都必须引用此处，不要再复制一份路径资料。
+ *    上游原本在 libs/svg.js 与 views/Selection/TranBtn.js 各硬编码了一份，
+ *    导致换品牌时漏改其中一份。
+ */
+export const BRAND_MARK = {
+  viewBox: "0 0 32 32",
+  // 背景圆角方块（色彩依启用状态切换）
+  background: { x: 0, y: 0, width: 32, height: 32, rx: 8.26 },
+  // 上线（原文）：较长、全不透明
+  lineTop: { x: 7.03, y: 10.2, width: 18.64, height: 3.8, rx: 1.9 },
+  // 下线（译文）：较短、略降透明度，让译文在视觉上次于原文
+  lineBottom: { x: 7.03, y: 18.29, width: 12.66, height: 3.8, rx: 1.9 },
+  lineBottomOpacity: 0.78,
+  // 与 hooks/Theme.js 及 PNG 图标同一组色票
+  colorActive: "#0891B2", // 翻译启用中：品牌青蓝
+  colorIdle: "#64748B", // 停用中：石板灰
+  lineColor: "#FFFFFF",
+};
+
+/**
+ * 动态创建 Cocogo 品牌标记 SVG 元素节点。
+ *
+ * 几何一律取自 BRAND_MARK，不在此处写死数值。
+ *
  * @param {Object} [options]
  * @param {string} [options.width] - 宽度
  * @param {string} [options.height] - 高度
  * @param {string} [options.viewBox] - viewBox
- * @param {boolean} [options.isSelected] - 是否处于选中状态（反转前景与背景色）
+ * @param {boolean} [options.isSelected] - 翻译是否启用（启用为品牌青蓝，停用为石板灰）
  * @returns {SVGElement}
  */
 export function createLogoSVG({
@@ -116,26 +144,28 @@ export function createLogoSVG({
     version: "1.1",
   });
 
-  const primaryColor = "#209CEE";
-  const secondaryColor = "#E9F5FD";
+  const rect = (spec, extra) =>
+    createSVGElement("rect", {
+      x: String(spec.x),
+      y: String(spec.y),
+      width: String(spec.width),
+      height: String(spec.height),
+      rx: String(spec.rx),
+      ...extra,
+    });
 
-  const path1Fill = isSelected ? secondaryColor : primaryColor;
-  const path2Fill = isSelected ? primaryColor : secondaryColor;
-
-  const path1 = createSVGElement("path", {
-    d: "M0 0 C10.56 0 21.12 0 32 0 C32 10.56 32 21.12 32 32 C21.44 32 10.88 32 0 32 C0 21.44 0 10.88 0 0 Z ",
-    fill: path1Fill,
-    transform: "translate(0,0)",
-  });
-
-  const path2 = createSVGElement("path", {
-    d: "M0 0 C0.66 0 1.32 0 2 0 C2 2.97 2 5.94 2 9 C2.969375 8.2575 3.93875 7.515 4.9375 6.75 C5.48277344 6.33234375 6.02804688 5.9146875 6.58984375 5.484375 C8.39053593 3.83283924 8.39053593 3.83283924 9 0 C13.95 0 18.9 0 24 0 C24 0.99 24 1.98 24 3 C22.68 3 21.36 3 20 3 C20 9.27 20 15.54 20 22 C19.01 22 18.02 22 17 22 C17 15.73 17 9.46 17 3 C15.35 3 13.7 3 12 3 C11.731875 3.598125 11.46375 4.19625 11.1875 4.8125 C10.01506533 6.97224808 8.80630718 8.35790256 7 10 C8.01790655 12.27071461 8.77442829 13.80784632 10.6875 15.4375 C11.120625 15.953125 11.55375 16.46875 12 17 C11.6875 19.6875 11.6875 19.6875 11 22 C10.34 22 9.68 22 9 22 C8.773125 21.236875 8.54625 20.47375 8.3125 19.6875 C6.73268318 16.45263699 5.16717283 15.58358642 2 14 C2 16.64 2 19.28 2 22 C1.34 22 0.68 22 0 22 C0 14.74 0 7.48 0 0 Z ",
-    fill: path2Fill,
-    transform: "translate(4,5)",
-  });
-
-  svg.appendChild(path1);
-  svg.appendChild(path2);
+  svg.appendChild(
+    rect(BRAND_MARK.background, {
+      fill: isSelected ? BRAND_MARK.colorActive : BRAND_MARK.colorIdle,
+    })
+  );
+  svg.appendChild(rect(BRAND_MARK.lineTop, { fill: BRAND_MARK.lineColor }));
+  svg.appendChild(
+    rect(BRAND_MARK.lineBottom, {
+      fill: BRAND_MARK.lineColor,
+      "fill-opacity": String(BRAND_MARK.lineBottomOpacity),
+    })
+  );
 
   return svg;
 }
