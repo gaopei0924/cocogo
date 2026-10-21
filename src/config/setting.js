@@ -4,6 +4,7 @@
  */
 
 import { LogLevel } from "../libs/log";
+import { DEFAULT_UI_LANG } from "../libs/uiLanguage";
 import {
   OPT_DICT_BING,
   OPT_SUG_YOUDAO,
@@ -228,7 +229,9 @@ export const DEFAULT_MOUSE_HOVER_SETTING = {
 export const DEFAULT_SETTING = {
   version: CURRENT_SETTINGS_VERSION,
   darkMode: "auto", // 主题外观模式 ("light" 浅色, "dark" 深色, "auto" 跟随浏览器系统)
-  uiLang: "zh", // 插件设置面板界面的显示语言（默认中文，向沉浸式翻译体验对齐）
+  // 设置面板界面语言的备援值（首次安装会依浏览器语系覆写，见 libs/uiLanguage.js）。
+  // 注意 "zh" 在本项目代表简体中文，繁体中文的代码是 "zh_TW"。
+  uiLang: DEFAULT_UI_LANG,
   // fetchLimit: DEFAULT_FETCH_LIMIT, // 最大任务数量(移至rule，作废)
   // fetchInterval: DEFAULT_FETCH_INTERVAL, // 任务间隔时间(移至rule，作废)
   minLength: TRANS_MIN_LENGTH, // 整页翻译的段落最小有效长度限制

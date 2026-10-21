@@ -49,6 +49,7 @@ import { injectInlineJsBg, injectInternalCss } from "./libs/injector";
 import { kissLog, logger } from "./libs/log";
 import { chromeDetect, chromeTranslate } from "./libs/builtinAI";
 import { sha256 } from "./libs/utils";
+import { DEFAULT_UI_LANG, mapBrowserLangToUiLang } from "./libs/uiLanguage";
 
 globalThis.__KISS_CONTEXT__ = "background";
 
@@ -433,24 +434,16 @@ async function registerMsgDisplayScript() {
 
 /**
  * 适配并转换当前浏览器的 UI 显示语言，映射为本项目支持的语言键名。
+ * 对应规则（含港澳与 zh-Hant 归入繁体）见 libs/uiLanguage.js。
  * @returns {Promise<string>} 本项目识别的语言简写 (zh_TW / zh / ja / ko / en)
  */
 async function getUiLanguage() {
   try {
     const lang = await browser.i18n.getUILanguage();
-
-    if (lang === "zh-TW") {
-      return "zh_TW";
-    } else if (lang.startsWith("zh")) {
-      return "zh";
-    } else if (["ja", "ko"].includes(lang.substring(0, 2))) {
-      return lang.substring(0, 2);
-    } else {
-      return "en";
-    }
+    return mapBrowserLangToUiLang(lang);
   } catch (err) {
     kissLog("get UI language error", err);
-    return "en";
+    return DEFAULT_UI_LANG;
   }
 }
 
