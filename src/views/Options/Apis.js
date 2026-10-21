@@ -97,6 +97,7 @@ import {
   getNobatchPromptOptions,
   getPromptDisplayName,
   getSubtitlePromptOptions,
+  MODEL_SUGGESTIONS,
 } from "../../config";
 import ValidationInput from "../../hooks/ValidationInput";
 import { usePromptList } from "../../hooks/Prompt";
@@ -109,60 +110,6 @@ const apiListControlSx = {
   width: API_LIST_CONTROL_SIZE,
   height: API_LIST_CONTROL_SIZE,
   flex: `0 0 ${API_LIST_CONTROL_SIZE}px`,
-};
-
-// Gemini 原生接口与 OpenAI 兼容接口共用同一份模型建议
-const GEMINI_MODEL_SUGGESTIONS = [
-  "gemini-3.1-pro-preview",
-  "gemini-3.1-flash-lite-preview",
-  "gemini-2.5-pro",
-  "gemini-2.5-flash",
-  "gemini-2.0-flash",
-];
-
-// 各 AI 服务的内置模型建议清单：无需先填 Key 即可直接下拉选择最新模型；
-// 聚焦输入框后还会自动拉取服务商的实时模型列表（modelListUrl）合并展示。
-const BUILTIN_MODEL_SUGGESTIONS = {
-  // 以下均为 2026-07 经官方文档核实存在的模型 ID（developers.openai.com/api/docs/models）
-  [OPT_TRANS_OPENAI]: [
-    "gpt-5.5",
-    "gpt-5.4",
-    "gpt-5.4-mini",
-    "gpt-5.4-nano",
-    "gpt-5-mini",
-    "gpt-5-nano",
-    "gpt-4o-mini",
-  ],
-  [OPT_TRANS_CLAUDE]: [
-    "claude-fable-5",
-    "claude-sonnet-5",
-    "claude-opus-4-8",
-    "claude-haiku-4-5-20251001",
-  ],
-  [OPT_TRANS_GEMINI]: GEMINI_MODEL_SUGGESTIONS,
-  [OPT_TRANS_GEMINI_2]: GEMINI_MODEL_SUGGESTIONS,
-  [OPT_TRANS_DEEPSEEK]: ["deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"],
-  [OPT_TRANS_OPENROUTER]: [
-    "openai/gpt-5.5",
-    "openai/gpt-5.4-mini",
-    "openai/gpt-4o-mini",
-    "anthropic/claude-sonnet-5",
-    "google/gemini-2.5-flash",
-    "deepseek/deepseek-chat",
-  ],
-  [OPT_TRANS_OLLAMA]: ["llama3.1", "qwen3", "gemma3"],
-  [OPT_TRANS_SILICONFLOW]: ["Pro/zai-org/GLM-4.7", "deepseek-ai/DeepSeek-V3"],
-  [OPT_TRANS_ZAI]: ["glm-5.1", "glm-4.7"],
-  [OPT_TRANS_XIAOMIMIMO]: ["mimo-v2.5-pro"],
-  [OPT_TRANS_ALIYUNBAILIAN]: ["qwen-plus", "qwen-turbo", "qwen-max"],
-  [OPT_TRANS_CEREBRAS]: ["gpt-oss-120b"],
-  [OPT_TRANS_OPENCODEGO]: ["deepseek-v4-flash"],
-  [OPT_TRANS_EPHONEAI]: [
-    "gpt-5.4-mini",
-    "gpt-5.4-nano",
-    "gemini-3.1-flash-lite-preview",
-    "grok-4.20-beta-0309-non-reasoning",
-  ],
 };
 
 // Keep icon paths tied to apiType because apiName is user editable.
@@ -576,7 +523,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
     if (modelOptions.length > 0) {
       return modelOptions;
     }
-    return BUILTIN_MODEL_SUGGESTIONS[apiType] || [];
+    return MODEL_SUGGESTIONS[apiType] || [];
   }, [apiType, modelOptions]);
 
   const modelListHelperText = useMemo(() => {

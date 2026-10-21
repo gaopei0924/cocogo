@@ -19,6 +19,7 @@ import {
   getSettingVersion,
   migrateSettingPromptsToV2,
   SETTINGS_VERSION_V2,
+  normalizeTransApis,
 } from "../config";
 import { isExt, isGm } from "./client";
 import { browser } from "./browser";
@@ -161,6 +162,38 @@ const mergeSettingWithDefault = (setting) => ({
   ...(setting || {}),
   version: setting?.version ?? DEFAULT_SETTING.version,
 });
+
+/**
+ * 正規化設定中的翻譯接口列表（補齊舊欄位、遷移已停用模型）。
+ * 無變更時回傳原設定物件引用。
+ * @param {object} setting 設定物件
+ * @returns {object}
+ */
+const normalizeSettingTransApis = (setting) => {
+  const transApis = normalizeTransApis(setting?.transApis);
+  return transApis === setting?.transApis ? setting : { ...setting, transApis };
+};
+
+/**
+ * 將儲存中的已停用模型改寫為替代模型並寫回（擴充功能更新時執行一次）。
+ * 執行期讀取另有 getSettingWithDefault 的記憶體內修正兜底，此處負責讓儲存值本身也正確，
+ * 使設定頁顯示的是實際使用的模型。
+ */
+const migrateStoredTransApis = async () => {
+  try {
+    const stored = await getSetting();
+    if (!stored || !Array.isArray(stored.transApis)) {
+      return;
+    }
+    const next = normalizeSettingTransApis(stored);
+    if (next !== stored) {
+      await setObj(STOKEY_SETTING, next);
+      kissLog("Deprecated translation models migrated.");
+    }
+  } catch (err) {
+    kissLog("Deprecated model migration failed:", err);
+  }
+};
 export const migrateStoredSettingToV2 = async (
   setting,
   backupSetting = setting
@@ -187,6 +220,7 @@ export const runDataMigration = async () => {
       kissLog("Data migration to V2 failed:", err);
     }
   }
+  await migrateStoredTransApis();
 };
 
 export const getSettingWithDefault = async () => {
@@ -200,7 +234,7 @@ export const getSettingWithDefault = async () => {
       ? migrateSettingPromptsToV2(rawSetting)
       : rawSetting;
 
-  return mergeSettingWithDefault(setting);
+  return normalizeSettingTransApis(mergeSettingWithDefault(setting));
 };
 export const setSetting = async (val) => setObj(STOKEY_SETTING, val);
 export const putSetting = async (obj) => {

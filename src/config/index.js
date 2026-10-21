@@ -7,6 +7,7 @@ export * from "./brand";
 export * from "./app";
 export * from "./rules";
 export * from "./api";
+export * from "./models";
 export * from "./prompt";
 export * from "./setting";
 export * from "./i18n";
