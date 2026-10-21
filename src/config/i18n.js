@@ -1471,6 +1471,13 @@ export const I18N = {
     ja: `インポート`,
     ko: `가져오기`,
   },
+  import_rules_scripts_removed: {
+    zh: `已导入规则。出于安全考虑，其中 {0} 条规则携带的脚本（injectJs / Hook）已被移除；如确需使用，请在该规则中手动重新填写。`,
+    en: `Rules imported. For safety, scripts (injectJs / hooks) were removed from {0} rule(s). If you trust them, re-enter them manually in the rule.`,
+    zh_TW: `已匯入規則。為了安全，其中 {0} 條規則附帶的腳本（injectJs / Hook）已被移除；若確定需要，請到該規則手動重新填寫。`,
+    ja: `ルールをインポートしました。安全のため、{0} 件のルールに含まれていたスクリプト（injectJs / フック）を削除しました。必要な場合はルールに手動で再入力してください。`,
+    ko: `규칙을 가져왔습니다. 안전을 위해 {0}개 규칙에 포함된 스크립트(injectJs / 훅)를 제거했습니다. 필요하면 해당 규칙에 직접 다시 입력하세요.`,
+  },
   export: {
     zh: `导出`,
     en: `Export`,

@@ -17,38 +17,20 @@ import { loadOrFetchSubRules } from "./subRules";
 import { getRulesWithDefault, setRules, getDisabledSubRules } from "./storage";
 import { trySyncRules } from "./sync";
 import { kissLog } from "./log";
-
-/**
- * 遠端訂閱規則中禁止攜帶的可執行腳本欄位。
- * 這些欄位會被 Sval 直譯器實際執行（見 libs/translator.js），
- * 若允許來自遠端，等同讓訂閱來源持有者在使用者造訪的任何網頁執行任意 JS。
- */
-const REMOTE_FORBIDDEN_SCRIPT_KEYS = [
-  "injectJs",
-  "transStartHook",
-  "transEndHook",
-];
+import { stripRuleScripts } from "./ruleSecurity";
 
 /**
  * 剝除遠端訂閱規則中的可執行腳本欄位。
  *
  * 安全邊界：只信任使用者本機輸入的個人規則可攜帶腳本；任何經由網路取得的規則
  * 一律視為不可信資料。同時滿足 Chrome MV3 對「以直譯器執行遠端取得指令」的禁止規定。
+ * 欄位清單統一定義於 libs/ruleSecurity.js。
  *
  * @param {object|null} rule 由遠端訂閱來源取得並比對成功的規則物件
- * @returns {object|null} 已剝除腳本欄位的新規則物件（不變更傳入物件）
+ * @returns {object|null} 已剝除腳本欄位的規則物件（不變更傳入物件）
  */
-function sanitizeRemoteRule(rule) {
-  if (!rule) {
-    return rule;
-  }
-
-  // 以空字串覆寫而非 delete：下游 mergeRules 以 `?.trim()` 判斷是否覆蓋，
-  // 空字串會被視為「未設定」而繼續繼承，行為與使用者未填寫完全一致。
-  return {
-    ...rule,
-    ...Object.fromEntries(REMOTE_FORBIDDEN_SCRIPT_KEYS.map((key) => [key, ""])),
-  };
+export function sanitizeRemoteRule(rule) {
+  return stripRuleScripts(rule);
 }
 
 /**

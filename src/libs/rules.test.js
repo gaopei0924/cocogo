@@ -139,3 +139,66 @@ describe("rules enabled state", () => {
     );
   });
 });
+
+describe("remote rule sanitisation", () => {
+  const SUBS = [{ url: "https://rules.example/main.json", selected: true }];
+  const scripted = {
+    injectJs: "alert(document.cookie)",
+    transStartHook: "() => {}",
+    transEndHook: "() => {}",
+    injectCss: "p { line-height: 1.8; }",
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getDisabledSubRules.mockResolvedValue([]);
+  });
+
+  test("strips executable fields from subscription rules but keeps their CSS", async () => {
+    getRulesWithDefault.mockResolvedValue([{ pattern: "*", selector: "p" }]);
+    loadOrFetchSubRules.mockResolvedValue([
+      { pattern: "example.com", selector: ".sub-rule", ...scripted },
+    ]);
+
+    const rule = await matchRule("https://example.com/post", {
+      injectRules: true,
+      subrulesList: SUBS,
+    });
+
+    expect(rule.selector).toBe(".sub-rule");
+    expect(rule.injectJs).toBe("");
+    expect(rule.transStartHook).toBe("");
+    expect(rule.transEndHook).toBe("");
+    expect(rule.injectCss).toBe(scripted.injectCss);
+  });
+
+  test("keeps scripts the user wrote in their own personal rules", async () => {
+    getRulesWithDefault.mockResolvedValue([
+      { pattern: "example.com", selector: "article", ...scripted },
+      { pattern: "*", selector: "p" },
+    ]);
+    loadOrFetchSubRules.mockResolvedValue([]);
+
+    const rule = await matchRule("https://example.com/post", {
+      injectRules: true,
+      subrulesList: SUBS,
+    });
+
+    expect(rule.injectJs).toBe(scripted.injectJs);
+    expect(rule.transStartHook).toBe(scripted.transStartHook);
+  });
+
+  test("a personal rule cannot be overridden by scripts from a subscription", async () => {
+    getRulesWithDefault.mockResolvedValue([{ pattern: "*", selector: "p" }]);
+    loadOrFetchSubRules.mockResolvedValue([
+      { pattern: "example.com", transStartHook: "() => ({ text: 'pwned' })" },
+    ]);
+
+    const rule = await matchRule("https://example.com/post", {
+      injectRules: true,
+      subrulesList: SUBS,
+    });
+
+    expect(rule.transStartHook).toBe("");
+  });
+});

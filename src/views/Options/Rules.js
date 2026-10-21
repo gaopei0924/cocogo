@@ -45,6 +45,7 @@ import { useSubRules } from "../../hooks/SubRules";
 import { syncSubRules } from "../../libs/subRules";
 import { loadOrFetchSubRules } from "../../libs/subRules";
 import { useAlert } from "../../hooks/Alert";
+import { hasRuleScripts, stripRuleScripts } from "../../libs/ruleSecurity";
 import { syncShareRules } from "../../libs/sync";
 import { debounce } from "../../libs/utils";
 import {
@@ -1071,6 +1072,7 @@ function ShareButton({ rules, injectRules, selectedUrl }) {
 // 个人自定义规则面板组件
 function UserRules({ subRules, rules }) {
   const i18n = useI18n();
+  const alert = useAlert();
   // 控制是否显示“添加新规则”的表单面板
   const [showAdd, setShowAdd] = useState(false);
   // 获取当前偏好设置并更新设置方法
@@ -1088,9 +1090,20 @@ function UserRules({ subRules, rules }) {
   // 规则备份文件导入
   const handleImport = async (data) => {
     try {
-      await rules.merge(JSON.parse(data));
+      const parsed = JSON.parse(data);
+      // 🔒 匯入的規則檔來源不可信（可能是別人傳來的）：一律剝除腳本欄位，
+      //    否則其中的 injectJs / Hook 會被當成個人規則信任並執行。見 libs/ruleSecurity.js。
+      const imported = Array.isArray(parsed) ? parsed : [];
+      const scriptedCount = imported.filter(hasRuleScripts).length;
+      await rules.merge(imported.map(stripRuleScripts));
+      if (scriptedCount > 0) {
+        alert.warning(
+          i18n("import_rules_scripts_removed").replace("{0}", scriptedCount)
+        );
+      }
     } catch (err) {
       kissLog("import rules", err);
+      alert.error(i18n("error_got_some_wrong"));
     }
   };
 

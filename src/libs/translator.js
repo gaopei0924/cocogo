@@ -22,6 +22,13 @@ import {
 } from "../config";
 import { resolveApiPromptSettings } from "../config/prompt";
 import { interpreter } from "./interpreter";
+import {
+  RULE_RUNTIME_LOCKED_KEYS,
+  pickHookResult,
+  redactApiSetting,
+  redactApisMap,
+} from "./ruleSecurity";
+
 import { clearFetchPool } from "./pool";
 import { debounce, scheduleIdle, genEventName, parseAITerms } from "./utils";
 import { escapeHTML } from "./html";
@@ -38,6 +45,9 @@ import { injectInternalCss } from "./injector";
 import { isExt } from "./client";
 import { sendBgMsg } from "./msg";
 import { getDocInfo } from "./docInfo";
+
+// 執行期規則更新可能來自網頁（見 libs/ruleSecurity.js），這些欄位一律不接受
+const RUNTIME_LOCKED_RULE_KEYS = new Set(RULE_RUNTIME_LOCKED_KEYS);
 
 /**
  * @class Translator
@@ -2592,13 +2602,14 @@ overflow-wrap: anywhere !important;`;
     if (transStartHook?.trim()) {
       try {
         interpreter.run(`exports.transStartHook = ${transStartHook}`);
+        // 🔒 hook 只看得到遮蔽過金鑰的設定；回傳值只能改文字、語言與詞典，
+        //    不能改接口設定（否則可改 url 讓真實金鑰被送往外部）
         const hookResult = interpreter.exports.transStartHook({
           ...args,
-          apisMap,
+          apiSetting: redactApiSetting(args.apiSetting),
+          apisMap: redactApisMap(apisMap),
         });
-        if (hookResult) {
-          Object.assign(args, hookResult);
-        }
+        Object.assign(args, pickHookResult(hookResult));
       } catch (err) {
         kissLog("transStartHook", err);
       }
@@ -3113,16 +3124,23 @@ overflow-wrap: anywhere !important;`;
       }
 
       if (injectJs?.trim()) {
-        const apiSetting = { ...this.#apiSetting };
+        const realApiSetting = this.#apiSetting;
+        const realApisMap = this.#apisMap;
         const glossary = { ...this.#glossary };
-        const apisMap = this.#apisMap;
         const apiDectect = tryDetectLang;
+        // 🔒 KT.apiTranslate 依 apiSlug 改用擴充功能內的真實設定，忽略腳本傳入的
+        //    url / 標頭等覆寫，讓腳本能翻譯、卻無法把帶金鑰的請求導向外部
+        const safeApiTranslate = (params = {}) => {
+          const slug = params?.apiSetting?.apiSlug;
+          const apiSetting = (slug && realApisMap.get(slug)) || realApiSetting;
+          return apiTranslate({ ...params, apiSetting });
+        };
         interpreter.import({
           KT: {
-            apiTranslate,
+            apiTranslate: safeApiTranslate,
             apiDectect,
-            apiSetting,
-            apisMap,
+            apiSetting: redactApiSetting(realApiSetting),
+            apisMap: redactApisMap(realApisMap),
             toLang,
             glossary,
           },
@@ -3272,6 +3290,10 @@ overflow-wrap: anywhere !important;`;
     const oldTransAllnow = this.#transAllnow;
     const oldRootMargin = this.#rootMargin;
     for (const key in newRule) {
+      // 🔒 腳本與注入 CSS 只能來自啟動時載入的規則；執行期更新可能由網頁發出
+      if (RUNTIME_LOCKED_RULE_KEYS.has(key)) {
+        continue;
+      }
       if (
         Object.prototype.hasOwnProperty.call(this.#rule, key) &&
         this.#rule[key] !== newRule[key]
