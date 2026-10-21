@@ -86,5 +86,10 @@
     "prettier": "3.6.2",
     "react-app-rewired": "^2.2.1",
     "zx": "^8.8.1"
+  },
+  "jest": {
+    "moduleNameMapper": {
+      "^@streamparser/json$": "<rootDir>/node_modules/@streamparser/json/dist/cjs/index.js"
+    }
   }
 }

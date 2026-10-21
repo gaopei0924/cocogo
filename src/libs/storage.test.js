@@ -5,6 +5,10 @@ import {
 } from "../config";
 import { getSettingWithDefault, runDataMigration } from "./storage";
 
+// webextension-polyfill 在非扩展环境被载入时会主动抛错（"should only be loaded in a
+// browser extension"）。本测试走 localStorage / GM 路径，不需要真实的 browser API。
+jest.mock("webextension-polyfill", () => ({}));
+
 const readStoredJson = (key) => JSON.parse(window.localStorage.getItem(key));
 
 function loadGmStorageModule() {
@@ -88,8 +92,10 @@ describe("settings storage migration", () => {
   test("GM storage reports a clear error when GM APIs are unavailable", async () => {
     const { storage } = loadGmStorageModule();
 
+    // 期望值与 libs/gm.js 实际抛出的讯息一致（"GM API is not available: <method>"），
+    // 上游最新版测试亦已改为此字串。此测试过去因 @streamparser/json 的 ESM 问题从未执行，故未发现不一致。
     await expect(storage.get("missing-gm")).rejects.toThrow(
-      "GM storage API is not available"
+      "GM API is not available"
     );
   });
 
