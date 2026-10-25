@@ -69,6 +69,7 @@ import { getHttpCachePolyfill, putHttpCachePolyfill } from "../libs/cache";
 import {
   DEFAULT_API_LIST,
   OPT_TRANS_BUILTINAI,
+  OPT_TRANS_DEEPL,
   OPT_TRANS_OPENAI,
 } from "../config";
 
@@ -418,5 +419,79 @@ describe("apiTranslate non-batch stream", () => {
       text: ["最终译文", ""],
       isComplete: true,
     });
+  });
+});
+
+describe("apiTranslate DeepL Traditional Chinese", () => {
+  const deeplSetting = {
+    ...DEFAULT_API_LIST.find((api) => api.apiType === OPT_TRANS_DEEPL),
+    key: "test-key",
+    useBatchFetch: true,
+  };
+
+  beforeEach(() => {
+    mockGetCacheDigest.mockResolvedValue("c".repeat(64));
+    getHttpCachePolyfill.mockResolvedValue(null);
+    getBatchQueue.mockImplementation(() => ({
+      addTask: jest.fn().mockResolvedValue(["你好", "ZH"]),
+    }));
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const cacheKeyFor = async (apiSetting) => {
+    await apiTranslate({
+      text: "hello",
+      fromLang: "auto",
+      toLang: "zh-TW",
+      apiSetting,
+      useCache: true,
+    });
+    return getHttpCachePolyfill.mock.calls.at(-1)[0];
+  };
+
+  test("old DeepL cache entries are not reused after the ZH-HANT fix", async () => {
+    expect(await cacheKeyFor(deeplSetting)).toContain("rev=");
+  });
+
+  test("other engines keep their existing cache keys", async () => {
+    expect(await cacheKeyFor(getOpenAiApiSetting("prompt"))).not.toContain(
+      "rev="
+    );
+  });
+
+  test("Chinese text with a Simplified target is still recognised as the same language", async () => {
+    const result = await apiTranslate({
+      text: "你好",
+      fromLang: "auto",
+      toLang: "zh-CN",
+      apiSetting: deeplSetting,
+      useCache: false,
+    });
+    expect(result.isSame).toBe(true);
+  });
+
+  test("a Traditional target still converts Chinese text", async () => {
+    const result = await apiTranslate({
+      text: "你好",
+      fromLang: "auto",
+      toLang: "zh-TW",
+      apiSetting: deeplSetting,
+      useCache: false,
+    });
+    expect(result.isSame).toBe(false);
+  });
+
+  test("the detected ZH source still resolves to a language code", async () => {
+    const result = await apiTranslate({
+      text: "你好",
+      fromLang: "auto",
+      toLang: "zh-TW",
+      apiSetting: deeplSetting,
+      useCache: false,
+    });
+    expect(result.srCode).toBe("zh-CN");
   });
 });

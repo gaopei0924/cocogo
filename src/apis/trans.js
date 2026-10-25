@@ -73,6 +73,27 @@ import {
 import { createSubtitleIndexAligner } from "../libs/subtitleIndexAlign";
 import { kissLog } from "../libs/log";
 import { fetchData, fetchStream } from "../libs/fetch";
+import {
+  GEMINI_LEGACY_THINKING,
+  clampClaudeEffort,
+  clampGeminiCompatEffort,
+  clampGeminiLevel,
+  clampOpenAIEffort,
+  claudeSupportsAdaptiveThinking,
+  claudeThinkingBudget,
+  claudeThinkingOff,
+  geminiThinkingBudget,
+  geminiRetryWithoutThinkingHelps,
+  geminiThinkingFloor,
+  isGptOss,
+  isOpenAIReasoningModel,
+  openAIAcceptsTemperature,
+  openAIReasoningOff,
+  openRouterReasoningOff,
+  rejectsClaudeTemperature,
+  splitVendorModel,
+  usesGeminiThinkingBudget,
+} from "./modelParams";
 import { getMsgHistory } from "./history";
 import { parseBilingualVtt } from "../subtitle/vtt";
 import { getDocInfo } from "../libs/docInfo";
@@ -306,6 +327,15 @@ const geminiText = (parts) =>
         .join("")
     : "";
 
+// Claude 開啟思考時第一個 content 區塊是 thinking，譯文在 type 為 text 的區塊
+const claudeText = (content) =>
+  Array.isArray(content)
+    ? content
+        .filter((block) => block?.type === "text" && block.text)
+        .map((block) => block.text)
+        .join("")
+    : "";
+
 const parseIndexSubtitleRes = (raw, events) => {
   // 对齐器只建一次词表：buildResult 在截断修复兜底时可能执行两次。
   const aligner = createSubtitleIndexAligner(events);
@@ -388,7 +418,10 @@ const siliconflowEffortMap = {
  * 注入推理模式（Thinking）的专用控制参数。
  * 针对 DeepSeek, 阿里百炼, 硅基流动, Cerebras, OpenRouter 各大模型厂商繁杂的推理链配置参数进行统一映射注入。
  */
-const injectThinking = (body, { apiType, thinkingMode, thinkingEffort }) => {
+const injectThinking = (
+  body,
+  { apiType, model, thinkingMode, thinkingEffort }
+) => {
   if (thinkingMode === "auto") return; // 留空由模型网关自动决定
 
   const param = THINKING_PARAM_MAP[apiType];
@@ -418,21 +451,42 @@ const injectThinking = (body, { apiType, thinkingMode, thinkingEffort }) => {
       break;
     case "cerebras":
       if (thinkingMode === "disabled") {
-        body.reasoning_effort = "none";
+        body.reasoning_effort = isGptOss(model) ? "low" : "none";
       } else if (hasEffort) {
         body.reasoning_effort = thinkingEffort;
       }
       break;
     case "openai":
       if (thinkingMode === "disabled") {
-        body.reasoning_effort = "none";
+        const off = openAIReasoningOff(model);
+        if (off) {
+          body.reasoning_effort = off;
+        }
       } else if (thinkingMode === "enabled" && hasEffort) {
-        body.reasoning_effort = thinkingEffort;
+        body.reasoning_effort = clampOpenAIEffort(model, thinkingEffort);
       }
       break;
+    case "gemini2": {
+      const floor = geminiThinkingFloor(model);
+      if (thinkingMode === "disabled") {
+        if (floor === GEMINI_LEGACY_THINKING) {
+          body.reasoning_effort = "none";
+        } else if (floor) {
+          body.reasoning_effort = floor;
+        }
+      } else if (thinkingMode === "enabled" && hasEffort) {
+        body.reasoning_effort = clampGeminiCompatEffort(model, thinkingEffort);
+      }
+      break;
+    }
     case "openrouter":
-      if (hasEffort) {
+      if (thinkingMode === "enabled" && hasEffort) {
         body.reasoning = { effort: thinkingEffort };
+      } else if (thinkingMode === "disabled") {
+        const off = openRouterReasoningOff(model);
+        if (off) {
+          body.reasoning = { effort: off };
+        }
       }
       break;
     default:
@@ -507,7 +561,8 @@ const genDeepl = ({ texts, from, to, url, key }) => {
   const body = {
     text: texts,
     target_lang: to,
-    source_lang: from,
+    // DeepL 的 source_lang 不分繁簡，只接受 ZH
+    source_lang: from?.startsWith("ZH-") ? "ZH" : from,
     // split_sentences: "0",
   };
   const headers = {
@@ -611,7 +666,15 @@ const genOpenAI = ({
     stream: useStream,
   };
 
-  injectThinking(body, { apiType, thinkingMode, thinkingEffort });
+  injectThinking(body, { apiType, model, thinkingMode, thinkingEffort });
+
+  // OpenAI 推理型號只有在推理關閉（none）時才接受自訂 temperature
+  if (
+    THINKING_PARAM_MAP[apiType]?.type === "openai" &&
+    !openAIAcceptsTemperature(model, body.reasoning_effort)
+  ) {
+    delete body.temperature;
+  }
 
   const headers = {
     "Content-type": "application/json",
@@ -663,10 +726,17 @@ const genGemini = ({
   };
 
   if (thinkingMode === "disabled") {
-    body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    const floor = geminiThinkingFloor(model);
+    if (floor === GEMINI_LEGACY_THINKING) {
+      body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    } else if (floor) {
+      body.generationConfig.thinkingConfig = { thinkingLevel: floor };
+    }
   } else if (thinkingMode && thinkingMode !== "auto") {
     if (thinkingEffort && thinkingEffort !== "_default") {
-      body.generationConfig.thinkingConfig = { thinkingLevel: thinkingEffort };
+      body.generationConfig.thinkingConfig = usesGeminiThinkingBudget(model)
+        ? { thinkingBudget: geminiThinkingBudget(thinkingEffort) }
+        : { thinkingLevel: clampGeminiLevel(model, thinkingEffort) };
     }
   }
 
@@ -731,7 +801,7 @@ const genGemini2 = ({
     stream: useStream,
   };
 
-  injectThinking(body, { apiType, thinkingMode, thinkingEffort });
+  injectThinking(body, { apiType, model, thinkingMode, thinkingEffort });
 
   const headers = {
     "Content-type": "application/json",
@@ -767,13 +837,32 @@ const genClaude = ({
     stream: useStream,
   };
 
-  if (thinkingMode && thinkingMode !== "auto") {
-    if (thinkingMode === "enabled") {
+  const hasEffort = thinkingEffort && thinkingEffort !== "_default";
+  if (thinkingMode === "enabled") {
+    if (claudeSupportsAdaptiveThinking(model)) {
       body.thinking = { type: "adaptive" };
-      if (thinkingEffort && thinkingEffort !== "_default") {
-        body.output_config = { effort: thinkingEffort };
+      if (hasEffort) {
+        body.output_config = { effort: clampClaudeEffort(model, thinkingEffort) };
+      }
+    } else {
+      // 4.5 以前的型號只支援固定額度的思考，也不支援 effort
+      const budget = claudeThinkingBudget(thinkingEffort, maxTokens);
+      if (budget) {
+        body.thinking = { type: "enabled", budget_tokens: budget };
       }
     }
+  } else if (thinkingMode === "disabled") {
+    const off = claudeThinkingOff(model);
+    if (off) {
+      body.thinking = off;
+    }
+  }
+
+  // 思考開啟時，以及 Opus 4.7 起與 5.x 型號，Claude 只接受預設 temperature
+  const thinkingOn =
+    body.thinking?.type === "adaptive" || body.thinking?.type === "enabled";
+  if (thinkingOn || rejectsClaudeTemperature(model)) {
+    delete body.temperature;
   }
 
   const headers = {
@@ -820,9 +909,23 @@ const genOpenRouter = ({
 
   injectThinking(body, {
     apiType: OPT_TRANS_OPENROUTER,
+    model,
     thinkingMode,
     thinkingEffort,
   });
+
+  // OpenRouter 上的 OpenAI 推理型號不支援 temperature；
+  // Claude 4.7+ / 5.x 一律不能送，舊版 Claude 在開啟推理時也不能送
+  const { vendor, name: upstreamModel } = splitVendorModel(model);
+  const claudeReasoningOn =
+    !!body.reasoning?.effort && body.reasoning.effort !== "none";
+  if (
+    (vendor === "openai" && isOpenAIReasoningModel(upstreamModel)) ||
+    (vendor === "anthropic" &&
+      (claudeReasoningOn || rejectsClaudeTemperature(upstreamModel)))
+  ) {
+    delete body.temperature;
+  }
 
   const headers = {
     "Content-type": "application/json",
@@ -865,6 +968,7 @@ const genOllama = ({
 
   injectThinking(body, {
     apiType: OPT_TRANS_OLLAMA,
+    model,
     thinkingMode,
     thinkingEffort,
   });
@@ -1247,14 +1351,14 @@ export const parseTransRes = async (
       }
       return parseAIRes(geminiText(modelMsg?.parts), useBatchFetch);
     case OPT_TRANS_CLAUDE:
-      modelMsg = { role: res?.role, content: res?.content?.text };
+      modelMsg = { role: res?.role, content: claudeText(res?.content) };
       if (history && userMsg && modelMsg) {
         history.add(userMsg, {
           role: modelMsg.role,
           content: modelMsg.content,
         });
       }
-      return parseAIRes(res?.content?.[0]?.text ?? "", useBatchFetch);
+      return parseAIRes(claudeText(res?.content), useBatchFetch);
     case OPT_TRANS_CLOUDFLAREAI:
       return [[res?.result?.translated_text]];
     case OPT_TRANS_OLLAMA:
@@ -1313,7 +1417,7 @@ function parseDictRes(res, apiType) {
     case OPT_TRANS_GEMINI:
       return geminiText(res?.candidates?.[0]?.content?.parts);
     case OPT_TRANS_CLAUDE:
-      return res?.content?.[0]?.text || "";
+      return claudeText(res?.content);
     case OPT_TRANS_CUSTOMIZE:
       if (typeof res === "string") return res;
       return res?.text || res?.result || "";
@@ -1896,9 +2000,11 @@ export const handleSubtitle = async ({
       return parseSTRes(res?.choices?.[0]?.message?.content ?? "", events);
     case OPT_TRANS_GEMINI: {
       const candidate = res?.candidates?.[0];
-      const { thinkingMode } = apiSetting;
+      const { thinkingMode, thinkingEffort, model } = apiSetting;
+      // 停用思考後送出的請求必須真的想得更少，否則重送只是多付一次錢
       const thinkingWasOn =
-        thinkingMode && thinkingMode !== "auto" && thinkingMode !== "disabled";
+        thinkingMode === "enabled" &&
+        geminiRetryWithoutThinkingHelps(model, thinkingEffort);
 
       // REVIEW: 本地 AI (Gemini Nano) 强大的降级容灾容错逻辑！
       // 字幕翻译时，如果开启了推理链 (Thinking)，可能会因推理产生大量额外 Token，
@@ -1935,7 +2041,7 @@ export const handleSubtitle = async ({
       return parseSTRes(geminiText(candidate?.content?.parts), events);
     }
     case OPT_TRANS_CLAUDE:
-      return parseSTRes(res?.content?.[0]?.text ?? "", events);
+      return parseSTRes(claudeText(res?.content), events);
     case OPT_TRANS_CUSTOMIZE:
       return res;
     default:
@@ -2100,13 +2206,13 @@ export const handleSummarize = async ({
     case OPT_TRANS_GEMINI:
       return geminiText(res?.candidates?.[0]?.content?.parts).trim() || "";
     case OPT_TRANS_CLAUDE:
-      return res?.content?.[0]?.text?.trim() || "";
+      return claudeText(res?.content).trim();
     case OPT_TRANS_CUSTOMIZE:
       if (typeof res === "string") return res.trim();
       return (
         res?.choices?.[0]?.message?.content?.trim() ||
         geminiText(res?.candidates?.[0]?.content?.parts).trim() ||
-        res?.content?.[0]?.text?.trim() ||
+        claudeText(res?.content).trim() ||
         ""
       );
     default:

@@ -1,7 +1,12 @@
 import {
   normalizeApiModelListUrls,
+  OPT_LANGS_TO_CODE,
+  OPT_LANGS_TO_SPEC,
   OPT_TRANS_CLOUDFLAREAI,
+  OPT_TRANS_DEEPL,
   OPT_TRANS_DEEPSEEK,
+  OPT_TRANS_GEMINI,
+  OPT_TRANS_GEMINI_2,
   OPT_TRANS_OPENAI,
 } from "./api";
 
@@ -63,5 +68,48 @@ describe("normalizeApiModelListUrls", () => {
     ];
 
     expect(normalizeApiModelListUrls(transApis)).toBe(transApis);
+  });
+
+  test("Gemini 相容接口的舊版內建 URL 改成可用 Bearer 驗證的 OpenAI 相容端點", () => {
+    const transApis = [
+      {
+        apiSlug: "Gemini2",
+        apiType: OPT_TRANS_GEMINI_2,
+        modelListUrl: "https://generativelanguage.googleapis.com/v1beta/models",
+      },
+    ];
+
+    const nextApis = normalizeApiModelListUrls(transApis);
+
+    expect(nextApis[0].modelListUrl).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/openai/models"
+    );
+    expect(normalizeApiModelListUrls(nextApis)).toBe(nextApis);
+  });
+
+  test("Gemini 原生接口的同一個 URL 是正確的，不會被改動", () => {
+    const transApis = [
+      {
+        apiSlug: "Gemini",
+        apiType: OPT_TRANS_GEMINI,
+        modelListUrl: "https://generativelanguage.googleapis.com/v1beta/models",
+      },
+    ];
+
+    expect(normalizeApiModelListUrls(transApis)).toBe(transApis);
+  });
+});
+
+describe("DeepL language codes", () => {
+  test("Traditional Chinese targets ZH-HANT instead of the Simplified default", () => {
+    expect(OPT_LANGS_TO_SPEC[OPT_TRANS_DEEPL].get("zh-TW")).toBe("ZH-HANT");
+    expect(OPT_LANGS_TO_SPEC[OPT_TRANS_DEEPL].get("zh-CN")).toBe("ZH-HANS");
+  });
+
+  test("detected source codes map back, including the generic ZH", () => {
+    const toCode = OPT_LANGS_TO_CODE[OPT_TRANS_DEEPL];
+    expect(toCode.get("ZH-HANT")).toBe("zh-TW");
+    expect(toCode.get("ZH-HANS")).toBe("zh-CN");
+    expect(toCode.get("ZH")).toBe("zh-CN");
   });
 });

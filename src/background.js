@@ -37,6 +37,7 @@ import {
   getSettingWithDefault,
   tryInitDefaultData,
   runDataMigration,
+  migrateStoredTransApis,
 } from "./libs/storage";
 import { trySyncSettingAndRules } from "./libs/sync";
 import { fetchHandle, fetchStreamNative } from "./libs/fetch";
@@ -486,6 +487,9 @@ browser.runtime.onStartup.addListener(async () => {
   } = await getSettingWithDefault();
 
   logger.setLevel(logLevel);
+
+  // 模型的停用日可能落在兩次擴充更新之間，啟動時也把已停用的模型寫回替代模型
+  migrateStoredTransApis();
 
   if (clearCache) {
     tryClearCaches();

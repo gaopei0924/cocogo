@@ -17,6 +17,7 @@ import {
   URL_CACHE_SUBTITLE,
   URL_CACHE_CONTEXT,
   OPT_LANGS_TO_CODE,
+  TRANS_CACHE_REVISIONS,
   defaultNobatchUserPrompt,
   defaultDictUserPrompt,
 } from "../config";
@@ -662,6 +663,9 @@ export const apiTranslate = async ({
     toLang,
     version: [v1, v2].join("."),
     promptSig,
+    ...(TRANS_CACHE_REVISIONS[apiType] && {
+      rev: TRANS_CACHE_REVISIONS[apiType],
+    }),
     ...(docInfo?.summary && { ctx: docInfo.summary.slice(0, 50) }),
   };
   const cacheInput = `${URL_CACHE_TRAN}?${queryString.stringify(cacheOpts)}`;
@@ -775,7 +779,9 @@ export const apiTranslate = async ({
   }
 
   // 判断是否发生了“源语言与目标语言相同”的无效翻译情况 (如英文网页翻译为英文)
-  const isSame = fromLang === "auto" && srLang === to;
+  // 也比較語言代碼：DeepL 偵測到的中文一律是 ZH，目標卻分 ZH-HANS / ZH-HANT
+  const isSame =
+    fromLang === "auto" && (srLang === to || (!!srCode && srCode === toLang));
 
   // 4. 将成功的结果写入本地网络缓存中
   if (useCache) {

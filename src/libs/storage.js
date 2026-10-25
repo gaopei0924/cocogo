@@ -179,7 +179,7 @@ const normalizeSettingTransApis = (setting) => {
  * 執行期讀取另有 getSettingWithDefault 的記憶體內修正兜底，此處負責讓儲存值本身也正確，
  * 使設定頁顯示的是實際使用的模型。
  */
-const migrateStoredTransApis = async () => {
+export const migrateStoredTransApis = async () => {
   try {
     const stored = await getSetting();
     if (!stored || !Array.isArray(stored.transApis)) {

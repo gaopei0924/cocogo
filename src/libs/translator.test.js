@@ -10,6 +10,7 @@ const { apiTranslate } = require("../apis");
 const {
   OPT_HIGHLIGHT_WORDS_BEFORETRANS,
 } = require("../config/rules");
+const { DEFAULT_API_LIST, OPT_TRANS_OPENAI } = require("../config/api");
 const { Translator } = require("./translator");
 
 const flushAsync = async () => {
@@ -334,6 +335,10 @@ describe("Translator rule styles", () => {
         <p id="target">Review the <strong>incident response</strong> details</p>
       </main>
     `;
+    // 指定使用 compact 佔位符的接口，不依賴全域備援接口的格式
+    const openAI = DEFAULT_API_LIST.find(
+      (api) => api.apiType === OPT_TRANS_OPENAI
+    );
 
     createTranslator(
       {
@@ -341,8 +346,9 @@ describe("Translator rule styles", () => {
         selector: "#target",
         hasRichText: "true",
         highlightWords: OPT_HIGHLIGHT_WORDS_BEFORETRANS,
+        apiSlug: openAI.apiSlug,
       },
-      { minLength: 0 },
+      { minLength: 0, transApis: [openAI] },
       ["incident"]
     );
     await flushAsync();

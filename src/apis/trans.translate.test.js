@@ -20,7 +20,11 @@ jest.mock("../libs/docInfo", () => ({
 }));
 
 import { handleTranslate } from "./trans";
-import { DEFAULT_API_LIST, OPT_TRANS_OPENAI } from "../config";
+import {
+  DEFAULT_API_LIST,
+  OPT_TRANS_CLAUDE,
+  OPT_TRANS_OPENAI,
+} from "../config";
 import { fetchData, fetchStream } from "../libs/fetch";
 import { trustedTypesHelper } from "../libs/trustedTypes";
 
@@ -416,5 +420,44 @@ describe("handleTranslate", () => {
     expect(body.messages[body.messages.length - 1].content).toBe(
       "Title: Doc title\nContext: Doc context"
     );
+  });
+});
+
+describe("handleTranslate Claude responses", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("skips the thinking block and reads the text block", async () => {
+    fetchData.mockResolvedValueOnce({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Let me think about tone." },
+        {
+          type: "text",
+          text: JSON.stringify([{ text: "你好", sourceLanguage: "en" }]),
+        },
+      ],
+    });
+
+    const result = await collectAsyncGenerator(
+      handleTranslate(["hello"], {
+        from: "en",
+        to: "zh-TW",
+        fromLang: "English",
+        toLang: "Traditional Chinese",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_CLAUDE),
+          model: "claude-haiku-4-5-20251001",
+          useStream: false,
+          thinkingMode: "enabled",
+        },
+        usePool: false,
+      })
+    );
+
+    expect(result).toEqual([{ id: 0, result: ["你好", "en"] }]);
   });
 });

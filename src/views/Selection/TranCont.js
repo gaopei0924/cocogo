@@ -13,7 +13,7 @@ import {
   OPT_TRANS_GOOGLE_2,
 } from "../../config";
 import { useI18n } from "../../hooks/I18n";
-import { decodeHTMLEntities } from "../../libs/html";
+import { fromGoogle2Text, toGoogle2Text } from "../../libs/google2Text";
 import CopyBtn from "./CopyBtn";
 
 /**
@@ -52,7 +52,7 @@ const normalizeChunkText = (text) => {
  * @returns {string} 发送给翻译接口的文本。
  */
 const normalizeRequestText = (text, apiType) =>
-  apiType === OPT_TRANS_GOOGLE_2 ? text.replace(/\r\n|\r|\n/g, "<br>") : text;
+  apiType === OPT_TRANS_GOOGLE_2 ? toGoogle2Text(text) : text;
 
 /**
  * 将接口响应转换为文本框可直接显示和复制的纯文本。
@@ -65,9 +65,7 @@ const normalizeRequestText = (text, apiType) =>
 const normalizeTranslationText = (text, apiType, sourceText) => {
   const normalizedText = normalizeChunkText(text);
   if (apiType === OPT_TRANS_GOOGLE_2) {
-    return decodeHTMLEntities(
-      normalizedText.replace(/<br\s*\/?>[\t ]*/gi, "\n")
-    );
+    return fromGoogle2Text(normalizedText);
   }
 
   if (apiType === OPT_TRANS_GOOGLE) {

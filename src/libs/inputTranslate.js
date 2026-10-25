@@ -5,7 +5,9 @@ import {
   DEFAULT_API_SETTING,
   OPT_INPUT_DOT_DISABLE,
   OPT_INPUT_DOT_MOBILE,
+  OPT_TRANS_GOOGLE_2,
 } from "../config";
+import { fromGoogle2Text, toGoogle2Text } from "./google2Text";
 import { resolveApiPromptSettings } from "../config/prompt";
 import { isMobile } from "./mobile";
 import { genEventName, removeEndchar, matchInputStr, sleep } from "./utils";
@@ -587,15 +589,17 @@ export class InputTranslator {
       addLoading(node, loadingId);
       this.hideFloatButton(); // 翻译期间隐藏按钮
 
-      // 调用翻译 API
+      // 调用翻译 API；Google2 是 HTML 接口，輸入框要的是純文字
+      const isGoogle2 = apiSetting.apiType === OPT_TRANS_GOOGLE_2;
       const { trText, isSame } = await apiTranslate({
-        text,
+        text: isGoogle2 ? toGoogle2Text(text) : text,
         fromLang,
         toLang,
         apiSetting,
       });
 
-      const newText = trText?.trim() || "";
+      const newText =
+        (isGoogle2 ? fromGoogle2Text(trText || "") : trText)?.trim() || "";
       if (!newText || isSame) return;
 
       // 6. 执行替换 (使用新的智能替换函数)
