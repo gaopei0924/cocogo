@@ -466,41 +466,6 @@ export const apiBaiduTTS = (text, lan = "uk", spd = 3) => {
 };
 
 /**
- * 腾讯 Transmart 语言识别 API。
- * @param {string} text 原文文本
- * @returns {Promise<string>} 语言简写代号
- */
-export const apiTencentLangdetect = async (text) => {
-  const input = "https://transmart.qq.com/api/imt";
-  const body = JSON.stringify({
-    header: {
-      fn: "text_analysis",
-      client_key:
-        "browser-chrome-110.0.0-Mac OS-df4bd4c5-a65d-44b2-a40f-42f34f3535f2-1677486696487",
-    },
-    text,
-  });
-  const init = {
-    headers: {
-      "Content-type": "application/json",
-      "user-agent":
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Safari/537.36",
-      referer: "https://transmart.qq.com/zh-CN/index",
-    },
-    method: "POST",
-    body,
-  };
-  const res = await fetchData(input, init, { useCache: true });
-
-  if (res?.language) {
-    await putHttpCachePolyfill(input, init, res);
-    return res.language;
-  }
-
-  return "";
-};
-
-/**
  * 现代浏览器 (Chrome 127+) 内置 Gemini Nano AI 本地语言识别 API。
  * 依靠扩展 runtime/polyfill 桥接特权页面 API 实现。
  * @param {string} text 待测原文

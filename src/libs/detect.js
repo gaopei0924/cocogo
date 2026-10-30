@@ -1,22 +1,22 @@
 /**
  * @file detect.js
- * @description 语言检测服务模块。整合了本地浏览器端检测与各大厂商（谷歌、微软、腾讯、百度等）的远程 API 检测服务，为划词和整页翻译提供基础语言代码匹配。
+ * @description 语言检测服务模块。整合了本地浏览器端检测与远程 API 检测服务（谷歌、百度、浏览器内置 AI），为划词和整页翻译提供基础语言代码匹配。
+ * 微軟與騰訊偵測已失效並移除；舊設定存了這兩個值時，會在讀取時改用 Google（見 normalizeLangDetector）。
  */
 
 import {
   OPT_TRANS_GOOGLE,
   OPT_TRANS_BAIDU,
-  OPT_TRANS_TENCENT,
   OPT_LANGS_TO_CODE,
   OPT_LANGS_MAP,
   OPT_TRANS_BUILTINAI,
   OPT_LANGDETECTOR_MAP,
+  normalizeLangDetector,
 } from "../config";
 import { browser } from "./browser";
 import {
   apiGoogleLangdetect,
   apiBaiduLangdetect,
-  apiTencentLangdetect,
   apiBuiltinAIDetect,
 } from "../apis";
 import { kissLog } from "./log";
@@ -25,14 +25,13 @@ import { kissLog } from "./log";
 const langdetectFns = {
   [OPT_TRANS_GOOGLE]: apiGoogleLangdetect,
   [OPT_TRANS_BAIDU]: apiBaiduLangdetect,
-  [OPT_TRANS_TENCENT]: apiTencentLangdetect,
   [OPT_TRANS_BUILTINAI]: apiBuiltinAIDetect,
 };
 
 /**
  * 尝试检测给定文本的源语言代码
  * @param {string} text 待检测的文本内容
- * @param {string} [langDetector="-"] 选择的检测算法/接口类型 ("-" 表示仅使用本地检测)
+ * @param {string} [storedLangDetector="-"] 设定中保存的检测服务 ("-" 表示仅使用本地检测；已停用的服务会改用 Google)
  * @returns {Promise<string>} 语言代码（如 "en", "zh-CN", 若检测失败返回空字符串 ""）
  *
  * REVIEW:
@@ -40,8 +39,10 @@ const langdetectFns = {
  * 在油猴脚本（Tampermonkey等）环境中，由于无法直接访问完整的 WebExtension 级 API，本地检测必然会报错并进入 catch 分支。
  * 针对油猴客户端，检测工作基本完全依赖远程语言识别服务。因此这套兜底设计是非常合理且必要的。
  */
-export const tryDetectLang = async (text, langDetector = "-") => {
+export const tryDetectLang = async (text, storedLangDetector = "-") => {
   let deLang = "";
+  // 舊設定可能存了已停用的偵測服務，這裡統一換成可用的服務
+  const langDetector = normalizeLangDetector(storedLangDetector);
 
   // 1. 如果配置了特定的远程/内置 AI 语言检测服务，则首选该服务进行识别
   if (OPT_LANGDETECTOR_MAP.has(langDetector)) {
