@@ -1423,7 +1423,13 @@ export default function Apis() {
   const [checkedApiSlugs, setCheckedApiSlugs] = useState([]);
   const [draggingApiSlug, setDraggingApiSlug] = useState("");
   const [dragOverApiSlug, setDragOverApiSlug] = useState("");
-  const [pendingAction, setPendingAction] = useState(null);
+  // 待確認的操作；open 關掉後保留其餘內容，對話框淡出時文字才不會跳動
+  const [pendingAction, setPendingAction] = useState({
+    open: false,
+    action: null,
+    kind: "switch",
+    apiName: "",
+  });
   const detailPanelRef = useRef(null);
   const apiFieldsRef = useRef(null);
 
@@ -1434,22 +1440,26 @@ export default function Apis() {
       action();
       return;
     }
-    setPendingAction({ action, kind, apiName: fields.apiName });
+    setPendingAction({ open: true, action, kind, apiName: fields.apiName });
   }, []);
+
+  const closePendingAction = () => {
+    setPendingAction((prev) => ({ ...prev, open: false, action: null }));
+  };
 
   const handlePendingSave = () => {
     apiFieldsRef.current?.save();
-    pendingAction?.action();
-    setPendingAction(null);
+    pendingAction.action?.();
+    closePendingAction();
   };
 
   const handlePendingDiscard = () => {
-    pendingAction?.action();
-    setPendingAction(null);
+    pendingAction.action?.();
+    closePendingAction();
   };
 
   const handlePendingCancel = () => {
-    setPendingAction(null);
+    closePendingAction();
   };
 
   // 目前無法使用的引擎不提供新增；已存在的項目仍會出現在清單中
@@ -1867,9 +1877,9 @@ export default function Apis() {
         </Box>
       </Stack>
       <UnsavedChangesDialog
-        open={Boolean(pendingAction)}
-        apiName={pendingAction?.apiName}
-        kind={pendingAction?.kind}
+        open={pendingAction.open}
+        apiName={pendingAction.apiName}
+        kind={pendingAction.kind}
         onSave={handlePendingSave}
         onDiscard={handlePendingDiscard}
         onCancel={handlePendingCancel}

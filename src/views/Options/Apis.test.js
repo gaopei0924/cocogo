@@ -626,6 +626,26 @@ describe("Apis unsaved changes", () => {
     view.unmount();
   });
 
+  test("the closing dialog keeps its wording during the fade-out", async () => {
+    const view = await renderTwoApis();
+    await editApiName(view.container, "My OpenAI");
+
+    await act(async () => {
+      Simulate.click(getButton(view.container, "sort_alphabetically"));
+    });
+    await act(async () => {
+      Simulate.click(getDialogButton("cancel"));
+    });
+
+    // MUI 對話框關閉時有淡出動畫，這段期間內容不應跳成「儲存並切換」
+    const closingDialog = getDialog();
+    expect(closingDialog).not.toBeNull();
+    expect(closingDialog.textContent).toContain("save_and_continue");
+    expect(closingDialog.textContent).not.toContain("save_and_switch");
+
+    view.unmount();
+  });
+
   test("warns before the page is closed with unsaved edits", async () => {
     const view = await renderTwoApis();
     const clean = new Event("beforeunload", { cancelable: true });
