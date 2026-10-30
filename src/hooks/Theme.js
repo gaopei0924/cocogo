@@ -86,6 +86,15 @@ const getPageProtocol = () => {
 
 // 懸浮球漸層：品牌色到深一階。白色圖示在兩端分別是 3.68:1 與 5.36:1（非文字需 3:1）
 const FAB_GRADIENT = `linear-gradient(135deg, ${BRAND_COLOR} 0%, ${BRAND_COLOR_STRONG} 100%)`;
+const FAB_SHADOW = `0 4px 14px ${alpha(BRAND_COLOR, 0.4)}`;
+
+// 懸浮球的焦點環：懸浮球疊在任意網頁上，背景深淺無法預期，也不跟著網頁的深淺色走，
+// 所以不用色板的 primary，改用固定的白＋深青雙色環（WCAG 技術 C40）：兩色彼此 13.46:1（≥ 9:1），
+// 任何背景都至少有一色達 3:1；內圈白環貼著漸層，對漸層兩端也有 3.68:1 以上。
+// 環畫在按鈕外 0–4px，Draggable 鍵盤聚焦時會離視窗邊 6px，吸邊那一側才不會被切掉。
+export const FAB_FOCUS_RING_LIGHT = "#FFFFFF";
+export const FAB_FOCUS_RING_DARK = "#083344";
+const FAB_FOCUS_RING = `0 0 0 2px ${FAB_FOCUS_RING_LIGHT}, 0 0 0 4px ${FAB_FOCUS_RING_DARK}`;
 
 // 亮色模式色板：白底 + 石板灰文字 + 青藍主色。
 // primary 用 #0E7490：當文字在白底 5.36:1、白字在它上面也是 5.36:1，達 WCAG AA。
@@ -226,12 +235,19 @@ export const buildThemeOptions = (palette, htmlFontSize) => {
           primary: {
             backgroundImage: FAB_GRADIENT,
             color: "#FFFFFF",
-            boxShadow: `0 4px 14px ${alpha(BRAND_COLOR, 0.4)}`,
+            boxShadow: FAB_SHADOW,
             transition: "box-shadow .2s ease, filter .2s ease",
             "&:hover": {
               backgroundImage: FAB_GRADIENT,
               filter: "brightness(0.94)",
               boxShadow: `0 6px 20px ${alpha(BRAND_COLOR, 0.5)}`,
+            },
+            // 要寫在 &:hover 後面：兩者權重相同，滑鼠同時移上去時才不會被 hover 陰影蓋掉。
+            // outline 改透明：平常看不到，Windows 高對比模式拿掉 box-shadow 時仍會畫出來
+            "&.Mui-focusVisible": {
+              outline: "2px solid transparent",
+              outlineOffset: 2,
+              boxShadow: `${FAB_FOCUS_RING}, ${FAB_SHADOW}`,
             },
           },
         },

@@ -3,11 +3,14 @@ import path from "path";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import Button from "@mui/material/Button";
+import Fab from "@mui/material/Fab";
 import { createTheme, getContrastRatio } from "@mui/material/styles";
 import ThemeProvider, {
   BRAND_FONT_FAMILY,
   BRAND_FONT_FILE,
   DARK_PALETTE,
+  FAB_FOCUS_RING_DARK,
+  FAB_FOCUS_RING_LIGHT,
   LIGHT_PALETTE,
   buildBrandFontFaces,
   buildThemeOptions,
@@ -138,6 +141,95 @@ describe("懸浮球", () => {
 
   test("hover 不再提亮（提亮會讓白色圖示對比下降）", () => {
     expect(fab["&:hover"].filter).not.toMatch(/brightness\(1\.\d+\)/);
+  });
+});
+
+describe("懸浮球的鍵盤焦點環", () => {
+  const fabOf = (palette) =>
+    createTheme(buildThemeOptions(palette, 16)).components.MuiFab.styleOverrides
+      .primary;
+  // 懸浮球疊在任意網頁上：白底、GitHub 淺灰、石板深藍、GitHub dimmed、#333、中灰、純黑，以及品牌色本身
+  const HOST_BACKGROUNDS = [
+    "#FFFFFF",
+    "#F6F8FA",
+    "#1E293B",
+    "#22272E",
+    "#333333",
+    "#777777",
+    "#999999",
+    "#000000",
+    BRAND_COLOR,
+  ];
+
+  test.each([
+    ["亮色", LIGHT_PALETTE],
+    ["暗色", DARK_PALETTE],
+  ])("%s主題都用同一組白＋深青雙色環，不跟著色板走", (_, palette) => {
+    const focus = fabOf(palette)["&.Mui-focusVisible"];
+    expect(focus.boxShadow).toMatch(
+      new RegExp(
+        `^0 0 0 2px ${FAB_FOCUS_RING_LIGHT}, 0 0 0 4px ${FAB_FOCUS_RING_DARK}`
+      )
+    );
+    // 透明 outline 留給 Windows 高對比模式（強制色彩會拿掉 box-shadow，但會把 outline 畫出來）
+    expect(focus.outline).toBe("2px solid transparent");
+  });
+
+  test("兩色彼此 ≥ 9:1（WCAG C40 雙色焦點環），任何背景都至少一色達 3:1", () => {
+    expect(
+      getContrastRatio(FAB_FOCUS_RING_LIGHT, FAB_FOCUS_RING_DARK)
+    ).toBeGreaterThanOrEqual(9);
+    HOST_BACKGROUNDS.forEach((bg) => {
+      const best = Math.max(
+        getContrastRatio(bg, FAB_FOCUS_RING_LIGHT),
+        getContrastRatio(bg, FAB_FOCUS_RING_DARK)
+      );
+      expect([bg, best >= AA_NON_TEXT]).toEqual([bg, true]);
+    });
+  });
+
+  test("內圈白環貼著漸層，對漸層兩端都達 3:1", () => {
+    expect(getContrastRatio(FAB_FOCUS_RING_LIGHT, BRAND_COLOR)).toBeGreaterThanOrEqual(AA_NON_TEXT);
+    expect(getContrastRatio(FAB_FOCUS_RING_LIGHT, BRAND_COLOR_STRONG)).toBeGreaterThanOrEqual(AA_NON_TEXT);
+  });
+
+  test("焦點樣式寫在 hover 後面，滑鼠同時移上去也不會被 hover 陰影蓋掉", () => {
+    const keys = Object.keys(fabOf(LIGHT_PALETTE));
+    expect(keys.indexOf("&.Mui-focusVisible")).toBeGreaterThan(
+      keys.indexOf("&:hover")
+    );
+  });
+
+  test("實際渲染：鍵盤聚焦的懸浮球套上雙色環", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <Fab color="primary" aria-label="fab">
+            x
+          </Fab>
+        </ThemeProvider>
+      );
+    });
+
+    const fabButton = container.querySelector("button");
+    act(() => {
+      fabButton.focus();
+    });
+
+    expect(fabButton.classList.contains("Mui-focusVisible")).toBe(true);
+    // 樣式表會去掉逗號後的空白，比對前統一拿掉
+    const noSpaceAfterComma = (v) => v.replace(/,\s*/g, ",");
+    expect(
+      noSpaceAfterComma(window.getComputedStyle(fabButton).boxShadow)
+    ).toContain(
+      `0 0 0 2px ${FAB_FOCUS_RING_LIGHT},0 0 0 4px ${FAB_FOCUS_RING_DARK}`
+    );
+
+    act(() => root.unmount());
+    container.remove();
   });
 });
 

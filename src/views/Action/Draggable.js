@@ -5,6 +5,9 @@ import { putFab } from "../../libs/storage";
 import { debounce } from "../../libs/utils";
 import Paper from "@mui/material/Paper";
 
+// 鍵盤聚焦時離視窗邊的距離：懸浮球的焦點環畫在按鈕外 4px（見 hooks/Theme.js），再留 2px
+const KEYBOARD_FOCUS_INSET = 6;
+
 // 计算吸附到最近视口边缘的 X 或 Y 坐标
 const getEdgePosition = ({
   x: left,
@@ -14,6 +17,7 @@ const getEdgePosition = ({
   windowWidth,
   windowHeight,
   hover, // 鼠标悬浮时展开显示，移开时吸附并隐藏一半以减少视觉打扰
+  inset = 0, // 展開時離視窗邊的距離（鍵盤聚焦時用，讓焦點環不被切掉）
 }) => {
   const right = windowWidth - left - width;
   const bottom = windowHeight - top - height;
@@ -21,16 +25,23 @@ const getEdgePosition = ({
   const min = Math.min(left, top, right, bottom);
   switch (min) {
     case right:
-      left = hover ? windowWidth - width : windowWidth - width / 2;
+      left = hover ? windowWidth - width - inset : windowWidth - width / 2;
       break;
     case left:
-      left = hover ? 0 : -width / 2;
+      left = hover ? inset : -width / 2;
       break;
     case bottom:
-      top = hover ? windowHeight - height : windowHeight - height / 2;
+      top = hover ? windowHeight - height - inset : windowHeight - height / 2;
       break;
     default:
-      top = hover ? 0 : -height / 2;
+      top = hover ? inset : -height / 2;
+  }
+  if (hover && inset > 0) {
+    // 拖到角落時另一軸也可能貼著視窗邊，一併往內收
+    return {
+      x: Math.min(Math.max(left, inset), windowWidth - width - inset),
+      y: Math.min(Math.max(top, inset), windowHeight - height - inset),
+    };
   }
   return { x: left, y: top };
 };
@@ -144,6 +155,7 @@ export default function Draggable({
       windowWidth,
       windowHeight,
       hover: expanded,
+      inset: keyboardFocus ? KEYBOARD_FOCUS_INSET : 0,
     });
 
     applyTransform(edgePosition.x, edgePosition.y);
@@ -157,6 +169,7 @@ export default function Draggable({
   }, [
     origin,
     expanded,
+    keyboardFocus,
     width,
     height,
     windowWidth,
