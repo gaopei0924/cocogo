@@ -628,7 +628,8 @@ const genVolcengine = ({ texts, from, to }) => {
     text: texts.join(" "),
   };
 
-  const url = "https://translate.volcengine.com/crx/translate/v1";
+  // 不帶結尾斜線會先 307 轉址到這個網址，直接打最終網址省一次往返
+  const url = "https://translate.volcengine.com/crx/translate/v1/";
   const headers = {
     "Content-type": "application/json",
   };

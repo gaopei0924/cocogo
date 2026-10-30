@@ -141,6 +141,7 @@ const userscriptWebpack = (config, env) => {
 // @connect       ephone.ai
 // @connect       translate.volcengine.com
 // @connect       dict.youdao.com
+// @connect       zdic.net
 // @connect       api.anthropic.com
 // @connect       api.deepseek.com
 // @connect       opencode.ai

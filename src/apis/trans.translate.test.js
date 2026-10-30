@@ -25,6 +25,7 @@ import {
   OPT_TRANS_CLAUDE,
   OPT_TRANS_MICROSOFT,
   OPT_TRANS_OPENAI,
+  OPT_TRANS_VOLCENGINE,
 } from "../config";
 import { fetchData, fetchStream } from "../libs/fetch";
 import { trustedTypesHelper } from "../libs/trustedTypes";
@@ -540,5 +541,42 @@ describe("handleTranslate Microsoft Edge endpoint", () => {
     expect(new URL(fetchData.mock.calls[0][0]).searchParams.get("from")).toBe(
       "en"
     );
+  });
+});
+
+describe("handleTranslate Volcengine endpoint", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  // 不帶結尾斜線的網址會先 307 轉址，直接打最終網址省一次往返
+  test("posts to the trailing-slash URL", async () => {
+    fetchData.mockResolvedValueOnce({
+      translation: "你好世界",
+      detected_language: "en",
+    });
+
+    const result = await collectAsyncGenerator(
+      handleTranslate(["Hello world"], {
+        from: "auto",
+        to: "zh-Hant",
+        fromLang: "auto",
+        toLang: "zh-TW",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_VOLCENGINE),
+          key: "",
+          useStream: false,
+          useBatchFetch: false,
+        },
+        usePool: false,
+      })
+    );
+
+    expect(fetchData.mock.calls[0][0]).toBe(
+      "https://translate.volcengine.com/crx/translate/v1/"
+    );
+    expect(result).toEqual([{ id: 0, result: ["你好世界", "en"] }]);
   });
 });

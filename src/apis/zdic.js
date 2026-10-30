@@ -1,7 +1,8 @@
 import { fetchData } from "../libs/fetch";
 import { trustedTypesHelper } from "../libs/trustedTypes";
 
-const ZDIC_HOST = "https://www.zdic.net";
+// www.zdic.net 會 301 轉址到裸網域，直接使用 zdic.net 省一次轉址
+const ZDIC_HOST = "https://zdic.net";
 
 const cleanText = (text) => (text || "").replace(/\s+/g, " ").trim();
 
