@@ -9,7 +9,7 @@ import Snackbar from "@mui/material/Snackbar";
 import MuiAlert from "@mui/material/Alert";
 import { sendBgMsg, sendTabMsg, getCurTab } from "../../libs/msg";
 import { isExt } from "../../libs/client";
-import { useI18n } from "../../hooks/I18n";
+import { useI18n, withShortcutHint } from "../../hooks/I18n";
 import TextField from "@mui/material/TextField";
 import {
   MSG_TRANS_TOGGLE,
@@ -29,6 +29,7 @@ import { getDomainOptions, truncateMiddle } from "../../libs/url";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
 import { isInBlacklist } from "../../libs/blacklist";
 import { useSetting } from "../../hooks/Setting";
+import PopupFooter from "./PopupFooter";
 
 /**
  * Popup 弹窗内容主组件
@@ -70,6 +71,8 @@ export default function PopupCont({
 
   // 从全局配置中读取黑名单字符串数据（多域名用换行或逗号分隔）
   const blacklistValue = contextSetting?.blacklist || "";
+  // 介面語言：決定快捷鍵提示用全形或半形括號
+  const uiLang = contextSetting?.uiLang;
 
   // 计算当前域名是否已经在黑名单中
   const isInCurrentBlacklist = useMemo(() => {
@@ -202,9 +205,10 @@ export default function PopupCont({
     }
   };
 
-  // 手动清除本地的网页翻译缓存数据
-  const handleClearCache = () => {
-    tryClearCaches();
+  // 手动清除本地的网页翻译缓存数据，完成後給使用者明確回饋
+  const handleClearCache = async () => {
+    await tryClearCaches();
+    setSnackbar({ open: true, message: i18n("popup_cache_cleared") });
   };
 
   // 保存当前网页的域名翻译规则到配置存储中
@@ -331,11 +335,11 @@ export default function PopupCont({
                 onChange={handleTransToggle}
               />
             }
-            label={
-              commands["toggleTranslate"]
-                ? `${i18n("translate_alt")}(${commands["toggleTranslate"]})`
-                : i18n("translate_alt")
-            }
+            label={withShortcutHint(
+              i18n("translate_alt"),
+              commands["toggleTranslate"],
+              uiLang
+            )}
           />
         </Grid>
         {/* 开关：网页加载后自动扫描翻译 */}
@@ -522,11 +526,11 @@ export default function PopupCont({
           size="small"
           value={textStyle}
           name="textStyle"
-          label={
-            commands["toggleStyle"]
-              ? `${i18n("text_style_alt")}(${commands["toggleStyle"]})`
-              : i18n("text_style_alt")
-          }
+          label={withShortcutHint(
+            i18n("text_style_alt"),
+            commands["toggleStyle"],
+            uiLang
+          )}
           onChange={handleChange}
           fullWidth
         >
@@ -589,38 +593,8 @@ export default function PopupCont({
             {i18n("clear_cache")}
           </Button>
         </Stack>
-        {/* 底部导航支持及通用设置入口 */}
-        <Stack
-          direction="row"
-          justifyContent="space-between"
-          alignItems="center"
-        >
-          <Button
-            variant="text"
-            onClick={() => {
-              window.open(
-                "https://chromewebstore.google.com/detail/kiss-translator/bdiifdefkgmcblbcghdlonllpjhhjgof/reviews",
-                "_blank"
-              );
-            }}
-          >
-            {i18n("comment_support")}
-          </Button>
-          <Button
-            variant="text"
-            onClick={() => {
-              window.open(
-                "https://github.com/gaopei0924/cocogo-rules#support",
-                "_blank"
-              );
-            }}
-          >
-            {i18n("appreciate_support")}
-          </Button>
-          <Button variant="text" onClick={handleOpenSetting}>
-            {i18n("setting")}
-          </Button>
-        </Stack>
+        {/* 底部支持連結及通用设置入口（與無法使用狀態共用） */}
+        <PopupFooter onOpenSetting={handleOpenSetting} />
       </Stack>
       {/* 操作成功提示气泡提示条 */}
       <Snackbar
