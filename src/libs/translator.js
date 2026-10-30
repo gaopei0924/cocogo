@@ -3169,16 +3169,6 @@ overflow-wrap: anywhere !important;`;
     this.#isJsInjected = true;
 
     try {
-      // const { injectJs, injectCss } = this.#rule;
-      // if (isExt) {
-      //   injectJs && sendBgMsg(MSG_INJECT_JS, injectJs);
-      //   injectCss && sendBgMsg(MSG_INJECT_CSS, injectCss);
-      // } else {
-      //   injectJs &&
-      //     injectInlineJs(injectJs, "kiss-translator-userinit-injector");
-      //   injectCss && injectInternalCss(injectCss);
-      // }
-
       const { injectJs, injectCss, toLang } = this.#rule;
 
       if (isExt) {
