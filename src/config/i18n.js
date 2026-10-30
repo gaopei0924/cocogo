@@ -4465,6 +4465,28 @@ export const I18N = {
     ja: `置き換える`,
     ko: `바꾸기`,
   },
+  // ---- fix/errors ----
+  page_error_generic: {
+    zh: `翻译失败`,
+    en: `Translation failed`,
+    zh_TW: `翻譯失敗`,
+    ja: `翻訳に失敗しました`,
+    ko: `번역에 실패했습니다`,
+  },
+  page_error_http: {
+    zh: `翻译失败（HTTP {status}）`,
+    en: `Translation failed (HTTP {status})`,
+    zh_TW: `翻譯失敗（HTTP {status}）`,
+    ja: `翻訳に失敗しました（HTTP {status}）`,
+    ko: `번역에 실패했습니다 (HTTP {status})`,
+  },
+  page_error_provider: {
+    zh: `服务商返回：{detail}`,
+    en: `Provider message: {detail}`,
+    zh_TW: `服務商訊息：{detail}`,
+    ja: `プロバイダーのメッセージ：{detail}`,
+    ko: `제공업체 메시지: {detail}`,
+  },
 };
 
 /**

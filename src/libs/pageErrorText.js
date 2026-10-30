@@ -1,0 +1,161 @@
+/**
+ * @file pageErrorText.js
+ * @description 翻譯失敗時的錯誤文字。網頁上的重試浮層與懸停氣泡是一般 DOM，網頁腳本讀得到，
+ * 所以只放 HTTP 狀態碼、一句說明與服務商的簡短訊息；請求網址、原始回應與堆疊只寫進 kissLog。
+ * 兩邊都會先去掉網址的查詢字串與帳密，並遮掉使用者設定的金鑰。
+ */
+
+import { newI18n } from "../config";
+import {
+  MODEL_UNAVAILABLE_ERROR,
+  PROVIDER_MESSAGE_MAX_LENGTH,
+  extractProviderMessage,
+  parseHttpError,
+  redactSecrets,
+  redactUrl,
+} from "./httpError";
+import { DEFAULT_UI_LANG } from "./uiLanguage";
+
+// 文字裡的網址（含 chrome-extension:// 之類），遇到空白或引號就結束
+const URL_IN_TEXT_RE = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'<>]+/gi;
+
+// 多組金鑰在設定裡用逗號或換行分隔（與 trans.js 的 keyPick 相同）
+const KEY_SEPARATOR_RE = /\n|,/;
+
+// 文字裡的網址只留 scheme、主機與路徑
+const scrubUrls = (text) =>
+  text.replace(URL_IN_TEXT_RE, (url) => redactUrl(url));
+
+const toOneLine = (text) => text.replace(/\s+/g, " ").trim();
+
+const truncate = (text) =>
+  text.length > PROVIDER_MESSAGE_MAX_LENGTH
+    ? `${text.slice(0, PROVIDER_MESSAGE_MAX_LENGTH - 1)}…`
+    : text;
+
+// 代入 {name} 參數；用函式替換，避免訊息裡的 $& 之類字元被當成替換語法
+const fillTemplate = (template, values) =>
+  template.replace(/\{(\w+)\}/g, (match, name) =>
+    Object.prototype.hasOwnProperty.call(values, name)
+      ? String(values[name])
+      : match
+  );
+
+// 整段是 JSON 的訊息多半是原始回應或事件物件，不是給人看的說明
+const looksLikeJson = (text) => {
+  if (!/^[[{]/.test(text)) {
+    return false;
+  }
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// 非 HTTP 錯誤的訊息：只接受 Error 的 message 或直接丟出的字串，事件物件之類一律不顯示
+const pickPlainMessage = (error) => {
+  if (typeof error === "string") {
+    return error;
+  }
+  if (error && typeof error === "object" && typeof error.message === "string") {
+    return error.message;
+  }
+  return "";
+};
+
+const formatHttpLines = (detail, i18n) => {
+  const head = fillTemplate(i18n("page_error_http"), { status: detail.status });
+  const providerMessage = extractProviderMessage(detail.response);
+  return providerMessage
+    ? [
+        head,
+        fillTemplate(i18n("page_error_provider"), { detail: providerMessage }),
+      ]
+    : [head];
+};
+
+const formatPlainLines = (error, i18n) => {
+  const message = truncate(toOneLine(scrubUrls(pickPlainMessage(error))));
+  const head = i18n("page_error_generic");
+  return message && !looksLikeJson(message) ? [head, message] : [head];
+};
+
+const pageErrorLines = (error, i18n) => {
+  if (error?.name === MODEL_UNAVAILABLE_ERROR && error.message) {
+    return [toOneLine(error.message)];
+  }
+  const detail = parseHttpError(error);
+  return detail ? formatHttpLines(detail, i18n) : formatPlainLines(error, i18n);
+};
+
+/**
+ * 產生寫進網頁 DOM 的錯誤文字。
+ * 「模型已停用」這類已經是友善提示的錯誤原樣顯示；HTTP 錯誤只留狀態碼與服務商訊息（最多 200 字）；
+ * 其他錯誤顯示一句說明，再附上單行、截短、去掉網址查詢字串的訊息。
+ *
+ * @param {*} error 翻譯流程丟出的錯誤
+ * @param {{uiLang?: string, secrets?: string[]}} [options]
+ * @param {string} [options.uiLang] 介面語言，缺少時用繁體中文
+ * @param {string[]} [options.secrets=[]] 要遮掉的金鑰
+ * @returns {string} 可以放進網頁的錯誤文字
+ */
+export const formatPageErrorText = (error, { uiLang, secrets = [] } = {}) => {
+  const i18n = newI18n(uiLang || DEFAULT_UI_LANG);
+  const text = pageErrorLines(error, i18n).join("\n");
+  return redactSecrets(scrubUrls(text), secrets);
+};
+
+const describeError = (error) => {
+  const name = error.name || "UnknownError";
+  const message = error.message ? ` ${error.message}` : "";
+  return `[${name}]${message}\n${error.stack || ""}`;
+};
+
+const stringifyValue = (value) => {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+};
+
+const describeAny = (error) => {
+  if (error instanceof Error) {
+    const cause =
+      error.cause instanceof Error
+        ? `\nCaused by: ${describeError(error.cause)}`
+        : "";
+    return `${describeError(error)}${cause}`;
+  }
+  return typeof error === "string" ? error : stringifyValue(error);
+};
+
+/**
+ * 產生寫進 kissLog 的完整錯誤細節：名稱、訊息、堆疊與上一層原因（cause），
+ * 網址去掉查詢字串、金鑰遮掉。
+ *
+ * @param {*} error 翻譯流程丟出的錯誤
+ * @param {{secrets?: string[]}} [options]
+ * @param {string[]} [options.secrets=[]] 要遮掉的金鑰
+ * @returns {string} 除錯用的錯誤細節
+ */
+export const formatErrorLogText = (error, { secrets = [] } = {}) =>
+  redactSecrets(scrubUrls(describeAny(error)), secrets);
+
+/**
+ * 取出所有翻譯服務設定的金鑰（一個服務可填多組，用逗號或換行分隔）。
+ *
+ * @param {Iterable<Object>} [apiSettings] 翻譯服務設定，例如 apisMap.values()
+ * @returns {string[]} 金鑰清單
+ */
+export const collectConfiguredKeys = (apiSettings) =>
+  Array.from(apiSettings || []).flatMap((api) =>
+    typeof api?.key === "string"
+      ? api.key
+          .split(KEY_SEPARATOR_RE)
+          .map((key) => key.trim())
+          .filter(Boolean)
+      : []
+  );
