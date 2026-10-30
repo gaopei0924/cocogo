@@ -1,14 +1,28 @@
 import {
+  API_SPE_TYPES,
+  DEFAULT_API_LIST,
   normalizeApiModelListUrls,
+  OPT_ADDABLE_TRANS_TYPES,
+  OPT_ALL_TRANS_TYPES,
   OPT_LANGS_TO_CODE,
   OPT_LANGS_TO_SPEC,
+  OPT_TRANS_CLAUDE,
   OPT_TRANS_CLOUDFLAREAI,
   OPT_TRANS_DEEPL,
   OPT_TRANS_DEEPSEEK,
+  OPT_TRANS_EPHONEAI,
   OPT_TRANS_GEMINI,
   OPT_TRANS_GEMINI_2,
+  OPT_TRANS_GOOGLE_2,
   OPT_TRANS_OPENAI,
+  OPT_TRANS_OPENCODEGO,
+  OPT_TRANS_SILICONFLOW,
+  OPT_TRANS_TENCENT,
+  THINKING_PARAM_MAP,
 } from "./api";
+
+const defaultOf = (apiType) =>
+  DEFAULT_API_LIST.find((api) => api.apiType === apiType);
 
 describe("normalizeApiModelListUrls", () => {
   test("旧数据缺少 modelListUrl 时按接口类型补充默认模型列表 URL", () => {
@@ -111,5 +125,169 @@ describe("DeepL language codes", () => {
     expect(toCode.get("ZH-HANT")).toBe("zh-TW");
     expect(toCode.get("ZH-HANS")).toBe("zh-CN");
     expect(toCode.get("ZH")).toBe("zh-CN");
+  });
+});
+
+describe("model list URLs", () => {
+  test.each([
+    [OPT_TRANS_OPENCODEGO, "https://opencode.ai/inference/go/v1/models"],
+    [OPT_TRANS_EPHONEAI, "https://api.ephone.ai/v1/models"],
+    [
+      OPT_TRANS_SILICONFLOW,
+      "https://api.siliconflow.cn/v1/models?sub_type=chat",
+    ],
+    [OPT_TRANS_CLAUDE, "https://api.anthropic.com/v1/models?limit=1000"],
+  ])("%s defaults to %s", (apiType, url) => {
+    expect(defaultOf(apiType).modelListUrl).toBe(url);
+  });
+
+  test.each([
+    [
+      OPT_TRANS_CLAUDE,
+      "https://api.anthropic.com/v1/models",
+      "https://api.anthropic.com/v1/models?limit=1000",
+    ],
+    [
+      OPT_TRANS_SILICONFLOW,
+      "https://api.siliconflow.cn/v1/models",
+      "https://api.siliconflow.cn/v1/models?sub_type=chat",
+    ],
+  ])(
+    "the old built-in %s list URL is upgraded once",
+    (apiType, oldUrl, newUrl) => {
+      const transApis = [{ apiSlug: apiType, apiType, modelListUrl: oldUrl }];
+
+      const nextApis = normalizeApiModelListUrls(transApis);
+
+      expect(nextApis[0].modelListUrl).toBe(newUrl);
+      expect(normalizeApiModelListUrls(nextApis)).toBe(nextApis);
+    }
+  );
+
+  test("a stale URL of one service is not rewritten on another service", () => {
+    const transApis = [
+      {
+        apiSlug: "Custom-anthropic",
+        apiType: OPT_TRANS_OPENAI,
+        modelListUrl: "https://api.anthropic.com/v1/models",
+      },
+    ];
+
+    expect(normalizeApiModelListUrls(transApis)).toBe(transApis);
+  });
+
+  test("old ePhone data without the field gets the new default list URL", () => {
+    const [next] = normalizeApiModelListUrls([
+      { apiSlug: "ePhoneAI", apiType: OPT_TRANS_EPHONEAI },
+    ]);
+
+    expect(next.modelListUrl).toBe("https://api.ephone.ai/v1/models");
+  });
+
+  // 這兩個服務舊版的內建值就是空字串（#854 起存進每位使用者的設定），
+  // 不是使用者自己清空的，所以要升級一次
+  test.each([
+    [OPT_TRANS_EPHONEAI, "https://api.ephone.ai/v1/models"],
+    [OPT_TRANS_OPENCODEGO, "https://opencode.ai/inference/go/v1/models"],
+  ])("the old empty built-in %s list URL is upgraded once", (apiType, url) => {
+    const transApis = [{ apiSlug: apiType, apiType, modelListUrl: "" }];
+
+    const nextApis = normalizeApiModelListUrls(transApis);
+
+    expect(nextApis[0].modelListUrl).toBe(url);
+    expect(normalizeApiModelListUrls(nextApis)).toBe(nextApis);
+  });
+
+  test("clearing the ePhone list URL after the upgrade is respected", () => {
+    const [upgraded] = normalizeApiModelListUrls([
+      { apiSlug: "ePhoneAI", apiType: OPT_TRANS_EPHONEAI, modelListUrl: "" },
+    ]);
+    const cleared = [{ ...upgraded, modelListUrl: "" }];
+
+    expect(normalizeApiModelListUrls(cleared)).toBe(cleared);
+  });
+
+  test("clearing a filled-in old ePhone entry is respected too", () => {
+    const [filled] = normalizeApiModelListUrls([
+      { apiSlug: "ePhoneAI", apiType: OPT_TRANS_EPHONEAI },
+    ]);
+    const cleared = [{ ...filled, modelListUrl: "" }];
+
+    expect(normalizeApiModelListUrls(cleared)).toBe(cleared);
+  });
+
+  test("a custom ePhone list URL is kept, and clearing it later stays cleared", () => {
+    const custom = "https://proxy.example.com/v1/models";
+    const [kept] = normalizeApiModelListUrls([
+      {
+        apiSlug: "ePhoneAI",
+        apiType: OPT_TRANS_EPHONEAI,
+        modelListUrl: custom,
+      },
+    ]);
+    expect(kept.modelListUrl).toBe(custom);
+
+    const cleared = [{ ...kept, modelListUrl: "" }];
+    expect(normalizeApiModelListUrls(cleared)).toBe(cleared);
+  });
+
+  test("other services with an empty list URL are not touched", () => {
+    const transApis = [
+      { apiSlug: "Custom", apiType: OPT_TRANS_CLOUDFLAREAI, modelListUrl: "" },
+    ];
+
+    expect(normalizeApiModelListUrls(transApis)).toBe(transApis);
+  });
+
+  test("fresh defaults need no migration", () => {
+    expect(normalizeApiModelListUrls(DEFAULT_API_LIST)).toBe(DEFAULT_API_LIST);
+  });
+});
+
+describe("THINKING_PARAM_MAP", () => {
+  test("DeepSeek offers the documented low effort after max and high", () => {
+    expect(
+      THINKING_PARAM_MAP[OPT_TRANS_DEEPSEEK].efforts.map(({ value }) => value)
+    ).toEqual(["max", "high", "low"]);
+  });
+});
+
+describe("unavailable engines", () => {
+  test.each([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO])(
+    "%s is marked unavailable and cannot be added",
+    (apiType) => {
+      expect(API_SPE_TYPES.unavailable.has(apiType)).toBe(true);
+      expect(OPT_ADDABLE_TRANS_TYPES).not.toContain(apiType);
+    }
+  );
+
+  test("every other engine can still be added, in the original order", () => {
+    expect(OPT_ADDABLE_TRANS_TYPES).toEqual(
+      OPT_ALL_TRANS_TYPES.filter(
+        (apiType) =>
+          apiType !== OPT_TRANS_TENCENT && apiType !== OPT_TRANS_OPENCODEGO
+      )
+    );
+  });
+
+  test("built-in defaults keep the entries so stored settings still resolve", () => {
+    expect(defaultOf(OPT_TRANS_TENCENT)).toBeDefined();
+    expect(defaultOf(OPT_TRANS_OPENCODEGO).url).toBe(
+      "https://opencode.ai/zen/go/v1/chat/completions"
+    );
+  });
+
+  test.each([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO])(
+    "a new install starts with %s disabled at the bottom",
+    (apiType) => {
+      expect(defaultOf(apiType)).toEqual(
+        expect.objectContaining({ isDisabled: true, sortOrder: 999 })
+      );
+    }
+  );
+
+  test("working engines stay enabled by default", () => {
+    expect(defaultOf(OPT_TRANS_GOOGLE_2).isDisabled).toBe(false);
+    expect(defaultOf(OPT_TRANS_OPENAI).isDisabled).toBe(false);
   });
 });
