@@ -41,6 +41,8 @@
     "build:safari": "node src/scripts/build-safari.mjs",
     "build:userscript-ios": "zx src/scripts/build-ios.mjs",
     "build:rules": "babel-node src/rules.js",
+    "licenses:gen": "node src/scripts/gen-third-party-licenses.mjs",
+    "smoke:webdav": "node src/scripts/webdav-smoke.mjs",
     "format": "prettier --write \"**/*.{js,json,html}\"",
     "build": "pnpm sync-version && pnpm format && pnpm build:chrome && pnpm build:edge && pnpm build:thunderbird && pnpm build:firefox && pnpm build:web && pnpm build:userscript-ios && pnpm build:rules",
     "zip": "zx src/scripts/archive.mjs",
@@ -94,8 +96,8 @@
   },
   "pnpm": {
     "overrides": {
-      "shell-quote": "1.12.0",
-      "websocket-driver": "0.7.5"
+      "shell-quote@<1.12.0": "^1.12.0",
+      "websocket-driver@<0.7.5": "^0.7.5"
     }
   }
 }
