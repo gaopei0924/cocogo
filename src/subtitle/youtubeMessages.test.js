@@ -49,9 +49,10 @@ describe("parseTimedTextMessage", () => {
       "https://youtube.com/api/timedtext?v=a&lang=en",
       "https://m.youtube.com/api/timedtext?v=a&lang=en",
     ]) {
-      expect(parseTimedTextMessage(messageEvent(timedText({ url })))).toEqual(
-        { url, response: RESPONSE }
-      );
+      expect(parseTimedTextMessage(messageEvent(timedText({ url })))).toEqual({
+        url,
+        response: RESPONSE,
+      });
     }
   });
 
@@ -107,7 +108,9 @@ describe("parseTimedTextMessage", () => {
       { response: "x".repeat(MAX_TIMEDTEXT_RESPONSE_LENGTH + 1) },
     ],
   ])("ignores %s", (_, overrides) => {
-    expect(parseTimedTextMessage(messageEvent(timedText(overrides)))).toBeNull();
+    expect(
+      parseTimedTextMessage(messageEvent(timedText(overrides)))
+    ).toBeNull();
   });
 });
 
@@ -122,7 +125,9 @@ describe("parseJumpMessage", () => {
   });
 
   test("ignores jumps from another window or with no source", () => {
-    expect(parseJumpMessage(messageEvent(jump(1000), otherWindow()))).toBeNull();
+    expect(
+      parseJumpMessage(messageEvent(jump(1000), otherWindow()))
+    ).toBeNull();
     expect(parseJumpMessage(messageEvent(jump(1000), null))).toBeNull();
   });
 

@@ -38,7 +38,10 @@ describe("PopupManager.toggle", () => {
   });
 
   test("asks a visible panel to toggle through the inner channel only", () => {
-    const manager = new PopupManager({ translator: {}, processActions: jest.fn() });
+    const manager = new PopupManager({
+      translator: {},
+      processActions: jest.fn(),
+    });
     manager.toggle();
     const listener = jest.fn();
     const unsubscribe = subscribeInnerAction(listener);

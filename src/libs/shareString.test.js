@@ -348,10 +348,13 @@ describe("share passphrase strength", () => {
     "crème brûlée café",
   ];
 
-  test.each(WEAK_PASSPHRASES)("refuses the weak passphrase %p", async (weak) => {
-    expect(getSharePassphraseProblem(weak)).toBe("passphrase_too_weak");
-    await expectCode(encodeShareString(CONFIG, weak), "passphrase_too_weak");
-  });
+  test.each(WEAK_PASSPHRASES)(
+    "refuses the weak passphrase %p",
+    async (weak) => {
+      expect(getSharePassphraseProblem(weak)).toBe("passphrase_too_weak");
+      await expectCode(encodeShareString(CONFIG, weak), "passphrase_too_weak");
+    }
+  );
 
   test.each(ACCEPTABLE_PASSPHRASES)("accepts %p", (passphrase) => {
     expect(getSharePassphraseProblem(passphrase)).toBeNull();

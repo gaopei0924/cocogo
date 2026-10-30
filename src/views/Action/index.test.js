@@ -14,16 +14,24 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 jest.mock("../../hooks/Setting", () => ({
   SettingProvider: ({ children }) => children,
 }));
-jest.mock("../../hooks/Theme", () => ({ children }) => children);
+jest.mock(
+  "../../hooks/Theme",
+  () =>
+    ({ children }) =>
+      children
+);
 jest.mock("../../hooks/WindowSize", () => () => ({ w: 1024, h: 768 }));
 jest.mock("../Popup/Header", () => () => null);
 jest.mock("../Popup/PopupCont", () => () => null);
-jest.mock("./Draggable", () => ({ children }) =>
-  require("react").createElement(
-    "div",
-    { "data-testid": "popup-panel" },
-    children
-  )
+jest.mock(
+  "./Draggable",
+  () =>
+    ({ children }) =>
+      require("react").createElement(
+        "div",
+        { "data-testid": "popup-panel" },
+        children
+      )
 );
 jest.mock("../../libs/msg", () => ({ sendBgMsg: jest.fn() }));
 

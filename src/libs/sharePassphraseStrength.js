@@ -100,7 +100,9 @@ const isSequence = (chars) =>
   [1, -1].some(
     (step) =>
       isCodePointRun(chars, step) ||
-      SEQUENCE_ALPHABETS.some((alphabet) => isAlphabetRun(chars, alphabet, step))
+      SEQUENCE_ALPHABETS.some((alphabet) =>
+        isAlphabetRun(chars, alphabet, step)
+      )
   );
 
 // 4 位數以內的數字（年份、生日、PIN）常被接在字根後面湊長度

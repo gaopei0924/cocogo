@@ -61,7 +61,10 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  getCaptionTracks.mockResolvedValue({ captionTracks: [], fullDescription: "" });
+  getCaptionTracks.mockResolvedValue({
+    captionTracks: [],
+    fullDescription: "",
+  });
 });
 
 afterEach(() => {
@@ -99,7 +102,11 @@ describe("YouTube timedtext messages", () => {
   test("malformed or oversized messages are ignored without throwing", async () => {
     [
       { type: MSG_XHR_DATA_YOUTUBE, url: "not a url", response: "{}" },
-      { type: MSG_XHR_DATA_YOUTUBE, url: { href: timedTextUrl() }, response: "{}" },
+      {
+        type: MSG_XHR_DATA_YOUTUBE,
+        url: { href: timedTextUrl() },
+        response: "{}",
+      },
       {
         type: MSG_XHR_DATA_YOUTUBE,
         url: timedTextUrl("evil.example"),
