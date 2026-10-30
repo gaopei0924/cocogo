@@ -13,6 +13,7 @@ import {
 } from "../../config";
 import { useI18n } from "../../hooks/I18n";
 import { fromGoogle2Text, toGoogle2Text } from "../../libs/google2Text";
+import { TRANBOX_RESULT_PROPS } from "../../libs/tranboxResult";
 import CopyBtn from "./CopyBtn";
 
 /**
@@ -133,6 +134,27 @@ const TRANSLATION_TEXT_SX = {
 };
 
 /**
+ * 譯文閱讀區塊。帶上標記，劃詞流程才會把這裡的選字當成閱讀或複製而略過。
+ *
+ * @param {Object} props 组件参数。
+ * @param {string} props.text 譯文。
+ * @param {string} props.lang 目標語言代碼。
+ * @returns {JSX.Element} 譯文區塊。
+ */
+function TranslationText({ text, lang }) {
+  return (
+    <Typography
+      component="div"
+      lang={lang}
+      sx={TRANSLATION_TEXT_SX}
+      {...TRANBOX_RESULT_PROPS}
+    >
+      {text}
+    </Typography>
+  );
+}
+
+/**
  * 单个划词翻译结果组件，负责发起指定服务商的翻译请求并渲染译文。
  *
  * @param {Object} props 组件参数。
@@ -249,12 +271,11 @@ export default function TranCont({
     return null;
   }
 
+  // 串流中途失敗時保留已收到的譯文，錯誤提示接在下方，畫面與複製內容才一致
   if (simpleStyle) {
     return (
       <Box>
-        {error ? (
-          <Alert severity="error">{error}</Alert>
-        ) : trText ? (
+        {trText ? (
           <Stack direction="row" spacing={1} alignItems="flex-start">
             {loading && (
               <CircularProgress
@@ -262,17 +283,16 @@ export default function TranCont({
                 sx={{ flex: "0 0 auto", mt: "0.45em" }} // 對齊 1.75 行高的第一行中線
               />
             )}
-            <Typography
-              component="div"
-              lang={toLang}
-              sx={TRANSLATION_TEXT_SX}
-            >
-              {trText}
-            </Typography>
+            <TranslationText text={trText} lang={toLang} />
           </Stack>
         ) : loading ? (
           <CircularProgress size={16} />
         ) : null}
+        {error && (
+          <Alert severity="error" sx={{ mt: trText ? 1 : 0 }}>
+            {error}
+          </Alert>
+        )}
       </Box>
     );
   }
@@ -315,14 +335,11 @@ export default function TranCont({
         <CopyBtn text={trText} title={i18n("copy")} />
       </Stack>
 
-      {error ? (
-        <Alert severity="error" sx={{ py: 0 }}>
+      {trText && <TranslationText text={trText} lang={toLang} />}
+      {error && (
+        <Alert severity="error" sx={{ py: 0, mt: trText ? 1 : 0 }}>
           {error}
         </Alert>
-      ) : (
-        <Typography component="div" lang={toLang} sx={TRANSLATION_TEXT_SX}>
-          {trText}
-        </Typography>
       )}
     </Box>
   );

@@ -16,6 +16,10 @@ import {
   getMaxTranBoxY,
   getTranBoxOuterHeight,
 } from "../libs/tranboxPosition";
+import {
+  isInTranboxResult,
+  isSelectionInTranboxResult,
+} from "../libs/tranboxResult";
 
 const TRANBTN_SIZE = isMobile ? 32 : 20;
 const TRANBTN_MOUSE_GAP = isMobile ? 16 : 12;
@@ -369,6 +373,9 @@ export default function useSelectionController({
       const isFromTranbox = isTranboxEvent(e);
       if (isFromTranbox && isPanelInteractiveEvent(e)) return;
       const target = getOriginalEventTarget(e);
+      // 在譯文閱讀區塊裡選字是為了閱讀或複製，比照輸入框略過；
+      // 單擊／雙擊的框內互動模式由下方 handleInteract 另外處理，不受影響
+      if (isFromTranbox && isInTranboxResult(target)) return;
 
       // 必须在 await 释放事件循环前获取 selectionRoot，否则 e.composedPath() 会被清空
       const selectionRoot = isFromTranbox
@@ -378,11 +385,14 @@ export default function useSelectionController({
       const pointerPosition = getPointerPosition(e);
       await sleep(isFromTranbox ? 0 : 200);
 
-      selectionRootRef.current = selectionRoot;
-
       const selection = isFromTranbox
         ? selectionRoot.getSelection?.()
         : window.getSelection();
+      // 從譯文裡開始拖曳、放開時已超出區塊，也一樣略過（在更新 selectionRoot 之前返回）
+      if (isFromTranbox && isSelectionInTranboxResult(selection)) return;
+
+      selectionRootRef.current = selectionRoot;
+
       const snapshot = createSelectionSnapshot(
         selection,
         pointerPosition,

@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import TranCont from "./TranCont";
 import { apiTranslate } from "../../apis";
+import { TRANBOX_RESULT_ATTR } from "../../libs/tranboxResult";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -552,6 +553,82 @@ describe("TranCont", () => {
     const block = getResultBlock(container);
     expect(block.getAttribute("lang")).toBe("zh-TW");
     expect(block.textContent).toBe("精簡譯文");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test.each([
+    ["一般模式", false],
+    ["精簡模式", true],
+  ])("%s的譯文區塊帶有標記，劃詞流程才能略過在譯文裡的選字", async (_, simpleStyle) => {
+    apiTranslate.mockResolvedValueOnce({ trText: "譯文" });
+
+    const { container, root } = renderTranCont({ simpleStyle });
+    await flushEffects();
+
+    expect(getResultBlock(container).hasAttribute(TRANBOX_RESULT_ATTR)).toBe(
+      true
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  /**
+   * 模擬串流先送出部分譯文、接著連線中斷的情況。
+   *
+   * @param {Object} props 覆蓋預設組件參數。
+   * @returns {Promise<{container: HTMLElement, root: Object}>} 渲染結果。
+   */
+  async function renderStreamThenFail(props = {}) {
+    const deferred = createDeferred();
+    apiTranslate.mockReturnValueOnce(deferred.promise);
+
+    const rendered = renderTranCont(props);
+    await flushEffects();
+
+    await act(async () => {
+      apiTranslate.mock.calls[0][0].onStreamChunk({
+        text: "已收到的部分譯文",
+        isComplete: false,
+      });
+    });
+    await act(async () => {
+      deferred.reject(new Error("network lost"));
+      await deferred.promise.catch(() => {});
+    });
+
+    return rendered;
+  }
+
+  test("串流中途失敗時，已收到的譯文和錯誤提示都留在畫面上，複製到的就是看到的內容", async () => {
+    const { container, root } = await renderStreamThenFail();
+
+    expect(getResultText(container)).toBe("已收到的部分譯文");
+    expect(container.querySelector('[role="alert"]').textContent).toContain(
+      "network lost"
+    );
+    expect(container.querySelector("[data-copy-text]").dataset.copyText).toBe(
+      "已收到的部分譯文"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("精簡模式串流中途失敗時，也保留已收到的譯文並顯示錯誤", async () => {
+    const { container, root } = await renderStreamThenFail({
+      simpleStyle: true,
+    });
+
+    expect(getResultText(container)).toBe("已收到的部分譯文");
+    expect(container.querySelector('[role="alert"]').textContent).toContain(
+      "network lost"
+    );
 
     act(() => {
       root.unmount();
