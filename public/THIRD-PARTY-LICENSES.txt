@@ -23,28 +23,32 @@ does not affect or alter Cocogo's own GPL-3.0 license (see `LICENSE` and
 `NOTICE` at the project root).
 
 --------------------------------------------------------------------------------
-Generated: 2026-07-30
-Source of data: `pnpm licenses list --prod --json`
-Distinct license identifiers: 17
-Packages listed: 1233
+Generated: 2026-10-30
+Source of data: `pnpm licenses list --prod --json`, plus the prebuilt
+  bundles listed in PART 3
+Regenerate with: `pnpm licenses:gen` (src/scripts/gen-third-party-licenses.mjs)
+Distinct license identifiers: 18
+Packages listed: 1239
 --------------------------------------------------------------------------------
 
 NOTE / 說明：此清單涵蓋所有 production 相依樹中的套件（含建置期
 工具鏈，例如 react-scripts 所引入的相依），採寧多勿漏的原則列出。
-並非所有列出的套件都會被打包進最終發佈的擴充功能。
+並非所有列出的套件都會被打包進最終發佈的擴充功能。另有少數套件
+是內嵌在其他套件預先打包好的檔案裡一起出貨，另列於最後一部分。
 
 This listing covers the entire production dependency tree (including
 build-time toolchain packages pulled in via react-scripts) and is
 deliberately over-inclusive. Not every package listed here is bundled
-into the shipped extension.
+into the shipped extension. A few packages ship embedded inside another
+package's prebuilt file; they are listed separately in the last part.
 
 
 ================================================================================
 SUMMARY / 授權彙總
 ================================================================================
 
-   1050  MIT
-     47  ISC
+   1056  MIT
+     46  ISC
      41  CC0-1.0
      29  BSD-3-Clause
      27  BSD-2-Clause
@@ -58,10 +62,11 @@ SUMMARY / 授權彙總
       1  (MPL-2.0 OR Apache-2.0)
       1  0BSD
       1  BSD
+      1  BlueOak-1.0.0
       1  CC-BY-4.0
       1  Python-2.0
 
-   1233  TOTAL
+   1239  TOTAL
 
 
 ================================================================================
@@ -70,7 +75,7 @@ PART 1 — PACKAGES BY LICENSE / 依授權分組之套件清單
 
 
 ================================================================================
-LICENSE: MIT   (1050 packages)
+LICENSE: MIT   (1056 packages)
 ================================================================================
 
 * @alloc/quick-lru@5.2.0
@@ -83,7 +88,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/apideck-libraries/better-ajv-errors#readme
     Copyright (c) 2021 Apideck
 
-* @babel/code-frame@7.27.1
+* @babel/code-frame@7.27.1, 7.29.7
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-code-frame
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
@@ -103,7 +108,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://babel.dev/
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/generator@7.28.5
+* @babel/generator@7.28.5, 7.29.8
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-generator
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
@@ -132,7 +137,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/babel/babel-polyfills#readme
     Copyright (c) 2014-present Nicolò Ribaudo and other contributors
 
-* @babel/helper-globals@7.28.0
+* @babel/helper-globals@7.28.0, 7.29.7
     Author:    The Babel Team
     Homepage:  https://github.com/babel/babel#readme
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
@@ -142,12 +147,12 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://babel.dev/docs/en/next/babel-helper-member-expression-to-functions
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/helper-module-imports@7.27.1
+* @babel/helper-module-imports@7.27.1, 7.29.7
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-helper-module-imports
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/helper-module-transforms@7.28.3
+* @babel/helper-module-transforms@7.28.3, 7.29.7
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-helper-module-transforms
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
@@ -157,7 +162,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://babel.dev/docs/en/next/babel-helper-optimise-call-expression
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/helper-plugin-utils@7.27.1
+* @babel/helper-plugin-utils@7.27.1, 7.29.7
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-helper-plugin-utils
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
@@ -177,12 +182,12 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/babel/babel#readme
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/helper-string-parser@7.27.1
+* @babel/helper-string-parser@7.27.1, 7.29.7
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-helper-string-parser
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/helper-validator-identifier@7.28.5
+* @babel/helper-validator-identifier@7.28.5, 7.29.7
     Author:    The Babel Team
     Homepage:  https://github.com/babel/babel#readme
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
@@ -203,7 +208,7 @@ LICENSE: MIT   (1050 packages)
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
     Copyright (c) 2014-present, Facebook, Inc. (ONLY ./src/helpers/regenerator* files)
 
-* @babel/parser@7.28.5
+* @babel/parser@7.28.5, 7.29.9
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-parser
     Copyright (C) 2012-2014 by various contributors (see AUTHORS)
@@ -492,7 +497,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://babel.dev/docs/en/next/babel-plugin-transform-modules-commonjs
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/plugin-transform-modules-systemjs@7.28.5
+* @babel/plugin-transform-modules-systemjs@7.29.8
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-plugin-transform-modules-systemjs
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
@@ -682,17 +687,17 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://babel.dev/docs/en/next/babel-runtime
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/template@7.27.2
+* @babel/template@7.27.2, 7.29.7
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-template
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/traverse@7.28.5
+* @babel/traverse@7.28.5, 7.29.10
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-traverse
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
 
-* @babel/types@7.28.5
+* @babel/types@7.28.5, 7.29.8
     Author:    The Babel Team
     Homepage:  https://babel.dev/docs/en/next/babel-types
     Copyright (c) 2014-present Sebastian McKenzie and other contributors
@@ -701,6 +706,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Charles Samborski
     Homepage:  https://demurgos.github.io/v8-coverage
     Copyright © 2015-2017 Charles Samborski
+    Copyright (c) 2017, Contributors
 
 * @buttercup/fetch@0.2.1
     Author:    Perry Mitchell
@@ -766,7 +772,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/emotion-js/emotion/tree/main#readme
     Copyright (c) Emotion team and other contributors
 
-* @eslint-community/eslint-utils@4.9.1
+* @eslint-community/eslint-utils@4.9.1, 4.10.1
     Author:    Toru Nagashima
     Homepage:  https://github.com/eslint-community/eslint-utils#readme
     Copyright (c) 2018 Toru Nagashima
@@ -946,6 +952,11 @@ LICENSE: MIT   (1050 packages)
 * @nicolo-ribaudo/eslint-scope-5-internals@5.1.1-v1
     Copyright 2022 Nicolò Ribaudo
 
+* @nodable/entities@3.1.0
+    Author:    Amit Gupta
+    Homepage:  https://github.com/nodable/val-parsers#readme
+    (no copyright notice found in the files distributed with this package)
+
 * @nodelib/fs.scandir@2.1.5
     Homepage:  https://github.com/nodelib/nodelib/tree/master#readme
     Copyright (c) Denis Malinochkin
@@ -968,7 +979,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/popperjs/popper-core#readme
     Copyright (c) 2019 Federico Zivolo
 
-* @remix-run/router@1.23.2
+* @remix-run/router@1.23.4
     Author:    Remix Software
     Homepage:  https://github.com/remix-run/react-router#readme
     Copyright (c) React Training LLC 2015-2019
@@ -1135,6 +1146,7 @@ LICENSE: MIT   (1050 packages)
 * @types/estree@0.0.39, 1.0.8
     Homepage:  https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/estree
     Copyright (c) Microsoft Corporation. All rights reserved.
+    Copyright (c) Microsoft Corporation.
 
 * @types/express@4.17.25
     Homepage:  https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/express
@@ -1391,9 +1403,10 @@ LICENSE: MIT   (1050 packages)
     Copyright (c) 2014 Jonathan Ong <me@jongleberry.com>
     Copyright (c) 2015 Douglas Christopher Wilson <doug@somethingdoug.com>
 
-* acorn@7.4.1, 8.15.0, 8.17.0
+* acorn@7.4.1, 8.15.0, 8.19.0
     Homepage:  https://github.com/acornjs/acorn
     Copyright (C) 2012-2018 by various contributors (see AUTHORS)
+    Copyright (C) 2012-2022 by various contributors (see AUTHORS)
 
 * acorn-globals@6.0.0
     Author:    ForbesLindesay
@@ -1429,10 +1442,11 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/TooTallNate/node-agent-base#readme
     (no copyright notice found in the files distributed with this package)
 
-* ajv@6.12.6, 6.15.0, 8.17.1
+* ajv@6.15.0, 8.20.0
     Author:    Evgeny Poberezkin
     Homepage:  https://ajv.js.org
     Copyright (c) 2015-2017 Evgeny Poberezkin
+    Copyright (c) 2015-2021 Evgeny Poberezkin
 
 * ajv-formats@2.1.1
     Author:    Evgeny Poberezkin
@@ -1453,6 +1467,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/chalk/ansi-regex#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * ansi-styles@3.2.1, 4.3.0, 5.2.0
     Author:    Sindre Sorhus
@@ -1463,6 +1478,11 @@ LICENSE: MIT   (1050 packages)
     Author:    Kevin Beaty
     Homepage:  http://github.com/kevinbeaty/any-promise
     Copyright (C) 2014-2016 Kevin Beaty
+
+* anynum@1.0.1
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/anynum#readme
+    Copyright (c) 2026 Natural Intelligence
 
 * arg@5.0.2
     Author:    Josh Junon
@@ -1622,7 +1642,7 @@ LICENSE: MIT   (1050 packages)
 * balanced-match@1.0.2
     Author:    Julian Gruber
     Homepage:  https://github.com/juliangruber/balanced-match
-    Copyright (c) 2013 Julian Gruber &lt;julian@juliangruber.com&gt;
+    Copyright (c) 2013 Julian Gruber <julian@juliangruber.com>
 
 * base-64@1.0.0
     Author:    Mathias Bynens
@@ -1655,7 +1675,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/petkaantonov/bluebird
     Copyright (c) 2013-2018 Petka Antonov
 
-* body-parser@1.20.4
+* body-parser@1.20.8
     Homepage:  https://github.com/expressjs/body-parser#readme
     Copyright (c) 2014 Jonathan Ong <me@jongleberry.com>
     Copyright (c) 2014-2015 Douglas Christopher Wilson <doug@somethingdoug.com>
@@ -1665,7 +1685,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/onlxltd/bonjour-service
     Copyright (https://github.com/onlxltd/bonjour-service) (c) 2021 ON LX Limited
 
-* brace-expansion@1.1.12, 1.1.15, 2.0.2
+* brace-expansion@1.1.21, 2.1.7
     Author:    Julian Gruber
     Homepage:  https://github.com/juliangruber/brace-expansion
     Copyright (c) 2013 Julian Gruber <julian@juliangruber.com>
@@ -1729,6 +1749,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/camelcase#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * camelcase-css@2.0.1
     Author:    Steven Vachon
@@ -1752,6 +1773,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Richie Bendall
     Homepage:  https://github.com/Richienb/char-regex#readme
     Copyright (c) 2019 Richie Bendall
+    Copyright (c) 2020 - 2024 Richie Bendall
 
 * character-entities@2.0.2
     Author:    Titus Wormer
@@ -1795,7 +1817,7 @@ LICENSE: MIT   (1050 packages)
 
 * co@4.6.0
     Homepage:  https://github.com/tj/co#readme
-    Copyright (c) 2014 TJ Holowaychuk &lt;tj@vision-media.ca&gt;
+    Copyright (c) 2014 TJ Holowaychuk <tj@vision-media.ca>
 
 * coa@2.0.2
     Author:    Sergey Berezhnoy
@@ -1816,7 +1838,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/colorjs/color-name
     Copyright (c) 2015 Dmitry Ivanov
 
-* colord@2.9.3
+* colord@2.10.0
     Author:    Vlad Shilov
     Homepage:  https://github.com/omgovich/colord#readme
     Copyright (c) 2020 Vlad Shilov omgovich@ya.ru
@@ -1857,7 +1879,7 @@ LICENSE: MIT   (1050 packages)
     Copyright (c) 2014 Jeremiah Senkpiel <fishrock123@rocketmail.com>
     Copyright (c) 2015 Douglas Christopher Wilson <doug@somethingdoug.com>
 
-* compression@1.8.1
+* compression@1.8.2
     Homepage:  https://github.com/expressjs/compression#readme
     Copyright (c) 2014 Jonathan Ong <me@jongleberry.com>
     Copyright (c) 2014-2015 Douglas Christopher Wilson <doug@somethingdoug.com>
@@ -1900,7 +1922,7 @@ LICENSE: MIT   (1050 packages)
 * cookie-signature@1.0.7
     Author:    TJ Holowaychuk
     Homepage:  https://github.com/visionmedia/node-cookie-signature#readme
-    (no copyright notice found in the files distributed with this package)
+    Copyright (c) 2012 LearnBoost <tj@learnboost.com>
 
 * core-js@3.47.0
     Author:    Denis Pushkarev
@@ -2025,6 +2047,8 @@ LICENSE: MIT   (1050 packages)
     Author:    Josh Junon
     Homepage:  https://github.com/debug-js/debug#readme
     Copyright (c) 2014 TJ Holowaychuk <tj@vision-media.ca>
+    Copyright (c) 2014-2017 TJ Holowaychuk <tj@vision-media.ca>
+    Copyright (c) 2018-2021 Josh Junon
 
 * decimal.js@10.6.0
     Author:    Michael Mclaughlin
@@ -2081,6 +2105,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Douglas Christopher Wilson
     Homepage:  https://github.com/dougwilson/nodejs-depd#readme
     Copyright (c) 2014-2017 Douglas Christopher Wilson
+    Copyright (c) 2014-2018 Douglas Christopher Wilson
 
 * dequal@2.0.3
     Author:    Luke Edwards
@@ -2263,6 +2288,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/escape-string-regexp#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * eslint@8.57.1
     Author:    Nicholas C. Zakas
@@ -2383,7 +2409,12 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/hiddentao/fast-levenshtein#readme
     Copyright (c) 2013 [Ramesh Nair](http://www.hiddentao.com/)
 
-* fast-xml-parser@4.5.3
+* fast-xml-builder@1.3.1
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/fast-xml-builder#readme
+    Copyright (c) 2026 Natural Intelligence
+
+* fast-xml-parser@5.11.2
     Author:    Amit Gupta
     Homepage:  https://github.com/NaturalIntelligence/fast-xml-parser#readme
     Copyright (c) 2017 Amit Kumar Gupta
@@ -2436,13 +2467,14 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/find-up#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * flat-cache@3.2.0
     Author:    Jared Wray
     Homepage:  https://github.com/jaredwray/flat-cache#readme
     Copyright (c) Roy Riojas and Jared Wray
 
-* follow-redirects@1.15.11
+* follow-redirects@1.16.1
     Author:    Ruben Verborgh
     Homepage:  https://github.com/follow-redirects/follow-redirects
     Copyright 2014–present Olivier Lalonde <olalonde@gmail.com>, James Talmage <james@talmage.io>, Ruben Verborgh
@@ -2457,7 +2489,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/TypeStrong/fork-ts-checker-webpack-plugin#readme
     Copyright (c) 2020 TypeStrong
 
-* form-data@3.0.4
+* form-data@3.0.5
     Author:    Felix Geisendörfer
     Homepage:  https://github.com/form-data/form-data#readme
     Copyright (c) 2012 Felix Geisendörfer (felix@debuggable.com) and contributors
@@ -2584,7 +2616,7 @@ LICENSE: MIT   (1050 packages)
 * handle-thing@2.0.1
     Author:    Fedor Indutny
     Homepage:  https://github.com/spdy-http2/handle-thing#readme
-    (no copyright notice found in the files distributed with this package)
+    Copyright Fedor Indutny, 2015.
 
 * has-bigints@1.1.0
     Author:    Jordan Harband
@@ -2616,7 +2648,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/inspect-js/has-tostringtag#readme
     Copyright (c) 2021 Inspect JS
 
-* hasown@2.0.2
+* hasown@2.0.2, 2.0.4
     Author:    Jordan Harband
     Homepage:  https://github.com/inspect-js/hasOwn#readme
     Copyright (c) Jordan Harband and contributors
@@ -2644,7 +2676,7 @@ LICENSE: MIT   (1050 packages)
 * hpack.js@2.1.6
     Author:    Fedor Indutny
     Homepage:  https://github.com/indutny/hpack.js#readme
-    (no copyright notice found in the files distributed with this package)
+    Copyright Fedor Indutny, 2015.
 
 * html-encoding-sniffer@2.0.1
     Author:    Domenic Denicola
@@ -2679,7 +2711,7 @@ LICENSE: MIT   (1050 packages)
 * http-deceiver@1.2.7
     Author:    Fedor Indutny
     Homepage:  https://github.com/indutny/http-deceiver#readme
-    (no copyright notice found in the files distributed with this package)
+    Copyright Fedor Indutny, 2015.
 
 * http-errors@1.6.3, 2.0.1
     Author:    Jonathan Ong
@@ -2693,6 +2725,7 @@ LICENSE: MIT   (1050 packages)
     Copyright (c) 2015 Tim Caswell (https://github.com/creationix) and other
     Copyright io.js contributors. All rights reserved.
     Copyright Node.js contributors. All rights reserved.
+    Copyright Joyent, Inc. and other Node contributors. All rights reserved.
 
 * http-proxy@1.18.1
     Author:    Charlie Robbins
@@ -2704,7 +2737,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/TooTallNate/node-http-proxy-agent#readme
     (no copyright notice found in the files distributed with this package)
 
-* http-proxy-middleware@2.0.9
+* http-proxy-middleware@2.0.10
     Author:    Steven Chim
     Homepage:  https://github.com/chimurai/http-proxy-middleware#readme
     Copyright (c) 2015 Steven Chim
@@ -2861,7 +2894,7 @@ LICENSE: MIT   (1050 packages)
 * is-module@1.0.0
     Author:    Jonathan Ong
     Homepage:  https://github.com/component/is-module#readme
-    (no copyright notice found in the files distributed with this package)
+    Copyright (c) 2014 segmentio <team@segment.io>
 
 * is-negative-zero@2.0.3
     Author:    Jordan Harband
@@ -2906,7 +2939,7 @@ LICENSE: MIT   (1050 packages)
 * is-regexp@1.0.0
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/is-regexp#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Sindre Sorhus
 
 * is-root@2.1.0
     Author:    Sindre Sorhus
@@ -2948,6 +2981,11 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/hughsk/is-typedarray
     (no copyright notice found in the files distributed with this package)
 
+* is-unsafe@2.0.2
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/is-unsafe#readme
+    Copyright (c) 2026 Natural Intelligence
+
 * is-weakmap@2.0.2
     Author:    Jordan Harband
     Homepage:  https://github.com/inspect-js/is-weakmap#readme
@@ -2971,7 +3009,7 @@ LICENSE: MIT   (1050 packages)
 * isarray@1.0.0, 2.0.5
     Author:    Julian Gruber
     Homepage:  https://github.com/juliangruber/isarray
-    (no copyright notice found in the files distributed with this package)
+    Copyright (c) 2013 Julian Gruber <julian@juliangruber.com>
 
 * iterator.prototype@1.1.5
     Author:    Jordan Harband
@@ -3049,7 +3087,7 @@ LICENSE: MIT   (1050 packages)
 
 * jest-pnp-resolver@1.2.3
     Homepage:  https://github.com/arcanis/jest-pnp-resolver
-    (no copyright notice found in the files distributed with this package)
+    Copyright © 2016 Maël Nison
 
 * jest-regex-util@27.5.1, 28.0.2
     Homepage:  https://github.com/facebook/jest#readme
@@ -3109,7 +3147,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/lydell/js-tokens#readme
     Copyright (c) 2014, 2015, 2016, 2017, 2018 Simon Lydell
 
-* js-yaml@3.14.2, 4.2.0
+* js-yaml@3.15.2, 4.3.2
     Author:    Vladimir Zapparov
     Homepage:  https://github.com/nodeca/js-yaml#readme
     Copyright (C) 2011-2015 by Vitaly Puzrin
@@ -3154,7 +3192,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/jprichardson/node-jsonfile#readme
     Copyright (c) 2012-2015, JP Richardson <jprichardson@gmail.com>
 
-* jsonpath@1.1.1
+* jsonpath@1.3.0
     Author:    david@fmail.co.uk
     Homepage:  https://github.com/dchester/jsonpath#readme
     Copyright (c) 2014-2016 David Chester <david@fmail.co.uk>
@@ -3172,7 +3210,7 @@ LICENSE: MIT   (1050 packages)
 * keyv@4.5.4
     Author:    Jared Wray
     Homepage:  https://github.com/jaredwray/keyv
-    (no copyright notice found in the files distributed with this package)
+    MIT © Jared Wray
 
 * kind-of@6.0.3
     Author:    Jon Schlinkert
@@ -3194,9 +3232,9 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/mattcg/language-tags
     (no copyright notice found in the files distributed with this package)
 
-* launch-editor@2.12.0
+* launch-editor@2.14.2
     Author:    Evan You
-    Homepage:  https://github.com/yyx990803/launch-editor#readme
+    Homepage:  https://github.com/vitejs/launch-editor#readme
     Copyright (c) 2017-present, Yuxi (Evan) You
 
 * layerr@3.0.0
@@ -3209,7 +3247,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/sindresorhus/leven#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
 
-* levn@0.3.0, 0.4.1
+* levn@0.4.1
     Author:    George Zahariev
     Homepage:  https://github.com/gkz/levn
     Copyright (c) George Zahariev
@@ -3238,42 +3276,37 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/locate-path#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
-* lodash@4.17.21
+* lodash@4.18.1
     Author:    John-David Dalton
     Homepage:  https://lodash.com/
     Copyright OpenJS Foundation and other contributors <https://openjsf.org/>
-    Copyright and related rights for sample code are waived via CC0. Sample
 
 * lodash.debounce@4.0.8
     Author:    John-David Dalton
     Homepage:  https://lodash.com/
     Copyright jQuery Foundation and other contributors <https://jquery.org/>
-    Copyright and related rights for sample code are waived via CC0. Sample
 
 * lodash.memoize@4.1.2
     Author:    John-David Dalton
     Homepage:  https://lodash.com/
     Copyright jQuery Foundation and other contributors <https://jquery.org/>
-    Copyright and related rights for sample code are waived via CC0. Sample
 
 * lodash.merge@4.6.2
     Author:    John-David Dalton
     Homepage:  https://lodash.com/
     Copyright OpenJS Foundation and other contributors <https://openjsf.org/>
-    Copyright and related rights for sample code are waived via CC0. Sample
 
 * lodash.sortby@4.7.0
     Author:    John-David Dalton
     Homepage:  https://lodash.com/
     Copyright jQuery Foundation and other contributors <https://jquery.org/>
-    Copyright and related rights for sample code are waived via CC0. Sample
 
 * lodash.uniq@4.5.0
     Author:    John-David Dalton
     Homepage:  https://lodash.com/
     Copyright jQuery Foundation and other contributors <https://jquery.org/>
-    Copyright and related rights for sample code are waived via CC0. Sample
 
 * loose-envify@1.4.0
     Author:    Andres Suarez
@@ -3294,6 +3327,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/make-dir#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * math-intrinsics@1.1.0
     Author:    Jordan Harband
@@ -3348,107 +3382,107 @@ LICENSE: MIT   (1050 packages)
 * micromark@3.2.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-core-commonmark@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-factory-destination@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-factory-label@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-factory-space@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-factory-title@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-factory-whitespace@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-character@1.2.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-chunked@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-classify-character@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-combine-extensions@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-decode-numeric-character-reference@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-decode-string@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-encode@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-html-tag-name@1.2.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-normalize-identifier@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-resolve-all@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-sanitize-uri@1.2.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-subtokenize@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-symbol@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromark-util-types@1.1.0
     Author:    Titus Wormer
     Homepage:  https://github.com/micromark/micromark/tree/main#readme
-    (no copyright notice found in the files distributed with this package)
+    MIT © Titus Wormer
 
 * micromatch@4.0.8
     Author:    Jon Schlinkert
@@ -3498,6 +3532,7 @@ LICENSE: MIT   (1050 packages)
 * ms@2.0.0, 2.1.3
     Homepage:  https://github.com/vercel/ms#readme
     Copyright (c) 2016 Zeit, Inc.
+    Copyright (c) 2020 Vercel, Inc.
 
 * multicast-dns@7.2.5
     Author:    Mathias Buus
@@ -3509,7 +3544,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/normalize/mz#readme
     Copyright (c) 2014-2016 Jonathan Ong me@jongleberry.com and Contributors
 
-* nanoid@3.3.11
+* nanoid@3.3.20
     Author:    Andrey Sitnik
     Homepage:  https://github.com/ai/nanoid#readme
     Copyright 2017 Andrey Sitnik <andrey@sitnik.ru>
@@ -3659,7 +3694,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/sindresorhus/open#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
-* optionator@0.8.3, 0.9.4
+* optionator@0.9.4
     Author:    George Zahariev
     Homepage:  https://github.com/gkz/optionator
     Copyright (c) George Zahariev
@@ -3673,11 +3708,13 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/p-limit#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * p-locate@3.0.0, 4.1.0, 5.0.0
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/p-locate#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * p-retry@4.6.2
     Author:    Sindre Sorhus
@@ -3724,6 +3761,11 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/sindresorhus/path-exists#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
 
+* path-expression-matcher@1.6.2
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/path-expression-matcher#readme
+    Copyright (c) 2024
+
 * path-is-absolute@1.0.1
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/path-is-absolute#readme
@@ -3739,7 +3781,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/jbgutierrez/path-parse#readme
     Copyright (c) 2015 Javier Blanco
 
-* path-to-regexp@0.1.12
+* path-to-regexp@0.1.13
     Homepage:  https://github.com/pillarjs/path-to-regexp#readme
     Copyright (c) 2014 Blake Embrey (hello@blakeembrey.com)
 
@@ -3753,7 +3795,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/braveg1rl/performance-now
     Copyright (c) 2013 Braveg1rl
 
-* picomatch@2.3.1, 4.0.3
+* picomatch@2.3.2, 4.0.7
     Author:    Jon Schlinkert
     Homepage:  https://github.com/micromatch/picomatch
     Copyright (c) 2017-present, Jon Schlinkert.
@@ -3783,10 +3825,11 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/ljharb/possible-typed-array-names#readme
     Copyright (c) 2024 Jordan Harband
 
-* postcss@7.0.39, 8.5.6
+* postcss@7.0.39, 8.5.30
     Author:    Andrey Sitnik
     Homepage:  https://postcss.org/
     Copyright 2013 Andrey Sitnik <andrey@sitnik.ru>
+    Copyright 2013 Andrey Sitnik <andrey@sitnik.es>
 
 * postcss-attribute-case-insensitive@5.0.2
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-attribute-case-insensitive#readme
@@ -4008,7 +4051,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-selector-not#readme
     Copyright (c) 2017 Maxime Thirouin
 
-* postcss-selector-parser@6.1.2, 7.1.1
+* postcss-selector-parser@6.1.4, 7.1.6
     Homepage:  https://github.com/postcss/postcss-selector-parser
     Copyright (c) Ben Briggs <beneb.info@gmail.com> (http://beneb.info)
 
@@ -4027,7 +4070,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/TrySound/postcss-value-parser
     Copyright (c) Bogdan Chadkin <trysound@yandex.ru>
 
-* prelude-ls@1.1.2, 1.2.1
+* prelude-ls@1.2.1
     Author:    George Zahariev
     Homepage:  http://preludels.com
     Copyright (c) George Zahariev
@@ -4070,7 +4113,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/wooorm/property-information#readme
     Copyright (c) 2015 Titus Wormer <mailto:tituswormer@gmail.com>
 
-* proxy-addr@2.0.7
+* proxy-addr@2.0.8
     Author:    Douglas Christopher Wilson
     Homepage:  https://github.com/jshttp/proxy-addr#readme
     Copyright (c) 2014-2016 Douglas Christopher Wilson
@@ -4150,6 +4193,7 @@ LICENSE: MIT   (1050 packages)
 * react-is@16.13.1, 17.0.2, 18.3.1, 19.2.3
     Homepage:  https://react.dev/
     Copyright (c) Facebook, Inc. and its affiliates.
+    Copyright (c) Meta Platforms, Inc. and affiliates.
 
 * react-markdown@8.0.7
     Author:    Espen Hovlandsdal
@@ -4160,14 +4204,14 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://reactjs.org/
     Copyright (c) Facebook, Inc. and its affiliates.
 
-* react-router@6.30.3
+* react-router@6.30.6
     Author:    Remix Software
     Homepage:  https://github.com/remix-run/react-router#readme
     Copyright (c) React Training LLC 2015-2019
     Copyright (c) Remix Software Inc. 2020-2021
     Copyright (c) Shopify Inc. 2022-2023
 
-* react-router-dom@6.30.3
+* react-router-dom@6.30.6
     Author:    Remix Software
     Homepage:  https://github.com/remix-run/react-router#readme
     Copyright (c) React Training LLC 2015-2019
@@ -4196,7 +4240,7 @@ LICENSE: MIT   (1050 packages)
 * recursive-readdir@2.2.3
     Author:    Jamison Dance
     Homepage:  https://github.com/jergason/recursive-readdir#readme
-    Copyright (c) <year> <copyright holders>
+    (no copyright notice found in the files distributed with this package)
 
 * reflect.getprototypeof@1.0.10
     Author:    Jordan Harband
@@ -4309,10 +4353,32 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/mcollina/reusify#readme
     Copyright (c) 2015-2024 Matteo Collina
 
-* rollup@2.79.2
+* rollup@2.80.0
     Author:    Rich Harris
     Homepage:  https://rollupjs.org/
     Copyright (c) 2017 [these people](https://github.com/rollup/rollup/graphs/contributors)
+    Copyright (C) 2012-2022 by various contributors (see AUTHORS)
+    Copyright (C) 2012-2020 by various contributors (see AUTHORS)
+    Copyright (c) 2019 Elan Shanker, Paul Miller (https://paulmillr.com)
+    Copyright (c) 2019 Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com), Paul Miller (https://paulmillr.com)
+    Copyright (c) 2014-2018, Jon Schlinkert.
+    Copyright (c) 2012-2019 Paul Miller (https://paulmillr.com), Elan Shanker
+    Copyright © Jorge Bucaran <<https://jorgebucaran.com>>
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+    Copyright (c) 2014-present, Jon Schlinkert.
+    Copyright (c) 2015, 2019 Elan Shanker
+    Copyright (c) Isaac Z. Schlueter
+    Copyright (c) 2014-2016, Jon Schlinkert
+    Copyright (c) 2014-2017, Jon Schlinkert.
+    Copyright 2018 Rich Harris
+    Copyright 2015 Calvin Metcalf
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) 2017-present, Jon Schlinkert.
+    Copyright (c) 2012-2019 Thorsten Lorenz, Paul Miller (https://paulmillr.com)
+    Copyright (c) 2015, Contributors
+    Copyright (c) 2015 Rich Harris
+    Copyright (c) 2015-present, Jon Schlinkert.
+    Copyright (c) 2016, Contributors
 
 * rollup-plugin-terser@7.0.2
     Author:    Bogdan Chadkin
@@ -4371,7 +4437,7 @@ LICENSE: MIT   (1050 packages)
 * select-hose@2.0.0
     Author:    Fedor Indutny
     Homepage:  https://github.com/indutny/select-hose#readme
-    (no copyright notice found in the files distributed with this package)
+    Copyright Fedor Indutny, 2015.
 
 * selfsigned@2.4.1
     Author:    José F. Romaniello
@@ -4390,6 +4456,7 @@ LICENSE: MIT   (1050 packages)
     Copyright (c) 2010 Sencha Inc.
     Copyright (c) 2011 LearnBoost
     Copyright (c) 2011 TJ Holowaychuk
+    Copyright (c) 2014-2015 Douglas Christopher Wilson
 
 * serve-static@1.16.3
     Author:    Douglas Christopher Wilson
@@ -4397,6 +4464,7 @@ LICENSE: MIT   (1050 packages)
     Copyright (c) 2010 Sencha Inc.
     Copyright (c) 2011 LearnBoost
     Copyright (c) 2011 TJ Holowaychuk
+    Copyright (c) 2014-2016 Douglas Christopher Wilson
 
 * set-function-length@1.2.2
     Author:    Jordan Harband
@@ -4423,17 +4491,17 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/sindresorhus/shebang-regex#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
 
-* shell-quote@1.8.3
+* shell-quote@1.12.0
     Author:    James Halliday
     Homepage:  https://github.com/ljharb/shell-quote
     Copyright (c) 2013 James Halliday (mail@substack.net)
 
-* side-channel@1.1.0
+* side-channel@1.1.0, 1.1.1
     Author:    Jordan Harband
     Homepage:  https://github.com/ljharb/side-channel#readme
     Copyright (c) 2019 Jordan Harband
 
-* side-channel-list@1.0.0
+* side-channel-list@1.0.0, 1.0.1
     Author:    Jordan Harband
     Homepage:  https://github.com/ljharb/side-channel-list#readme
     Copyright (c) 2024 Jordan Harband
@@ -4457,11 +4525,12 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/sindresorhus/slash#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * sockjs@0.3.24
     Author:    Marek Majkowski
     Homepage:  https://github.com/sockjs/sockjs-node
-    (no copyright notice found in the files distributed with this package)
+    Copyright (C) 2011 VMware, Inc.
 
 * source-list-map@2.0.1
     Author:    Tobias Koppers @sokra
@@ -4490,12 +4559,12 @@ LICENSE: MIT   (1050 packages)
 * spdy@4.0.2
     Author:    Fedor Indutny
     Homepage:  https://github.com/indutny/node-spdy
-    (no copyright notice found in the files distributed with this package)
+    Copyright Fedor Indutny, 2015.
 
 * spdy-transport@3.0.0
     Author:    Fedor Indutny
     Homepage:  https://github.com/spdy-http2/spdy-transport
-    (no copyright notice found in the files distributed with this package)
+    Copyright Fedor Indutny, 2015.
 
 * split-on-first@3.0.0
     Author:    Sindre Sorhus
@@ -4505,7 +4574,7 @@ LICENSE: MIT   (1050 packages)
 * stable@0.1.8
     Author:    Angry Bytes
     Homepage:  https://github.com/Two-Screen/stable#readme
-    (no copyright notice found in the files distributed with this package)
+    Copyright (C) 2018 Angry Bytes and contributors.
 
 * stack-utils@2.0.6
     Author:    James Talmage
@@ -4516,10 +4585,10 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://www.stacktracejs.com
     Copyright (c) 2017 Eric Wendelin and other contributors
 
-* static-eval@2.0.2
+* static-eval@2.1.1
     Author:    James Halliday
-    Homepage:  https://github.com/substack/static-eval
-    (no copyright notice found in the files distributed with this package)
+    Homepage:  https://github.com/browserify/static-eval
+    Copyright (c) 2013 James Halliday
 
 * statuses@1.5.0, 2.0.2
     Homepage:  https://github.com/jshttp/statuses#readme
@@ -4585,6 +4654,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/chalk/strip-ansi#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * strip-bom@3.0.0, 4.0.0
     Author:    Sindre Sorhus
@@ -4606,7 +4676,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/sindresorhus/strip-json-comments#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
-* strnum@1.1.2
+* strnum@2.5.1
     Author:    Amit Gupta
     Homepage:  https://github.com/NaturalIntelligence/strnum#readme
     Copyright (c) 2021 Natural Intelligence
@@ -4640,6 +4710,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Sindre Sorhus
     Homepage:  https://github.com/chalk/supports-color#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
+    Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 * supports-hyperlinks@2.3.0
     Author:    James Talmage
@@ -4661,11 +4732,12 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/Rich-Harris/svg-parser#README
     (no copyright notice found in the files distributed with this package)
 
-* svgo@1.3.2, 2.8.0
+* svgo@1.3.2, 2.8.4
     Author:    Kir Belevich
     Homepage:  https://github.com/svg/svgo
     Copyright © 2012–2016 Kir Belevich
     Copyright © 2012–2016 Кир Белевич
+    Copyright (c) Kir Belevich
 
 * symbol-tree@3.2.4
     Author:    Joris van der Wel
@@ -4680,6 +4752,7 @@ LICENSE: MIT   (1050 packages)
     Author:    Tobias Koppers @sokra
     Homepage:  https://github.com/webpack/tapable
     Copyright (c) Tobias Koppers @sokra
+    Copyright JS Foundation and other contributors
 
 * temp-dir@2.0.0
     Author:    Sindre Sorhus
@@ -4771,7 +4844,7 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/ajafff/tsutils#readme
     Copyright (c) 2017 Klaus Meinhardt
 
-* type-check@0.3.2, 0.4.0
+* type-check@0.4.0
     Author:    George Zahariev
     Homepage:  https://github.com/gkz/type-check
     Copyright (c) George Zahariev
@@ -4816,10 +4889,10 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/ljharb/unbox-primitive#readme
     Copyright (c) 2019 Jordan Harband
 
-* underscore@1.12.1
+* underscore@1.13.6
     Author:    Jeremy Ashkenas
     Homepage:  https://underscorejs.org
-    Copyright (c) 2009-2020 Jeremy Ashkenas, DocumentCloud and Investigative
+    Copyright (c) 2009-2022 Jeremy Ashkenas, Julian Gonggrijp, and DocumentCloud and Investigative Reporters & Editors
 
 * undici-types@7.16.0
     Homepage:  https://undici.nodejs.org
@@ -4980,7 +5053,7 @@ LICENSE: MIT   (1050 packages)
 * wbuf@1.7.3
     Author:    Fedor Indutny
     Homepage:  https://github.com/indutny/wbuf
-    (no copyright notice found in the files distributed with this package)
+    Copyright Fedor Indutny, 2014.
 
 * web-streams-polyfill@3.3.3
     Author:    Mattias Buelens
@@ -4988,7 +5061,7 @@ LICENSE: MIT   (1050 packages)
     Copyright (c) 2024 Mattias Buelens
     Copyright (c) 2016 Diwank Singh Tomer
 
-* webdav@5.8.0
+* webdav@5.11.0
     Author:    Perry Mitchell
     Homepage:  https://github.com/perry-mitchell/webdav-client#readme
     Copyright (c) 2016 Perry Mitchell
@@ -5152,10 +5225,17 @@ LICENSE: MIT   (1050 packages)
     Homepage:  https://github.com/chalk/wrap-ansi#readme
     Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
-* ws@7.5.10, 8.19.0
+* ws@7.5.13, 8.22.0
     Author:    Einar Otto Stangvik
     Homepage:  https://github.com/websockets/ws
     Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
+    Copyright (c) 2013 Arnout Kazemier and contributors
+    Copyright (c) 2016 Luigi Pinca and contributors
+
+* xml-naming@0.3.0
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/xml-naming#readme
+    Copyright (c) 2026 Natural Intelligence
 
 * xmlchars@2.2.0
     Author:    Louis-Dominique Dubeau
@@ -5173,19 +5253,14 @@ LICENSE: MIT   (1050 packages)
 
 
 ================================================================================
-LICENSE: ISC   (47 packages)
+LICENSE: ISC   (46 packages)
 ================================================================================
 
 * @istanbuljs/load-nyc-config@1.1.0
     Homepage:  https://github.com/istanbuljs/load-nyc-config#readme
     Copyright (c) 2019, Contributors
 
-* @trysound/sax@0.2.0
-    Author:    Isaac Z. Schlueter
-    Homepage:  https://github.com/svg/sax#readme
-    Copyright (c) Isaac Z. Schlueter and Contributors
-
-* @ungap/structured-clone@1.3.1
+* @ungap/structured-clone@1.4.0
     Author:    Andrea Giammarchi
     Homepage:  https://github.com/ungap/structured-clone#readme
     Copyright (c) 2021, Andrea Giammarchi, @WebReflection
@@ -5225,7 +5300,7 @@ LICENSE: ISC   (47 packages)
     Homepage:  https://github.com/mcollina/fastq#readme
     Copyright (c) 2015-2020, Matteo Collina <matteo.collina@gmail.com>
 
-* flatted@3.4.2
+* flatted@3.4.4
     Author:    Andrea Giammarchi
     Homepage:  https://github.com/WebReflection/flatted#readme
     Copyright (c) 2018-2020, Andrea Giammarchi, @WebReflection
@@ -5255,6 +5330,7 @@ LICENSE: ISC   (47 packages)
     Author:    Gulp Team
     Homepage:  https://github.com/gulpjs/glob-parent#readme
     Copyright (c) 2015, 2019 Elan Shanker
+    Copyright (c) 2015, 2019 Elan Shanker, 2021 Blaine Bublitz <blaine.bublitz@gmail.com>, Eric Schoffstall <yo@contra.io> and other contributors
 
 * graceful-fs@4.2.11
     Homepage:  https://github.com/isaacs/node-graceful-fs#readme
@@ -5298,10 +5374,11 @@ LICENSE: ISC   (47 packages)
     Homepage:  https://github.com/calvinmetcalf/minimalistic-assert
     Copyright 2015 Calvin Metcalf
 
-* minimatch@3.1.2, 3.1.5, 5.1.6, 9.0.5
+* minimatch@3.1.5, 5.1.9, 9.0.9
     Author:    Isaac Z. Schlueter
     Homepage:  https://github.com/isaacs/minimatch#readme
     Copyright (c) Isaac Z. Schlueter and Contributors
+    Copyright (c) 2011-2023 Isaac Z. Schlueter and Contributors
 
 * once@1.4.0
     Author:    Isaac Z. Schlueter
@@ -5317,6 +5394,7 @@ LICENSE: ISC   (47 packages)
     Author:    Alexey Raspopov
     Homepage:  https://github.com/alexeyraspopov/picocolors#readme
     Copyright (c) 2021 Alexey Raspopov, Kostiantyn Denysov, Anton Verinov
+    Copyright (c) 2021-2024 Oleksii Raspopov, Kostiantyn Denysov, Anton Verinov
 
 * postcss-modules-extract-imports@3.1.0
     Author:    Glen Maddern
@@ -5399,7 +5477,7 @@ LICENSE: ISC   (47 packages)
     Homepage:  https://github.com/isaacs/yallist#readme
     Copyright (c) Isaac Z. Schlueter and Contributors
 
-* yaml@1.10.2
+* yaml@1.10.3
     Author:    Eemeli Aro
     Homepage:  https://eemeli.org/yaml/v1/
     Copyright 2018 Eemeli Aro <eemeli@gmail.com>
@@ -5417,95 +5495,95 @@ LICENSE: CC0-1.0   (41 packages)
 * @csstools/normalize.css@12.1.1
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/normalize.css#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-cascade-layers@1.1.1
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-cascade-layers#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-color-function@1.1.1
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-color-function#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-font-format-keywords@1.0.1
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-font-format-keywords#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-hwb-function@1.0.2
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-hwb-function#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-ic-unit@1.0.1
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-ic-unit#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-is-pseudo-class@2.0.7
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-is-pseudo-class#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-nested-calc@1.0.0
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-nested-calc#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-normalize-display-values@1.0.1
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-oklab-function@1.1.1
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-oklab-function#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-progressive-custom-properties@1.3.0
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-stepped-value-functions@1.0.1
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-stepped-value-functions#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-text-decoration-shorthand@1.0.0
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-text-decoration-shorthand#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-trigonometric-functions@1.0.2
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-trigonometric-functions#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/postcss-unset-value@1.0.2
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-unset-value#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * @csstools/selector-specificity@2.2.0
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/packages/selector-specificity#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * css-blank-pseudo@3.0.3
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/css-blank-pseudo#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * css-has-pseudo@3.0.4
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/css-has-pseudo#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * css-prefers-color-scheme@6.0.3
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/css-prefers-color-scheme#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * cssdb@7.11.2
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/cssdb#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * language-subtag-registry@0.3.23
     Homepage:  https://github.com/mattcg/language-subtag-registry
@@ -5514,102 +5592,101 @@ LICENSE: CC0-1.0   (41 packages)
 * mdn-data@2.0.4, 2.0.14
     Author:    Mozilla Developer Network
     Homepage:  https://developer.mozilla.org
-    Copyright and Related Rights in the Work and the meaning and intended legal
-    Copyright and Related Rights in the Work or (ii) assert any associated claims
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-browser-comments@4.0.0
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-browser-comments#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-color-functional-notation@4.2.4
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-color-functional-notation#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-color-rebeccapurple@7.1.1
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-color-rebeccapurple#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-dir-pseudo-class@6.0.5
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-dir-pseudo-class#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-double-position-gradients@3.1.2
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-double-position-gradients#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-env-function@4.0.6
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-env-function#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-focus-visible@6.0.4
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-focus-visible#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-focus-within@5.0.4
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-focus-within#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-gap-properties@3.0.5
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-gap-properties#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-image-set-function@4.0.7
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-image-set-function#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-lab-function@4.2.1
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-lab-function#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-logical@5.0.4
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-logical#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-nesting@10.2.0
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-nesting#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-normalize@10.0.1
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-normalize#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-overflow-shorthand@3.0.4
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-overflow-shorthand#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-place@7.0.5
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-place#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-preset-env@7.8.3
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugin-packs/postcss-preset-env#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * postcss-pseudo-class-any-link@7.1.6
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/postcss-plugins/tree/main/plugins/postcss-pseudo-class-any-link#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 * sanitize.css@13.0.0
     Author:    Jonathan Neal
     Homepage:  https://github.com/csstools/sanitize.css#readme
-    Copyright and Related Rights in the Work and the meaning and intended legal
+    (no copyright notice found in the files distributed with this package)
 
 
 ================================================================================
@@ -5657,7 +5734,7 @@ LICENSE: BSD-3-Clause   (29 packages)
     Copyright © 2011, Paul Vorbach. All rights reserved.
     Copyright © 2009, Jeff Mott. All rights reserved.
 
-* diff@5.2.0
+* diff@5.2.2
     Homepage:  https://github.com/kpdecker/jsdiff#readme
     Copyright (c) 2009-2015, Kevin Decker <kpdecker@gmail.com>
 
@@ -5671,11 +5748,11 @@ LICENSE: BSD-3-Clause   (29 packages)
     Homepage:  https://github.com/estools/esquery/
     Copyright (c) 2013, Joel Feenstra
 
-* fast-uri@3.1.0
+* fast-uri@3.1.8
     Author:    Vincent Le Goff
     Homepage:  https://github.com/fastify/fast-uri
     Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bba3f1097c9f52e7d9d3aba8cdcaae
-    Copyright (c) 2021-present The Fastify team
+    Copyright (c) 2021-present The Fastify team <https://github.com/fastify/fastify#team>
 
 * filesize@8.0.7
     Author:    Jason Mulligan
@@ -5723,7 +5800,7 @@ LICENSE: BSD-3-Clause   (29 packages)
     Copyright © 2011-2012, Paul Vorbach.
     Copyright © 2009, Jeff Mott.
 
-* qs@6.14.1
+* qs@6.14.2, 6.16.1
     Homepage:  https://github.com/ljharb/qs
     Copyright (c) 2014, Nathan LaFreniere and other [contributors](https://github.com/ljharb/qs/graphs/contributors)
 
@@ -5741,7 +5818,7 @@ LICENSE: BSD-3-Clause   (29 packages)
     Homepage:  https://github.com/mozilla/source-map
     Copyright (c) 2009-2011, Mozilla Foundation and contributors
 
-* source-map-js@1.2.1
+* source-map-js@1.2.2
     Author:    Valentin 7rulnik Semirulnik
     Homepage:  https://github.com/7rulnik/source-map-js
     Copyright (c) 2009-2011, Mozilla Foundation and contributors
@@ -5827,7 +5904,7 @@ LICENSE: BSD-2-Clause   (27 packages)
     Homepage:  https://github.com/fb55/entities#readme
     Copyright (c) Felix Böhm
 
-* escodegen@1.14.3, 2.1.0
+* escodegen@2.1.0
     Homepage:  http://github.com/estools/escodegen
     Copyright (C) 2012 Yusuke Suzuki (twitter: @Constellation) and other contributors.
 
@@ -5848,20 +5925,20 @@ LICENSE: BSD-2-Clause   (27 packages)
 
 * esrecurse@4.3.0
     Homepage:  https://github.com/estools/esrecurse
-    (no copyright notice found in the files distributed with this package)
+    Copyright (C) 2014 Yusuke Suzuki
 
 * estraverse@4.3.0, 5.3.0
     Homepage:  https://github.com/estools/estraverse
-    (no copyright notice found in the files distributed with this package)
+    Copyright (C) 2012-2016 Yusuke Suzuki
 
 * esutils@2.0.3
     Homepage:  https://github.com/estools/esutils
-    (no copyright notice found in the files distributed with this package)
+    Copyright (C) 2013 Yusuke Suzuki
 
 * glob-to-regexp@0.4.1
     Author:    Nick Fitzgerald
     Homepage:  https://github.com/fitzgen/glob-to-regexp#readme
-    (no copyright notice found in the files distributed with this package)
+    Copyright (c) 2013, Nick Fitzgerald
 
 * nth-check@1.0.2, 2.1.1
     Author:    Felix Boehm
@@ -5901,70 +5978,50 @@ LICENSE: Apache-2.0   (26 packages)
 * @humanwhocodes/config-array@0.13.0
     Author:    Nicholas C. Zakas
     Homepage:  https://github.com/humanwhocodes/config-array#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
+    (no copyright notice found in the files distributed with this package)
 
 * @humanwhocodes/module-importer@1.0.1
     Author:    Nicholas C. Zaks
     Homepage:  https://github.com/humanwhocodes/module-importer#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
+    (no copyright notice found in the files distributed with this package)
 
 * @surma/rollup-plugin-off-main-thread@2.2.3
     Author:    Surma
     Homepage:  https://github.com/surma/rollup-plugin-off-main-thread#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
     Copyright 2018 Google Inc.
 
 * @webassemblyjs/leb128@1.13.2
     Homepage:  https://github.com/xtuc/webassemblyjs#readme
     Copyright 2012 The Obvious Corporation.
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
 
 * @xtuc/long@4.2.2
     Author:    Daniel Wirtz
     Homepage:  https://github.com/dcodeIO/long.js#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
+    (no copyright notice found in the files distributed with this package)
 
 * ansi-html@0.0.9
     Author:    Tjatse
     Homepage:  https://github.com/Tjatse/ansi-html
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
+    (no copyright notice found in the files distributed with this package)
 
 * ansi-html-community@0.0.8
     Author:    mahdyar
     Homepage:  https://github.com/mahdyar/ansi-html-community
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
+    (no copyright notice found in the files distributed with this package)
 
 * aria-query@5.3.2
     Author:    Jesse Beach
     Homepage:  https://github.com/A11yance/aria-query#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
     Copyright 2020 A11yance
 
 * axobject-query@4.1.0
     Author:    Jesse Beach
     Homepage:  https://github.com/A11yance/axobject-query#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
     Copyright 2020 A11yance
 
 * baseline-browser-mapping@2.10.37
     Homepage:  https://github.com/web-platform-dx/baseline-browser-mapping#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
+    (no copyright notice found in the files distributed with this package)
 
 * bser@2.1.1
     Author:    Wez Furlong
@@ -5978,21 +6035,16 @@ LICENSE: Apache-2.0   (26 packages)
 
 * doctrine@2.1.0, 3.0.0
     Homepage:  https://github.com/eslint/doctrine
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
+    (no copyright notice found in the files distributed with this package)
 
 * ejs@3.1.10
     Author:    Matthew Eernisse
     Homepage:  https://github.com/mde/ejs
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [yyyy] [name of copyright owner]
+    (no copyright notice found in the files distributed with this package)
 
 * eslint-visitor-keys@2.1.0, 3.4.3
     Author:    Toru Nagashima
     Homepage:  https://github.com/eslint/eslint-visitor-keys#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
     Copyright contributors
 
 * faye-websocket@0.11.4
@@ -6013,8 +6065,6 @@ LICENSE: Apache-2.0   (26 packages)
 * human-signals@2.1.0
     Author:    ehmicky
     Homepage:  https://git.io/JeluP
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
     Copyright 2019 ehmicky <ehmicky@gmail.com>
 
 * jake@10.9.4
@@ -6025,9 +6075,7 @@ LICENSE: Apache-2.0   (26 packages)
 * ts-interface-checker@0.1.13
     Author:    Dmitry S, Grist Labs
     Homepage:  https://github.com/gristlabs/ts-interface-checker#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright {yyyy} {name of copyright owner}
+    (no copyright notice found in the files distributed with this package)
 
 * typescript@4.9.5
     Author:    Microsoft Corp.
@@ -6039,10 +6087,10 @@ LICENSE: Apache-2.0   (26 packages)
     Homepage:  https://github.com/daaku/nodejs-walker
     Copyright 2013 Naitik Shah
 
-* websocket-driver@0.7.4
+* websocket-driver@0.7.5
     Author:    James Coglan
     Homepage:  https://github.com/faye/websocket-driver-node
-    Copyright 2010-2020 James Coglan
+    Copyright 2010-2026 James Coglan
 
 * websocket-extensions@0.1.4
     Author:    James Coglan
@@ -6052,8 +6100,7 @@ LICENSE: Apache-2.0   (26 packages)
 * xml-name-validator@3.0.0
     Author:    Domenic Denicola
     Homepage:  https://github.com/jsdom/xml-name-validator#readme
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
+    (no copyright notice found in the files distributed with this package)
 
 
 ================================================================================
@@ -6062,12 +6109,14 @@ LICENSE: MPL-2.0   (2 packages)
 
 * axe-core@4.11.1
     Homepage:  https://www.deque.com/axe/
-    (no copyright notice found in the files distributed with this package)
+    Copyright (c) 2014 Yehuda Katz, Tom Dale, Stefan Penner and contributors
+    Copyright (c) 2010, Linden Research, Inc.
+    Copyright (c) 2012, Joshua Bell
 
 * webextension-polyfill@0.10.0
     Author:    Mozilla
     Homepage:  https://github.com/mozilla/webextension-polyfill
-    (c) under Patent Claims infringed by Covered Software in the absence of
+    (no copyright notice found in the files distributed with this package)
 
 
 ================================================================================
@@ -6106,7 +6155,7 @@ LICENSE: (Apache-2.0 OR MPL-1.1)   (1 package)
 LICENSE: (BSD-3-Clause OR GPL-2.0)   (1 package)
 ================================================================================
 
-* node-forge@1.3.3
+* node-forge@1.4.0
     Author:    Digital Bazaar, Inc.
     Homepage:  https://github.com/digitalbazaar/forge
     Copyright (c) 2010, Digital Bazaar, Inc.
@@ -6127,12 +6176,10 @@ LICENSE: (MIT OR CC0-1.0)   (1 package)
 LICENSE: (MPL-2.0 OR Apache-2.0)   (1 package)
 ================================================================================
 
-* dompurify@3.4.0
+* dompurify@3.4.17
     Author:    Dr.-Ing. Mario Heiderich, Cure53
     Homepage:  https://github.com/cure53/DOMPurify
-    Copyright 2025 Dr.-Ing. Mario Heiderich, Cure53
-    copyright license to reproduce, prepare Derivative Works of,
-    (c) You must retain, in the Source form of any Derivative Works
+    (no copyright notice found in the files distributed with this package)
 
 
 ================================================================================
@@ -6149,10 +6196,20 @@ LICENSE: 0BSD   (1 package)
 LICENSE: BSD   (1 package)
 ================================================================================
 
-* esprima@1.2.2
+* esprima@1.2.5
     Author:    Ariya Hidayat
     Homepage:  http://esprima.org
     (no copyright notice found in the files distributed with this package)
+
+
+================================================================================
+LICENSE: BlueOak-1.0.0   (1 package)
+================================================================================
+
+* sax@1.6.1
+    Author:    Isaac Z. Schlueter
+    Homepage:  https://github.com/isaacs/sax-js#readme
+    copyright in it.
 
 
 ================================================================================
@@ -6162,8 +6219,7 @@ LICENSE: CC-BY-4.0   (1 package)
 * caniuse-lite@1.0.30001799
     Author:    Ben Briggs
     Homepage:  https://github.com/browserslist/caniuse-lite#readme
-    copyright and certain other rights. Our licenses are
-    copyright--then that use is not regulated by the license. Our
+    (no copyright notice found in the files distributed with this package)
 
 
 ================================================================================
@@ -6196,30 +6252,18 @@ listed in PART 1 above.
 FULL TEXT — MIT
 ================================================================================
 
-Reproduced from: @babel/preset-modules@0.1.6-no-external-plugins (LICENSE) — this exact text is shared by 233 packages in this tree.
+Reproduced from: @alloc/quick-lru@5.2.0 (license) — this exact text is shared by 449 packages in this tree.
 
 --------------------------------------------------------------------------------
 MIT License
 
-Copyright (c) 2020 Babel
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 --------------------------------------------------------------------------------
 
 
@@ -6227,12 +6271,12 @@ SOFTWARE.
 FULL TEXT — ISC
 ================================================================================
 
-Reproduced from: inflight@1.0.6 (LICENSE) — this exact text is shared by 16 packages in this tree.
+Reproduced from: anymatch@3.1.3 (LICENSE) — this exact text is shared by 15 packages in this tree.
 
 --------------------------------------------------------------------------------
 The ISC License
 
-Copyright (c) Isaac Z. Schlueter
+Copyright (c) 2019 Elan Shanker, Paul Miller (https://paulmillr.com)
 
 Permission to use, copy, modify, and/or distribute this software for any
 purpose with or without fee is hereby granted, provided that the above
@@ -6370,10 +6414,10 @@ http://creativecommons.org/publicdomain/zero/1.0/.
 FULL TEXT — BSD-3-Clause
 ================================================================================
 
-Reproduced from: istanbul-lib-source-maps@4.0.1 (LICENSE) — this exact text is shared by 6 packages in this tree.
+Reproduced from: istanbul-lib-coverage@3.2.2 (LICENSE) — this exact text is shared by 6 packages in this tree.
 
 --------------------------------------------------------------------------------
-Copyright 2015 Yahoo! Inc.
+Copyright 2012-2015 Yahoo! Inc.
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -6425,10 +6469,9 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 FULL TEXT — Apache-2.0
 ================================================================================
 
-Reproduced from: @surma/rollup-plugin-off-main-thread@2.2.3 (LICENSE) — this exact text is shared by 7 packages in this tree.
+Reproduced from: @humanwhocodes/config-array@0.13.0 (LICENSE) — this exact text is shared by 8 packages in this tree.
 
 --------------------------------------------------------------------------------
-
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -6617,7 +6660,7 @@ Reproduced from: @surma/rollup-plugin-off-main-thread@2.2.3 (LICENSE) — this e
       same "printed page" as the copyright notice for easier
       identification within third-party archives.
 
-   Copyright 2018 Google Inc.
+   Copyright [yyyy] [name of copyright owner]
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -7248,16 +7291,14 @@ permission of its copyright owner.
 FULL TEXT — (Apache-2.0 OR MPL-1.1)
 ================================================================================
 
-(No license file was distributed with the packages under "(Apache-2.0 OR MPL-1.1)".
- 此授權識別碼下的套件未隨附授權檔；請參閱 https://spdx.org/licenses/ 上的
- 對應條文，或各套件的 Homepage。）
+(no license file was distributed with the packages under this license)
 
 
 ================================================================================
 FULL TEXT — (BSD-3-Clause OR GPL-2.0)
 ================================================================================
 
-Reproduced from: node-forge@1.3.3 (LICENSE) — this exact text is shared by 1 package in this tree.
+Reproduced from: node-forge@1.4.0 (LICENSE) — this exact text is shared by 1 package in this tree.
 
 --------------------------------------------------------------------------------
 You may use the Forge project under the terms of either the BSD License or the
@@ -7616,20 +7657,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 FULL TEXT — (MPL-2.0 OR Apache-2.0)
 ================================================================================
 
-Reproduced from: dompurify@3.4.0 (LICENSE) — this exact text is shared by 1 package in this tree.
+Reproduced from: dompurify@3.4.17 (LICENSE) — this exact text is shared by 1 package in this tree.
 
 --------------------------------------------------------------------------------
-DOMPurify
-Copyright 2025 Dr.-Ing. Mario Heiderich, Cure53
-
-DOMPurify is free software; you can redistribute it and/or modify it under the
-terms of either:
-
-a) the Apache License Version 2.0, or
-b) the Mozilla Public License Version 2.0
-
------------------------------------------------------------------------------
-
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -7831,361 +7861,6 @@ b) the Mozilla Public License Version 2.0
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
-
------------------------------------------------------------------------------
-Mozilla Public License, version 2.0
-
-1. Definitions
-
-1.1. “Contributor”
-
-     means each individual or legal entity that creates, contributes to the
-     creation of, or owns Covered Software.
-
-1.2. “Contributor Version”
-
-     means the combination of the Contributions of others (if any) used by a
-     Contributor and that particular Contributor’s Contribution.
-
-1.3. “Contribution”
-
-     means Covered Software of a particular Contributor.
-
-1.4. “Covered Software”
-
-     means Source Code Form to which the initial Contributor has attached the
-     notice in Exhibit A, the Executable Form of such Source Code Form, and
-     Modifications of such Source Code Form, in each case including portions
-     thereof.
-
-1.5. “Incompatible With Secondary Licenses”
-     means
-
-     a. that the initial Contributor has attached the notice described in
-        Exhibit B to the Covered Software; or
-
-     b. that the Covered Software was made available under the terms of version
-        1.1 or earlier of the License, but not also under the terms of a
-        Secondary License.
-
-1.6. “Executable Form”
-
-     means any form of the work other than Source Code Form.
-
-1.7. “Larger Work”
-
-     means a work that combines Covered Software with other material, in a separate
-     file or files, that is not Covered Software.
-
-1.8. “License”
-
-     means this document.
-
-1.9. “Licensable”
-
-     means having the right to grant, to the maximum extent possible, whether at the
-     time of the initial grant or subsequently, any and all of the rights conveyed by
-     this License.
-
-1.10. “Modifications”
-
-     means any of the following:
-
-     a. any file in Source Code Form that results from an addition to, deletion
-        from, or modification of the contents of Covered Software; or
-
-     b. any new file in Source Code Form that contains any Covered Software.
-
-1.11. “Patent Claims” of a Contributor
-
-      means any patent claim(s), including without limitation, method, process,
-      and apparatus claims, in any patent Licensable by such Contributor that
-      would be infringed, but for the grant of the License, by the making,
-      using, selling, offering for sale, having made, import, or transfer of
-      either its Contributions or its Contributor Version.
-
-1.12. “Secondary License”
-
-      means either the GNU General Public License, Version 2.0, the GNU Lesser
-      General Public License, Version 2.1, the GNU Affero General Public
-      License, Version 3.0, or any later versions of those licenses.
-
-1.13. “Source Code Form”
-
-      means the form of the work preferred for making modifications.
-
-1.14. “You” (or “Your”)
-
-      means an individual or a legal entity exercising rights under this
-      License. For legal entities, “You” includes any entity that controls, is
-      controlled by, or is under common control with You. For purposes of this
-      definition, “control” means (a) the power, direct or indirect, to cause
-      the direction or management of such entity, whether by contract or
-      otherwise, or (b) ownership of more than fifty percent (50%) of the
-      outstanding shares or beneficial ownership of such entity.
-
-
-2. License Grants and Conditions
-
-2.1. Grants
-
-     Each Contributor hereby grants You a world-wide, royalty-free,
-     non-exclusive license:
-
-     a. under intellectual property rights (other than patent or trademark)
-        Licensable by such Contributor to use, reproduce, make available,
-        modify, display, perform, distribute, and otherwise exploit its
-        Contributions, either on an unmodified basis, with Modifications, or as
-        part of a Larger Work; and
-
-     b. under Patent Claims of such Contributor to make, use, sell, offer for
-        sale, have made, import, and otherwise transfer either its Contributions
-        or its Contributor Version.
-
-2.2. Effective Date
-
-     The licenses granted in Section 2.1 with respect to any Contribution become
-     effective for each Contribution on the date the Contributor first distributes
-     such Contribution.
-
-2.3. Limitations on Grant Scope
-
-     The licenses granted in this Section 2 are the only rights granted under this
-     License. No additional rights or licenses will be implied from the distribution
-     or licensing of Covered Software under this License. Notwithstanding Section
-     2.1(b) above, no patent license is granted by a Contributor:
-
-     a. for any code that a Contributor has removed from Covered Software; or
-
-     b. for infringements caused by: (i) Your and any other third party’s
-        modifications of Covered Software, or (ii) the combination of its
-        Contributions with other software (except as part of its Contributor
-        Version); or
-
-     c. under Patent Claims infringed by Covered Software in the absence of its
-        Contributions.
-
-     This License does not grant any rights in the trademarks, service marks, or
-     logos of any Contributor (except as may be necessary to comply with the
-     notice requirements in Section 3.4).
-
-2.4. Subsequent Licenses
-
-     No Contributor makes additional grants as a result of Your choice to
-     distribute the Covered Software under a subsequent version of this License
-     (see Section 10.2) or under the terms of a Secondary License (if permitted
-     under the terms of Section 3.3).
-
-2.5. Representation
-
-     Each Contributor represents that the Contributor believes its Contributions
-     are its original creation(s) or it has sufficient rights to grant the
-     rights to its Contributions conveyed by this License.
-
-2.6. Fair Use
-
-     This License is not intended to limit any rights You have under applicable
-     copyright doctrines of fair use, fair dealing, or other equivalents.
-
-2.7. Conditions
-
-     Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted in
-     Section 2.1.
-
-
-3. Responsibilities
-
-3.1. Distribution of Source Form
-
-     All distribution of Covered Software in Source Code Form, including any
-     Modifications that You create or to which You contribute, must be under the
-     terms of this License. You must inform recipients that the Source Code Form
-     of the Covered Software is governed by the terms of this License, and how
-     they can obtain a copy of this License. You may not attempt to alter or
-     restrict the recipients’ rights in the Source Code Form.
-
-3.2. Distribution of Executable Form
-
-     If You distribute Covered Software in Executable Form then:
-
-     a. such Covered Software must also be made available in Source Code Form,
-        as described in Section 3.1, and You must inform recipients of the
-        Executable Form how they can obtain a copy of such Source Code Form by
-        reasonable means in a timely manner, at a charge no more than the cost
-        of distribution to the recipient; and
-
-     b. You may distribute such Executable Form under the terms of this License,
-        or sublicense it under different terms, provided that the license for
-        the Executable Form does not attempt to limit or alter the recipients’
-        rights in the Source Code Form under this License.
-
-3.3. Distribution of a Larger Work
-
-     You may create and distribute a Larger Work under terms of Your choice,
-     provided that You also comply with the requirements of this License for the
-     Covered Software. If the Larger Work is a combination of Covered Software
-     with a work governed by one or more Secondary Licenses, and the Covered
-     Software is not Incompatible With Secondary Licenses, this License permits
-     You to additionally distribute such Covered Software under the terms of
-     such Secondary License(s), so that the recipient of the Larger Work may, at
-     their option, further distribute the Covered Software under the terms of
-     either this License or such Secondary License(s).
-
-3.4. Notices
-
-     You may not remove or alter the substance of any license notices (including
-     copyright notices, patent notices, disclaimers of warranty, or limitations
-     of liability) contained within the Source Code Form of the Covered
-     Software, except that You may alter any license notices to the extent
-     required to remedy known factual inaccuracies.
-
-3.5. Application of Additional Terms
-
-     You may choose to offer, and to charge a fee for, warranty, support,
-     indemnity or liability obligations to one or more recipients of Covered
-     Software. However, You may do so only on Your own behalf, and not on behalf
-     of any Contributor. You must make it absolutely clear that any such
-     warranty, support, indemnity, or liability obligation is offered by You
-     alone, and You hereby agree to indemnify every Contributor for any
-     liability incurred by such Contributor as a result of warranty, support,
-     indemnity or liability terms You offer. You may include additional
-     disclaimers of warranty and limitations of liability specific to any
-     jurisdiction.
-
-4. Inability to Comply Due to Statute or Regulation
-
-   If it is impossible for You to comply with any of the terms of this License
-   with respect to some or all of the Covered Software due to statute, judicial
-   order, or regulation then You must: (a) comply with the terms of this License
-   to the maximum extent possible; and (b) describe the limitations and the code
-   they affect. Such description must be placed in a text file included with all
-   distributions of the Covered Software under this License. Except to the
-   extent prohibited by statute or regulation, such description must be
-   sufficiently detailed for a recipient of ordinary skill to be able to
-   understand it.
-
-5. Termination
-
-5.1. The rights granted under this License will terminate automatically if You
-     fail to comply with any of its terms. However, if You become compliant,
-     then the rights granted under this License from a particular Contributor
-     are reinstated (a) provisionally, unless and until such Contributor
-     explicitly and finally terminates Your grants, and (b) on an ongoing basis,
-     if such Contributor fails to notify You of the non-compliance by some
-     reasonable means prior to 60 days after You have come back into compliance.
-     Moreover, Your grants from a particular Contributor are reinstated on an
-     ongoing basis if such Contributor notifies You of the non-compliance by
-     some reasonable means, this is the first time You have received notice of
-     non-compliance with this License from such Contributor, and You become
-     compliant prior to 30 days after Your receipt of the notice.
-
-5.2. If You initiate litigation against any entity by asserting a patent
-     infringement claim (excluding declaratory judgment actions, counter-claims,
-     and cross-claims) alleging that a Contributor Version directly or
-     indirectly infringes any patent, then the rights granted to You by any and
-     all Contributors for the Covered Software under Section 2.1 of this License
-     shall terminate.
-
-5.3. In the event of termination under Sections 5.1 or 5.2 above, all end user
-     license agreements (excluding distributors and resellers) which have been
-     validly granted by You or Your distributors under this License prior to
-     termination shall survive termination.
-
-6. Disclaimer of Warranty
-
-   Covered Software is provided under this License on an “as is” basis, without
-   warranty of any kind, either expressed, implied, or statutory, including,
-   without limitation, warranties that the Covered Software is free of defects,
-   merchantable, fit for a particular purpose or non-infringing. The entire
-   risk as to the quality and performance of the Covered Software is with You.
-   Should any Covered Software prove defective in any respect, You (not any
-   Contributor) assume the cost of any necessary servicing, repair, or
-   correction. This disclaimer of warranty constitutes an essential part of this
-   License. No use of  any Covered Software is authorized under this License
-   except under this disclaimer.
-
-7. Limitation of Liability
-
-   Under no circumstances and under no legal theory, whether tort (including
-   negligence), contract, or otherwise, shall any Contributor, or anyone who
-   distributes Covered Software as permitted above, be liable to You for any
-   direct, indirect, special, incidental, or consequential damages of any
-   character including, without limitation, damages for lost profits, loss of
-   goodwill, work stoppage, computer failure or malfunction, or any and all
-   other commercial damages or losses, even if such party shall have been
-   informed of the possibility of such damages. This limitation of liability
-   shall not apply to liability for death or personal injury resulting from such
-   party’s negligence to the extent applicable law prohibits such limitation.
-   Some jurisdictions do not allow the exclusion or limitation of incidental or
-   consequential damages, so this exclusion and limitation may not apply to You.
-
-8. Litigation
-
-   Any litigation relating to this License may be brought only in the courts of
-   a jurisdiction where the defendant maintains its principal place of business
-   and such litigation shall be governed by laws of that jurisdiction, without
-   reference to its conflict-of-law provisions. Nothing in this Section shall
-   prevent a party’s ability to bring cross-claims or counter-claims.
-
-9. Miscellaneous
-
-   This License represents the complete agreement concerning the subject matter
-   hereof. If any provision of this License is held to be unenforceable, such
-   provision shall be reformed only to the extent necessary to make it
-   enforceable. Any law or regulation which provides that the language of a
-   contract shall be construed against the drafter shall not be used to construe
-   this License against a Contributor.
-
-
-10. Versions of the License
-
-10.1. New Versions
-
-      Mozilla Foundation is the license steward. Except as provided in Section
-      10.3, no one other than the license steward has the right to modify or
-      publish new versions of this License. Each version will be given a
-      distinguishing version number.
-
-10.2. Effect of New Versions
-
-      You may distribute the Covered Software under the terms of the version of
-      the License under which You originally received the Covered Software, or
-      under the terms of any subsequent version published by the license
-      steward.
-
-10.3. Modified Versions
-
-      If you create software not governed by this License, and you want to
-      create a new license for such software, you may create and use a modified
-      version of this License if you rename the license and remove any
-      references to the name of the license steward (except to note that such
-      modified license differs from this License).
-
-10.4. Distributing Source Code Form that is Incompatible With Secondary Licenses
-      If You choose to distribute Source Code Form that is Incompatible With
-      Secondary Licenses under the terms of this version of the License, the
-      notice described in Exhibit B of this License must be attached.
-
-Exhibit A - Source Code Form License Notice
-
-      This Source Code Form is subject to the
-      terms of the Mozilla Public License, v.
-      2.0. If a copy of the MPL was not
-      distributed with this file, You can
-      obtain one at
-      http://mozilla.org/MPL/2.0/.
-
-If it is not possible or desirable to put the notice in a particular file, then
-You may include the notice in a location (such as a LICENSE file in a relevant
-directory) where a recipient would be likely to look for such a notice.
-
-You may add additional accurate notices of copyright ownership.
-
-Exhibit B - “Incompatible With Secondary Licenses” Notice
-
-      This Source Code Form is “Incompatible
-      With Secondary Licenses”, as defined by
-      the Mozilla Public License, v. 2.0.
 --------------------------------------------------------------------------------
 
 
@@ -8215,9 +7890,94 @@ PERFORMANCE OF THIS SOFTWARE.
 FULL TEXT — BSD
 ================================================================================
 
-(No license file was distributed with the packages under "BSD".
- 此授權識別碼下的套件未隨附授權檔；請參閱 https://spdx.org/licenses/ 上的
- 對應條文，或各套件的 Homepage。）
+Reproduced from: esprima@1.2.5 (LICENSE.BSD) — this exact text is shared by 1 package in this tree.
+
+--------------------------------------------------------------------------------
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL <COPYRIGHT HOLDER> BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+--------------------------------------------------------------------------------
+
+
+================================================================================
+FULL TEXT — BlueOak-1.0.0
+================================================================================
+
+Reproduced from: sax@1.6.1 (LICENSE.md) — this exact text is shared by 1 package in this tree.
+
+--------------------------------------------------------------------------------
+# Blue Oak Model License
+
+Version 1.0.0
+
+## Purpose
+
+This license gives everyone as much permission to work with
+this software as possible, while protecting contributors
+from liability.
+
+## Acceptance
+
+In order to receive this license, you must agree to its
+rules.  The rules of this license are both obligations
+under that agreement and conditions to your license.
+You must not do anything with this software that triggers
+a rule that you cannot or will not follow.
+
+## Copyright
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe that contributor's
+copyright in it.
+
+## Notices
+
+You must ensure that everyone who gets a copy of
+any part of this software from you, with or without
+changes, also gets the text of this license or a link to
+<https://blueoakcouncil.org/license/1.0.0>.
+
+## Excuse
+
+If anyone notifies you in writing that you have not
+complied with [Notices](#notices), you can keep your
+license by taking all practical steps to comply within 30
+days after the notice.  If you do not do so, your license
+ends immediately.
+
+## Patent
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe any patent claims
+they can license or become able to license.
+
+## Reliability
+
+No contributor can revoke this license.
+
+## No Liability
+
+***As far as the law allows, this software comes as is,
+without any warranty or condition, and no contributor
+will be liable to anyone for any damages related to this
+software or this license, under any kind of legal claim.***
+--------------------------------------------------------------------------------
 
 
 ================================================================================
@@ -8886,6 +8646,219 @@ FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+--------------------------------------------------------------------------------
+
+
+================================================================================
+PART 3 — PACKAGES BUNDLED INSIDE PREBUILT FILES / 內嵌於預先打包檔案的套件
+================================================================================
+
+【繁體中文】部分相依套件發佈時附的是作者自己打包好的單一檔案，裡面直接
+內嵌了其他套件的程式碼。Cocogo 建置時會把這些檔案打包進擴充功能，內嵌的
+套件也就跟著散布。下列版本是該檔案打包時使用的版本，可能和 PART 1 所列、
+實際安裝在相依樹中的版本不同；授權與著作權聲明取自相依樹中同名套件隨附
+的檔案，授權條文全文見 PART 2。
+
+【English】Some dependencies are published as a single file their authors
+prebuilt with a bundler, with other packages' code embedded in it. Cocogo
+bundles those files into the extension, so the embedded packages ship as
+well. The versions below are the ones used when that file was built and
+may differ from the installed versions in PART 1; the license and copyright
+notice are taken from the installed copy of the same package, and the full
+license texts are in PART 2.
+
+
+--------------------------------------------------------------------------------
+webdav@5.11.0 — dist/web/index.js
+--------------------------------------------------------------------------------
+
+Source of this list: webdav v5.11.0 tag: production dependency tree from
+package-lock.json, minus the modules webpack.config.cjs replaces with stubs
+for the web build (entities, node-fetch and node-fetch's own dependencies).
+Tree-shaking may have dropped parts of some packages; the list errs on the
+side of inclusion.
+
+* @buttercup/fetch@0.2.1
+    License:   MIT
+    Author:    Perry Mitchell
+    Homepage:  https://github.com/buttercup/fetch#readme
+    Copyright (c) 2023 Buttercup
+
+* @nodable/entities@3.0.0
+    License:   MIT
+    Author:    Amit Gupta
+    Homepage:  https://github.com/nodable/val-parsers#readme
+    (no copyright notice found in the files distributed with this package)
+
+* anynum@1.0.1
+    License:   MIT
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/anynum#readme
+    Copyright (c) 2026 Natural Intelligence
+
+* balanced-match@1.0.0
+    License:   MIT
+    Author:    Julian Gruber
+    Homepage:  https://github.com/juliangruber/balanced-match
+    Copyright (c) 2013 Julian Gruber <julian@juliangruber.com>
+
+* base-64@1.0.0
+    License:   MIT
+    Author:    Mathias Bynens
+    Homepage:  https://mths.be/base64
+    Copyright Mathias Bynens <https://mathiasbynens.be/>
+
+* brace-expansion@2.1.4
+    License:   MIT
+    Author:    Julian Gruber
+    Homepage:  https://github.com/juliangruber/brace-expansion
+    Copyright (c) 2013 Julian Gruber <julian@juliangruber.com>
+
+* byte-length@1.0.2
+    License:   MIT
+    Author:    Dylan Piercey
+    Homepage:  https://github.com/DylanPiercey/byte-length
+    (no copyright notice found in the files distributed with this package)
+
+* charenc@0.0.2
+    License:   BSD-3-Clause
+    Author:    Paul Vorbach
+    Homepage:  https://github.com/pvorb/node-charenc#readme
+    Copyright © 2011, Paul Vorbach. All rights reserved.
+    Copyright © 2009, Jeff Mott. All rights reserved.
+
+* crypt@0.0.2
+    License:   BSD-3-Clause
+    Author:    Paul Vorbach
+    Homepage:  https://github.com/pvorb/node-crypt#readme
+    Copyright © 2011, Paul Vorbach. All rights reserved.
+    Copyright © 2009, Jeff Mott. All rights reserved.
+
+* fast-xml-builder@1.3.1
+    License:   MIT
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/fast-xml-builder#readme
+    Copyright (c) 2026 Natural Intelligence
+
+* fast-xml-parser@5.11.1
+    License:   MIT
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/fast-xml-parser#readme
+    Copyright (c) 2017 Amit Kumar Gupta
+
+* hot-patcher@2.0.1
+    License:   MIT
+    Author:    Perry Mitchell
+    Homepage:  https://github.com/perry-mitchell/hot-patcher#readme
+    Copyright (c) 2018 Perry Mitchell
+
+* is-buffer@1.1.6
+    License:   MIT
+    Author:    Feross Aboukhadijeh
+    Homepage:  https://github.com/feross/is-buffer#readme
+    Copyright (c) Feross Aboukhadijeh
+
+* is-unsafe@2.0.2
+    License:   MIT
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/is-unsafe#readme
+    Copyright (c) 2026 Natural Intelligence
+
+* layerr@3.0.0
+    License:   MIT
+    Author:    Perry Mitchell
+    Homepage:  https://github.com/perry-mitchell/layerr#readme
+    Copyright (c) 2020 Perry Mitchell
+
+* md5@2.3.0
+    License:   BSD-3-Clause
+    Author:    Paul Vorbach
+    Homepage:  https://github.com/pvorb/node-md5#readme
+    Copyright © 2011-2012, Paul Vorbach.
+    Copyright © 2009, Jeff Mott.
+
+* minimatch@9.0.9
+    License:   ISC
+    Author:    Isaac Z. Schlueter
+    Homepage:  https://github.com/isaacs/minimatch#readme
+    Copyright (c) Isaac Z. Schlueter and Contributors
+    Copyright (c) 2011-2023 Isaac Z. Schlueter and Contributors
+
+* nested-property@4.0.0
+    License:   MIT
+    Author:    Olivier Scherrer
+    Homepage:  https://github.com/cosmosio/nested-property
+    Copyright (c) 2014-2020 Olivier Scherrer <pode.fr@gmail.com>
+
+* path-expression-matcher@1.6.2
+    License:   MIT
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/path-expression-matcher#readme
+    Copyright (c) 2024
+
+* path-posix@1.0.0
+    License:   ISC
+    Author:    jden
+    Homepage:  https://github.com/jden/node-path-posix#readme
+    Copyright Joyent, Inc. and other Node contributors. All rights reserved.
+
+* querystringify@2.2.0
+    License:   MIT
+    Author:    Arnout Kazemier
+    Homepage:  https://github.com/unshiftio/querystringify
+    Copyright (c) 2015 Unshift.io, Arnout Kazemier,  the Contributors.
+
+* requires-port@1.0.0
+    License:   MIT
+    Author:    Arnout Kazemier
+    Homepage:  https://github.com/unshiftio/requires-port
+    Copyright (c) 2015 Unshift.io, Arnout Kazemier,  the Contributors.
+
+* strnum@2.4.2
+    License:   MIT
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/strnum#readme
+    Copyright (c) 2021 Natural Intelligence
+
+* url-join@5.0.0
+    License:   MIT
+    Author:    José F. Romaniello
+    Homepage:  https://github.com/jfromaniello/url-join#readme
+    Copyright (c) 2015 José F. Romaniello
+
+* url-parse@1.5.10
+    License:   MIT
+    Author:    Arnout Kazemier
+    Homepage:  https://github.com/unshiftio/url-parse#readme
+    Copyright (c) 2015 Unshift.io, Arnout Kazemier,  the Contributors.
+
+* xml-naming@0.3.0
+    License:   MIT
+    Author:    Amit Gupta
+    Homepage:  https://github.com/NaturalIntelligence/xml-naming#readme
+    Copyright (c) 2026 Natural Intelligence
+
+Contents of webdav@5.11.0 dist/web/index.js.LICENSE.txt
+(this is the "index.js.LICENSE.txt" that the "For license information please
+see index.js.LICENSE.txt" comment in the shipped *.js.LICENSE.txt files refers to):
+
+--------------------------------------------------------------------------------
+/*!
+ * Determine if an object is a Buffer
+ *
+ * @author   Feross Aboukhadijeh <https://feross.org>
+ * @license  MIT
+ */
+
+/*! https://mths.be/base64 v1.0.0 by @mathias | MIT license */
+
+/**
+* @license nested-property https://github.com/cosmosio/nested-property
+*
+* The MIT License (MIT)
+*
+* Copyright (c) 2014-2020 Olivier Scherrer <pode.fr@gmail.com>
+*/
 --------------------------------------------------------------------------------
 
 
