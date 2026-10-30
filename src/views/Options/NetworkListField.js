@@ -2,6 +2,7 @@ import Box from "@mui/material/Box";
 import TextField from "@mui/material/TextField";
 import { useI18n } from "../../hooks/I18n";
 import { findIgnoredNetworkEntries } from "../../libs/networkRules";
+import { joinSentences } from "../../libs/uiLanguage";
 
 // 欄位下方最多列出幾個不會套用的項目、每個最長幾個字元
 const MAX_LISTED_ENTRIES = 3;
@@ -17,6 +18,19 @@ const listEntries = (entries, separator) => {
     .join(separator);
   return entries.length > MAX_LISTED_ENTRIES ? `${listed}…` : listed;
 };
+
+/**
+ * CSP 名單欄位的說明：名單共用說明加上 CSP 專屬說明，依介面語言接句（中日文不留半形空格）。
+ *
+ * @param {Function} i18n 介面文案函式。
+ * @param {string} uiLang 介面語言。
+ * @returns {string} 說明文字。
+ */
+export const cspListHelperText = (i18n, uiLang) =>
+  joinSentences(
+    [i18n("network_list_helper"), i18n("disabled_csplist_helper")],
+    uiLang
+  );
 
 /**
  * 停用 CSP／Origin 名單的輸入欄位。

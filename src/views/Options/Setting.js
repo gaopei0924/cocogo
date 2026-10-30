@@ -38,7 +38,7 @@ import { useFab } from "../../hooks/Fab";
 import { sendBgMsg } from "../../libs/msg";
 import { kissLog, LogLevel } from "../../libs/log";
 import SettingBackup from "./SettingBackup";
-import NetworkListField from "./NetworkListField";
+import NetworkListField, { cspListHelperText } from "./NetworkListField";
 import KeyFallbackSwitch from "./KeyFallbackSwitch";
 import ValidationInput from "../../hooks/ValidationInput";
 
@@ -473,11 +473,7 @@ export default function Settings() {
             />
             <NetworkListField
               label={i18n("disabled_csplist")}
-              helperText={
-                i18n("network_list_helper") +
-                " " +
-                i18n("disabled_csplist_helper")
-              }
+              helperText={cspListHelperText(i18n, uiLang)}
               name="csplist"
               value={csplist}
               onChange={handleChange}
