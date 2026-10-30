@@ -24,6 +24,9 @@ const DOCUMENT_LANG_MAP = {
   ko: "ko",
 };
 
+// 用全形標點的介面語言：括號用全形、句子之間不加空格
+const FULLWIDTH_PUNCTUATION_LANGS = new Set(["zh", "zh_TW", "ja"]);
+
 /**
  * 判斷中文語系該用繁體還是簡體介面。
  *
@@ -118,4 +121,32 @@ export function applyDocumentLang(uiLang, doc = globalThis.document) {
     return;
   }
   root.lang = toDocumentLang(uiLang);
+}
+
+/**
+ * 介面語言是否用全形標點（中文、日文）。
+ *
+ * 不認得的代碼會顯示 zh_TW 文案（見 resolveI18nText），所以比照 zh_TW 判斷。
+ *
+ * @param {unknown} uiLang 介面語言代碼
+ * @returns {boolean}
+ */
+export function usesFullwidthPunctuation(uiLang) {
+  const lang = Object.prototype.hasOwnProperty.call(DOCUMENT_LANG_MAP, uiLang)
+    ? uiLang
+    : DEFAULT_UI_LANG;
+  return FULLWIDTH_PUNCTUATION_LANGS.has(lang);
+}
+
+/**
+ * 把幾句文案接成一段：中文、日文句子之間不加空格，其他語言用一個空格分隔。
+ *
+ * 分隔符號不放進文案字典：字典裡的空字串會被當成缺字而退回英文的空格。
+ *
+ * @param {string[]} sentences 已本地化的句子
+ * @param {unknown} uiLang 介面語言代碼
+ * @returns {string}
+ */
+export function joinSentences(sentences, uiLang) {
+  return sentences.join(usesFullwidthPunctuation(uiLang) ? "" : " ");
 }

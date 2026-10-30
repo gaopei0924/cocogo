@@ -413,6 +413,7 @@ describe("settingSecrets", () => {
         setting: { uiLang: "en" },
         removedHookApis: [],
         blockedSecretApis: [],
+        stylesCleaned: false,
       });
     });
   });
