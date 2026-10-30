@@ -1,5 +1,7 @@
 import { YouTubeSubtitleList } from "./YouTubeSubtitleList";
 import { apiMicrosoftDict } from "../apis/index.js";
+import { getSettingWithDefault } from "../libs/storage.js";
+import { BRAND_COLOR, BRAND_COLOR_STRONG } from "../config/brand";
 
 jest.mock("../libs/storage.js", () => ({
   getSettingWithDefault: jest.fn(() => Promise.resolve({ darkMode: "light" })),
@@ -230,6 +232,114 @@ describe("YouTubeSubtitleList", () => {
 
     document.querySelector(".kiss-youtube-item span").click();
     expect(videoEl.currentTime).toBe(33);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    manager.destroy();
+  });
+  test("清單的譯文行改成正體、14px，兩行行高都是 1.6", async () => {
+    const videoEl = createVideoElement();
+    const manager = new YouTubeSubtitleList(videoEl);
+
+    manager.initialize([subtitle], [], 100);
+    renderVisibleSubtitleItems(manager);
+
+    const original = document.querySelector(".kiss-youtube-original");
+    const translation = document.querySelector(".kiss-youtube-translation");
+    expect(original.style.lineHeight).toBe("1.6");
+    expect(translation.style.fontStyle).toBe("normal");
+    expect(translation.style.fontSize).toBe("14px");
+    // 顏色用 var(--kt-text)；jsdom 的 cssstyle 不接受 color 的 var()，這裡無法斷言，需在瀏覽器確認
+    expect(translation.style.lineHeight).toBe("1.6");
+    expect(translation.style.display).toBe("block");
+
+    await Promise.resolve();
+    await Promise.resolve();
+    manager.destroy();
+  });
+
+  test("還沒有譯文的字幕行先隱藏譯文區", async () => {
+    const videoEl = createVideoElement();
+    const manager = new YouTubeSubtitleList(videoEl);
+
+    manager.initialize([{ ...subtitle, translation: "" }], [], 100);
+    renderVisibleSubtitleItems(manager);
+
+    expect(
+      document.querySelector(".kiss-youtube-translation").style.display
+    ).toBe("none");
+
+    await Promise.resolve();
+    await Promise.resolve();
+    manager.destroy();
+  });
+
+  test("分頁按鈕不再用 outline:none 蓋掉鍵盤焦點環", async () => {
+    const videoEl = createVideoElement();
+    const i18n = (key) =>
+      ({ bilingual_subtitles: "Bilingual subtitles", vocabulary_book: "Vocabulary" })[
+        key
+      ] || "";
+    const manager = new YouTubeSubtitleList(videoEl, i18n);
+
+    manager.initialize([subtitle], [], 100);
+
+    const tabs = Array.from(document.querySelectorAll("button")).filter(
+      (button) =>
+        button.textContent.startsWith("Bilingual subtitles") ||
+        button.textContent === "Vocabulary"
+    );
+    expect(tabs).toHaveLength(2);
+    tabs.forEach((tab) => {
+      expect(tab.style.outline).toBe("");
+      expect(tab.style.cssText).not.toMatch(/outline\s*:\s*none/);
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    manager.destroy();
+  });
+
+  test.each([
+    ["light", BRAND_COLOR_STRONG],
+    ["dark", BRAND_COLOR],
+  ])("%s 模式的強調色改用品牌色票", async (darkMode, primary) => {
+    getSettingWithDefault.mockResolvedValueOnce({ darkMode });
+    const videoEl = createVideoElement();
+    const manager = new YouTubeSubtitleList(videoEl);
+
+    manager.initialize([subtitle], [], 100);
+    // 主題變數在讀完設定後才非同步寫入，等一輪 macrotask 讓它完成
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const container = document.getElementById(
+      "kiss-youtube-subtitle-list-container"
+    );
+    expect(container.style.getPropertyValue("--kt-primary")).toBe(primary);
+    const vars = Array.from(container.style)
+      .filter((name) => name.startsWith("--kt-"))
+      .map((name) => container.style.getPropertyValue(name))
+      .join(" ");
+    expect(vars).not.toMatch(/1e88e5|90caf9|30,\s*136,\s*229|144,\s*202,\s*249/i);
+
+    manager.destroy();
+  });
+
+  test("生詞本的匯出按鈕與空白提示都走 i18n", async () => {
+    const videoEl = createVideoElement();
+    const i18n = (key) =>
+      ({ export: "Export", subtitle_vocab_empty: "No words yet" })[key] || "";
+    const manager = new YouTubeSubtitleList(videoEl, i18n);
+
+    manager.initialize([subtitle], [], 100);
+    expect(manager._createExportContainer().textContent).toBe("No words yet");
+
+    manager.vocabulary = [{ word: "hello", timestamp: 0 }];
+    expect(
+      Array.from(manager._createExportContainer().querySelectorAll("button")).map(
+        (button) => button.textContent
+      )
+    ).toEqual(["Export JSON", "Export CSV", "Export TXT", "Export MD"]);
 
     await Promise.resolve();
     await Promise.resolve();

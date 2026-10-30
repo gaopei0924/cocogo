@@ -4181,6 +4181,42 @@ export const I18N = {
     ja: `例文`,
     ko: `예문`,
   },
+  // ---- pkg/tranbox ----
+  tranbox_lock: {
+    zh: `锁定翻译框（点击外部不关闭）`,
+    en: `Lock (stay open when clicking outside)`,
+    zh_TW: `鎖定翻譯框（點擊外部不關閉）`,
+    ja: `翻訳ボックスを固定（外側をクリックしても閉じない）`,
+    ko: `번역 상자 잠금(바깥쪽을 클릭해도 닫히지 않음)`,
+  },
+  tranbox_pin: {
+    zh: `固定位置（不跟随选中文字移动）`,
+    en: `Pin position (don't follow the selection)`,
+    zh_TW: `固定位置（不跟著選取文字移動）`,
+    ja: `位置を固定（選択範囲に追従しない）`,
+    ko: `위치 고정(선택 영역을 따라가지 않음)`,
+  },
+  tranbox_compact: {
+    zh: `精简模式`,
+    en: `Compact mode`,
+    zh_TW: `精簡模式`,
+    ja: `コンパクト表示`,
+    ko: `간단히 보기`,
+  },
+  sug_not_supported: {
+    zh: `不支持该联想词来源`,
+    en: `This suggestion source isn't supported`,
+    zh_TW: `不支援這個聯想詞來源`,
+    ja: `この入力候補ソースには対応していません`,
+    ko: `지원하지 않는 추천어 소스입니다`,
+  },
+  subtitle_vocab_empty: {
+    zh: `还没有生词，可以从字幕中添加`,
+    en: `No words yet. Add them from the subtitles.`,
+    zh_TW: `還沒有生詞，可以從字幕加入`,
+    ja: `単語はまだありません。字幕から追加できます。`,
+    ko: `아직 단어가 없습니다. 자막에서 추가하세요.`,
+  },
 };
 
 export const newI18n = (lang) => (key) => I18N[key]?.[lang] || "";

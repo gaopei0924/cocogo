@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import TranCont from "./TranCont";
 import { apiTranslate } from "../../apis";
+import { TRANBOX_RESULT_ATTR } from "../../libs/tranboxResult";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -60,6 +61,23 @@ async function flushEffects() {
     await Promise.resolve();
   });
 }
+
+/**
+ * 取得譯文閱讀區塊（帶 lang 屬性的元素）。
+ *
+ * @param {HTMLElement} container 渲染容器。
+ * @returns {HTMLElement|null} 譯文區塊。
+ */
+const getResultBlock = (container) => container.querySelector("[lang]");
+
+/**
+ * 取得畫面上顯示的譯文；還沒有譯文區塊時視為空字串。
+ *
+ * @param {HTMLElement} container 渲染容器。
+ * @returns {string} 目前顯示的譯文。
+ */
+const getResultText = (container) =>
+  getResultBlock(container)?.textContent ?? "";
 
 const baseApiSetting = {
   apiSlug: "openai",
@@ -142,8 +160,7 @@ describe("TranCont", () => {
     const { container, root } = renderTranCont();
     await flushEffects();
 
-    const textarea = container.querySelector("textarea");
-    expect(textarea.value).toBe("");
+    expect(getResultText(container)).toBe("");
 
     await act(async () => {
       // 模拟底层 SSE 增量返回，输出框应立即展示已经到达的部分译文。
@@ -152,13 +169,13 @@ describe("TranCont", () => {
         isComplete: false,
       });
     });
-    expect(textarea.value).toBe("阶段译文");
+    expect(getResultText(container)).toBe("阶段译文");
 
     await act(async () => {
       deferred.resolve({ trText: "最终译文" });
       await deferred.promise;
     });
-    expect(textarea.value).toBe("最终译文");
+    expect(getResultText(container)).toBe("最终译文");
 
     act(() => {
       root.unmount();
@@ -183,7 +200,7 @@ describe("TranCont", () => {
     );
     const expectedText =
       'First isn\'t "plain" & simple\n\nSecond\nThird\nFourth';
-    expect(container.querySelector("textarea").value).toBe(expectedText);
+    expect(getResultText(container)).toBe(expectedText);
     expect(container.querySelector("[data-copy-text]").dataset.copyText).toBe(
       expectedText
     );
@@ -208,7 +225,7 @@ describe("TranCont", () => {
     expect(apiTranslate.mock.calls[0][0].text).toBe(
       "第一句。\n\n你呢？\n她呢？"
     );
-    expect(container.querySelector("textarea").value).toBe(
+    expect(getResultText(container)).toBe(
       "First sentence.\n\nAnd you?\nWhat about her?"
     );
 
@@ -224,7 +241,7 @@ describe("TranCont", () => {
     await flushEffects();
 
     expect(apiTranslate.mock.calls[0][0].text).toBe("A\nB");
-    expect(container.querySelector("textarea").value).toBe("A&amp;B<br>C");
+    expect(getResultText(container)).toBe("A&amp;B<br>C");
 
     act(() => {
       root.unmount();
@@ -241,7 +258,7 @@ describe("TranCont", () => {
     });
     await flushEffects();
 
-    expect(container.querySelector("textarea").value).toBe(
+    expect(getResultText(container)).toBe(
       "First\n\nSecond\nThird"
     );
 
@@ -255,7 +272,7 @@ describe("TranCont", () => {
 
     const first = renderTranCont({ text: "First\n\nSecond" });
     await flushEffects();
-    expect(first.container.querySelector("textarea").value).toBe(
+    expect(getResultText(first.container)).toBe(
       "First\n\nSecond"
     );
     act(() => {
@@ -265,7 +282,7 @@ describe("TranCont", () => {
     apiTranslate.mockResolvedValueOnce({ trText: "Use \\n in code" });
     const second = renderTranCont({ text: "Use a newline escape in code" });
     await flushEffects();
-    expect(second.container.querySelector("textarea").value).toBe(
+    expect(getResultText(second.container)).toBe(
       "Use \\n in code"
     );
     act(() => {
@@ -283,7 +300,7 @@ describe("TranCont", () => {
     });
     await flushEffects();
 
-    expect(container.querySelector("textarea").value).toBe("First\\nSecond");
+    expect(getResultText(container)).toBe("First\\nSecond");
 
     act(() => {
       root.unmount();
@@ -311,7 +328,7 @@ describe("TranCont", () => {
     expect(
       new Set(apiTranslate.mock.calls.map(([args]) => args.signal)).size
     ).toBe(1);
-    expect(container.querySelector("textarea").value).toBe(
+    expect(getResultText(container)).toBe(
       "translated:First\n\ntranslated:Second\ntranslated:Third\ntranslated:Fourth"
     );
 
@@ -335,7 +352,7 @@ describe("TranCont", () => {
     });
     await flushEffects();
 
-    expect(container.querySelector("textarea").value).toBe("");
+    expect(getResultText(container)).toBe("");
     expect(container.textContent).toContain("fragment failed");
 
     act(() => {
@@ -453,7 +470,7 @@ describe("TranCont", () => {
       await second.promise;
     });
 
-    expect(container.querySelector("textarea").value).toBe("新译文");
+    expect(getResultText(container)).toBe("新译文");
 
     act(() => {
       root.unmount();
@@ -479,6 +496,142 @@ describe("TranCont", () => {
     await act(async () => {
       deferred.resolve({ trText: "卸载后的译文" });
       await deferred.promise;
+    });
+  });
+  test("譯文以閱讀區塊呈現，不再是看起來可編輯的輸入框", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "第一行\n第二行" });
+
+    const { container, root } = renderTranCont({ toLang: "zh-TW" });
+    await flushEffects();
+
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(container.querySelector("input")).toBeNull();
+
+    const block = getResultBlock(container);
+    expect(block.getAttribute("lang")).toBe("zh-TW");
+    expect(block.textContent).toBe("第一行\n第二行");
+    const blockStyle = window.getComputedStyle(block);
+    expect(blockStyle.lineHeight).toBe("1.75");
+    expect(blockStyle.whiteSpace).toBe("pre-wrap");
+
+    // 服務名稱仍然看得到，複製鈕拿到的是完整譯文
+    expect(container.textContent).toContain("OpenAI");
+    expect(container.querySelector("[data-copy-text]").dataset.copyText).toBe(
+      "第一行\n第二行"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("翻譯失敗時以錯誤提示呈現，不顯示譯文區塊", async () => {
+    apiTranslate.mockRejectedValueOnce(new Error("quota exceeded"));
+
+    const { container, root } = renderTranCont({ toLang: "zh-TW" });
+    await flushEffects();
+
+    expect(container.querySelector('[role="alert"]').textContent).toContain(
+      "quota exceeded"
+    );
+    expect(getResultBlock(container)).toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("精簡模式的譯文也標上目標語言", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "精簡譯文" });
+
+    const { container, root } = renderTranCont({
+      toLang: "zh-TW",
+      simpleStyle: true,
+    });
+    await flushEffects();
+
+    const block = getResultBlock(container);
+    expect(block.getAttribute("lang")).toBe("zh-TW");
+    expect(block.textContent).toBe("精簡譯文");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test.each([
+    ["一般模式", false],
+    ["精簡模式", true],
+  ])("%s的譯文區塊帶有標記，劃詞流程才能略過在譯文裡的選字", async (_, simpleStyle) => {
+    apiTranslate.mockResolvedValueOnce({ trText: "譯文" });
+
+    const { container, root } = renderTranCont({ simpleStyle });
+    await flushEffects();
+
+    expect(getResultBlock(container).hasAttribute(TRANBOX_RESULT_ATTR)).toBe(
+      true
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  /**
+   * 模擬串流先送出部分譯文、接著連線中斷的情況。
+   *
+   * @param {Object} props 覆蓋預設組件參數。
+   * @returns {Promise<{container: HTMLElement, root: Object}>} 渲染結果。
+   */
+  async function renderStreamThenFail(props = {}) {
+    const deferred = createDeferred();
+    apiTranslate.mockReturnValueOnce(deferred.promise);
+
+    const rendered = renderTranCont(props);
+    await flushEffects();
+
+    await act(async () => {
+      apiTranslate.mock.calls[0][0].onStreamChunk({
+        text: "已收到的部分譯文",
+        isComplete: false,
+      });
+    });
+    await act(async () => {
+      deferred.reject(new Error("network lost"));
+      await deferred.promise.catch(() => {});
+    });
+
+    return rendered;
+  }
+
+  test("串流中途失敗時，已收到的譯文和錯誤提示都留在畫面上，複製到的就是看到的內容", async () => {
+    const { container, root } = await renderStreamThenFail();
+
+    expect(getResultText(container)).toBe("已收到的部分譯文");
+    expect(container.querySelector('[role="alert"]').textContent).toContain(
+      "network lost"
+    );
+    expect(container.querySelector("[data-copy-text]").dataset.copyText).toBe(
+      "已收到的部分譯文"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("精簡模式串流中途失敗時，也保留已收到的譯文並顯示錯誤", async () => {
+    const { container, root } = await renderStreamThenFail({
+      simpleStyle: true,
+    });
+
+    expect(getResultText(container)).toBe("已收到的部分譯文");
+    expect(container.querySelector('[role="alert"]').textContent).toContain(
+      "network lost"
+    );
+
+    act(() => {
+      root.unmount();
     });
   });
 });

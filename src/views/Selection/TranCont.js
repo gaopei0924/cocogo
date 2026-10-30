@@ -2,7 +2,6 @@ import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import CircularProgress from "@mui/material/CircularProgress";
 import Stack from "@mui/material/Stack";
-import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { useEffect, useMemo, useState } from "react";
 import { apiTranslate } from "../../apis";
@@ -14,6 +13,7 @@ import {
 } from "../../config";
 import { useI18n } from "../../hooks/I18n";
 import { fromGoogle2Text, toGoogle2Text } from "../../libs/google2Text";
+import { TRANBOX_RESULT_PROPS } from "../../libs/tranboxResult";
 import CopyBtn from "./CopyBtn";
 
 /**
@@ -55,14 +55,14 @@ const normalizeRequestText = (text, apiType) =>
   apiType === OPT_TRANS_GOOGLE_2 ? toGoogle2Text(text) : text;
 
 /**
- * 将接口响应转换为文本框可直接显示和复制的纯文本。
+ * 依各家接口的回傳格式整理譯文（實體解碼、換行還原等）。
  *
  * @param {string} text 翻译接口返回的文本。
  * @param {string} apiType 翻译接口类型。
  * @param {string} sourceText 原始待翻译文本。
- * @returns {string} 供文本 UI 使用的译文。
+ * @returns {string} 整理後的译文。
  */
-const normalizeTranslationText = (text, apiType, sourceText) => {
+const normalizeApiTranslationText = (text, apiType, sourceText) => {
   const normalizedText = normalizeChunkText(text);
   if (apiType === OPT_TRANS_GOOGLE_2) {
     return fromGoogle2Text(normalizedText);
@@ -78,6 +78,27 @@ const normalizeTranslationText = (text, apiType, sourceText) => {
 
   return normalizedText;
 };
+
+/**
+ * 把 \r\n 與單獨的 \r 統一成 \n。
+ * 譯文改用一般區塊顯示後，CSS 會把 \r 當成空白，不會換行；
+ * 舊的 textarea 會自動正規化，所以這裡要自己做，畫面與複製內容才會一致。
+ *
+ * @param {string} text 譯文。
+ * @returns {string} 換行統一為 \n 的譯文。
+ */
+const unifyLineBreaks = (text) => text.replace(/\r\n?/g, "\n");
+
+/**
+ * 将接口响应转换为可直接显示和复制的纯文本。
+ *
+ * @param {string} text 翻译接口返回的文本。
+ * @param {string} apiType 翻译接口类型。
+ * @param {string} sourceText 原始待翻译文本。
+ * @returns {string} 供文本 UI 使用的译文。
+ */
+const normalizeTranslationText = (text, apiType, sourceText) =>
+  unifyLineBreaks(normalizeApiTranslationText(text, apiType, sourceText));
 
 /**
  * BuiltinAI does not preserve input line breaks reliably. Translate each
@@ -102,6 +123,36 @@ const translateBuiltinText = async (text, translate) => {
 
   return { trText: translatedParts.join("") };
 };
+
+// 譯文閱讀區塊的文字樣式：中文需要比預設寬鬆的行高；pre-wrap 保留換行與空白，
+// 讓畫面上看到的內容和複製出去的完全一致。
+const TRANSLATION_TEXT_SX = {
+  fontSize: 15,
+  lineHeight: 1.75,
+  whiteSpace: "pre-wrap",
+  wordBreak: "break-word",
+};
+
+/**
+ * 譯文閱讀區塊。帶上標記，劃詞流程才會把這裡的選字當成閱讀或複製而略過。
+ *
+ * @param {Object} props 组件参数。
+ * @param {string} props.text 譯文。
+ * @param {string} props.lang 目標語言代碼。
+ * @returns {JSX.Element} 譯文區塊。
+ */
+function TranslationText({ text, lang }) {
+  return (
+    <Typography
+      component="div"
+      lang={lang}
+      sx={TRANSLATION_TEXT_SX}
+      {...TRANBOX_RESULT_PROPS}
+    >
+      {text}
+    </Typography>
+  );
+}
 
 /**
  * 单个划词翻译结果组件，负责发起指定服务商的翻译请求并渲染译文。
@@ -220,60 +271,76 @@ export default function TranCont({
     return null;
   }
 
+  // 串流中途失敗時保留已收到的譯文，錯誤提示接在下方，畫面與複製內容才一致
   if (simpleStyle) {
     return (
       <Box>
-        {error ? (
-          <Alert severity="error">{error}</Alert>
-        ) : trText ? (
+        {trText ? (
           <Stack direction="row" spacing={1} alignItems="flex-start">
             {loading && (
               <CircularProgress
                 size={12}
-                sx={{ flex: "0 0 auto", mt: "0.35em" }}
+                sx={{ flex: "0 0 auto", mt: "0.45em" }} // 對齊 1.75 行高的第一行中線
               />
             )}
-            <Typography style={{ whiteSpace: "pre-line" }}>{trText}</Typography>
+            <TranslationText text={trText} lang={toLang} />
           </Stack>
         ) : loading ? (
           <CircularProgress size={16} />
         ) : null}
+        {error && (
+          <Alert severity="error" sx={{ mt: trText ? 1 : 0 }}>
+            {error}
+          </Alert>
+        )}
       </Box>
     );
   }
 
   return (
-    <Box>
-      <TextField
-        size="small"
-        label={`${i18n("translated_text")} - ${apiSetting.apiName}`}
-        fullWidth
-        multiline
-        maxRows={10}
-        sx={{
-          "& textarea": {
-            resize: "vertical",
-          },
-        }}
-        value={trText}
-        helperText={error}
-        InputProps={{
-          startAdornment: loading ? <CircularProgress size={16} /> : null,
-          endAdornment: (
-            <Stack
-              direction="row"
-              sx={{
-                position: "absolute",
-                right: 0,
-                top: 0,
-              }}
-            >
-              {/* 复制当前译文；流式渲染期间复制到的是已经到达的部分文本。 */}
-              <CopyBtn text={trText} title={i18n("copy")} />
-            </Stack>
-          ),
-        }}
-      />
+    <Box
+      sx={{
+        border: 1,
+        borderColor: "divider",
+        borderRadius: "10px",
+        px: 1.5,
+        pt: 0.5,
+        pb: 1.5,
+      }}
+    >
+      {/* 上方一列：服務名稱與載入狀態，右邊放複製鈕 */}
+      <Stack
+        direction="row"
+        alignItems="center"
+        justifyContent="space-between"
+        spacing={1}
+        sx={{ minHeight: 32 }}
+      >
+        <Stack
+          direction="row"
+          alignItems="center"
+          spacing={1}
+          sx={{ minWidth: 0 }}
+        >
+          <Typography
+            variant="caption"
+            noWrap
+            sx={{ fontSize: 12, color: "text.secondary" }}
+          >
+            {`${i18n("translated_text")} · ${apiSetting.apiName}`}
+          </Typography>
+          {loading && <CircularProgress size={12} />}
+        </Stack>
+        {/* 复制当前译文；流式渲染期间复制到的是已经到达的部分文本。 */}
+        <CopyBtn text={trText} title={i18n("copy")} />
+      </Stack>
+
+      {trText && <TranslationText text={trText} lang={toLang} />}
+      {error && (
+        <Alert severity="error" sx={{ py: 0, mt: trText ? 1 : 0 }}>
+          {error}
+        </Alert>
+      )}
     </Box>
   );
 }
