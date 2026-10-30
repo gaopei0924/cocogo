@@ -16,9 +16,10 @@ import { useAllTextStyles, useStyleList } from "../../hooks/CustomStyles";
 import { css } from "@emotion/css";
 import { getRandomQuote } from "../../config/quotes";
 import { useSetting } from "../../hooks/Setting";
-import { useRules } from "../../hooks/Rules";
 import Chip from "@mui/material/Chip";
 import { GLOBAL_KEY, GLOBLA_RULE } from "../../config";
+import { getRulesWithDefault } from "../../libs/storage";
+import { kissLog } from "../../libs/log";
 
 // 介面語言對應範例譯文的 lang 屬性，讓瀏覽器挑對中文字形（繁中用 zh-TW）
 const PREVIEW_LANGS = {
@@ -38,6 +39,42 @@ const getPreviewLangs = (uiLang) => ({
   source: uiLang === "en" ? PREVIEW_LANGS.zh_TW : PREVIEW_LANGS.en,
   translation: PREVIEW_LANGS[uiLang] || PREVIEW_LANGS.zh_TW,
 });
+
+/**
+ * 從規則清單找出全域規則目前用的樣式。欄位缺漏時跟 matchRule 一樣退回程式內的全域規則
+ * @param {Array} rules 個人規則清單
+ * @returns {string}
+ */
+const pickGlobalTextStyle = (rules) =>
+  (Array.isArray(rules)
+    ? rules.find((rule) => rule.pattern === GLOBAL_KEY)?.textStyle
+    : undefined) ?? GLOBLA_RULE.textStyle;
+
+/**
+ * 讀一次全域規則目前用的樣式，只讀不寫。
+ * 不用 useRules：它底下的 useStorage 會把讀到的規則寫回儲存，在設定頁還會排程雲端同步。
+ * @returns {string|null|undefined} undefined 表示還在讀；null 表示讀取失敗
+ */
+function useGlobalTextStyle() {
+  const [globalTextStyle, setGlobalTextStyle] = useState(undefined);
+
+  useEffect(() => {
+    let isMounted = true;
+    getRulesWithDefault()
+      .then((rules) => {
+        if (isMounted) setGlobalTextStyle(pickGlobalTextStyle(rules));
+      })
+      .catch((err) => {
+        kissLog("styles setting: load rules", err);
+        if (isMounted) setGlobalTextStyle(null);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  return globalTextStyle;
+}
 
 /**
  * 樣式即時預覽：模擬網頁上「英文段落 + 換行 + 譯文」的實際插入方式，
@@ -291,11 +328,9 @@ export default function StylesSetting() {
   const { customStyles, addStyle, deleteStyle, updateStyle } = useStyleList();
   // 系统内置的只读样式配置列表
   const { builtinStyles } = useAllTextStyles();
-  // 全域規則目前使用的樣式；還沒存過規則時就是新安裝的預設
-  const { list: rules = [] } = useRules();
-  const globalTextStyle =
-    rules.find((rule) => rule.pattern === GLOBAL_KEY)?.textStyle ??
-    GLOBLA_RULE.textStyle;
+  // 全域規則目前使用的樣式。讀完之前（undefined）或讀取失敗（null）都不標「全域預設」，
+  // 免得先標在預設值上、讀到使用者的設定後又跳走
+  const globalTextStyle = useGlobalTextStyle();
 
   // 添加新 CSS 样式
   const handleClick = (e) => {
