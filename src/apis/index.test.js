@@ -56,10 +56,10 @@ jest.mock("./trans", () => ({
   handleDict: jest.fn(),
   handleSubtitle: jest.fn(),
   handleSummarize: jest.fn(),
-  handleMicrosoftLangdetect: jest.fn(),
 }));
 
 import { apiDict, apiTranslate } from "./index";
+import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "./textFormat";
 import { handleDict, handleTranslate } from "./trans";
 import { fnPolyfill } from "../libs/fetch";
 import { withTimeout } from "../libs/utils";
@@ -68,6 +68,7 @@ import { getFetchPool } from "../libs/pool";
 import { getHttpCachePolyfill, putHttpCachePolyfill } from "../libs/cache";
 import {
   DEFAULT_API_LIST,
+  DEFAULT_API_SETTING,
   OPT_TRANS_BUILTINAI,
   OPT_TRANS_DEEPL,
   OPT_TRANS_OPENAI,
@@ -493,5 +494,190 @@ describe("apiTranslate DeepL Traditional Chinese", () => {
       useCache: false,
     });
     expect(result.srCode).toBe("zh-CN");
+  });
+});
+
+describe("apiTranslate without an API key", () => {
+  const keylessOpenAi = (update = {}) => ({
+    ...getOpenAiApiSetting("batch prompt"),
+    apiSlug: "openai_keyless",
+    key: "",
+    ...update,
+  });
+
+  let addTask;
+
+  beforeEach(() => {
+    mockGetCacheDigest.mockResolvedValue("d".repeat(64));
+    getHttpCachePolyfill.mockResolvedValue(null);
+    addTask = jest.fn().mockResolvedValue(["&quot;哈囉&quot;<br>世界", "en"]);
+    getBatchQueue.mockImplementation(() => ({ addTask }));
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  // 新安裝沒填金鑰時，懸停翻譯、劃詞框與字幕都改用免金鑰的 Google 2，而不是一直報錯
+  test("translates with the default free service instead of failing", async () => {
+    const result = await apiTranslate({
+      text: '"Hello"\nworld',
+      fromLang: "auto",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi(),
+      useCache: false,
+    });
+
+    const [queueKey] = getBatchQueue.mock.calls[0];
+    expect(queueKey.startsWith(`${DEFAULT_API_SETTING.apiSlug}_`)).toBe(true);
+    const [requestText, args] = addTask.mock.calls[0];
+    expect(requestText).toBe('"Hello"<br>world');
+    expect(args.apiSetting).toBe(DEFAULT_API_SETTING);
+    expect(args.to).toBe("zh-TW");
+    expect(result.trText).toBe('"哈囉"\n世界');
+    expect(handleTranslate).not.toHaveBeenCalled();
+  });
+
+  test("covers subtitle line translation as well", async () => {
+    const onStreamChunk = jest.fn();
+    const signal = new AbortController().signal;
+
+    const result = await apiTranslate({
+      text: "Good morning",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi({ useBatchFetch: false, useStream: true }),
+      docInfo: { summary: "A cooking video" },
+      signal,
+      onStreamChunk,
+    });
+
+    const [, args] = addTask.mock.calls[0];
+    expect(args.signal).toBe(signal);
+    expect(args.docInfo).toEqual({ summary: "A cooking video" });
+    expect(result.trText).toBe('"哈囉"\n世界');
+    expect(putHttpCachePolyfill).toHaveBeenCalledWith(
+      expect.stringContaining(`apiSlug=${DEFAULT_API_SETTING.apiSlug}`),
+      null,
+      expect.objectContaining({ trText: "&quot;哈囉&quot;<br>世界" })
+    );
+  });
+
+  test("does not touch the caller's settings", async () => {
+    const apiSetting = Object.freeze(keylessOpenAi());
+
+    await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting,
+      useCache: false,
+    });
+
+    expect(apiSetting.apiType).toBe(OPT_TRANS_OPENAI);
+    expect(apiSetting.key).toBe("");
+  });
+
+  // 設定頁的「測試」按鈕要測的是使用者選的服務本身，不能被備援掩蓋
+  test("can opt out so an API test reports the missing key", async () => {
+    addTask.mockResolvedValueOnce(["譯文", ""]);
+
+    await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi(),
+      useCache: false,
+      fallbackOnMissingKey: false,
+    });
+
+    const [queueKey] = getBatchQueue.mock.calls[0];
+    expect(queueKey.startsWith("openai_keyless_")).toBe(true);
+    expect(addTask.mock.calls[0][1].apiSetting.apiType).toBe(OPT_TRANS_OPENAI);
+  });
+
+  // 整頁翻譯送的是已序列化的 HTML，不能再跳脫一次，也不能把譯文的實體解碼，
+  // 否則網頁上當成文字顯示的 <b> 會變成真的標籤寫進 innerHTML
+  test("passes serialized page HTML through untouched", async () => {
+    const serialized =
+      "Use &lt;b&gt;bold&lt;/b&gt; tags for <i1>emphasis</i1>.";
+    addTask.mockResolvedValueOnce([
+      "使用 &lt;b&gt;粗體&lt;/b&gt; 標籤來<i1>強調</i1>。",
+      "en",
+    ]);
+    const onStreamChunk = jest.fn();
+
+    const result = await apiTranslate({
+      text: serialized,
+      fromLang: "auto",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi(),
+      useCache: false,
+      onStreamChunk,
+      textFormat: TEXT_FORMAT_HTML,
+    });
+
+    const [requestText, args] = addTask.mock.calls[0];
+    expect(requestText).toBe(serialized);
+    expect(args.apiSetting).toBe(DEFAULT_API_SETTING);
+    expect(result.trText).toBe(
+      "使用 &lt;b&gt;粗體&lt;/b&gt; 標籤來<i1>強調</i1>。"
+    );
+
+    args.onStreamChunk({ id: 0, text: "&lt;y", isComplete: false });
+    expect(onStreamChunk).toHaveBeenCalledWith({
+      id: 0,
+      text: "&lt;y",
+      isComplete: false,
+    });
+  });
+
+  test("treats text as plain text unless told otherwise", async () => {
+    addTask.mockResolvedValueOnce(["x&lt;y", "en"]);
+
+    const result = await apiTranslate({
+      text: "x<y",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi(),
+      useCache: false,
+      textFormat: TEXT_FORMAT_TEXT,
+    });
+
+    expect(addTask.mock.calls[0][0]).toBe("x&lt;y");
+    expect(result.trText).toBe("x<y");
+  });
+
+  test.each([["markdown"], [null], [42]])(
+    "rejects an unknown text format (%p)",
+    async (textFormat) => {
+      await expect(
+        apiTranslate({
+          text: "hello",
+          fromLang: "en",
+          toLang: "zh-TW",
+          apiSetting: keylessOpenAi(),
+          useCache: false,
+          textFormat,
+        })
+      ).rejects.toThrow("Unsupported text format");
+      expect(addTask).not.toHaveBeenCalled();
+    }
+  );
+
+  test("keeps using a service that has a key", async () => {
+    addTask.mockResolvedValueOnce(["譯文", ""]);
+
+    await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi({ key: "sk-test" }),
+      useCache: false,
+    });
+
+    expect(getBatchQueue.mock.calls[0][0].startsWith("openai_keyless_")).toBe(
+      true
+    );
   });
 });

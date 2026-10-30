@@ -3877,6 +3877,21 @@ export const I18N = {
     ja: `この翻訳サービスを既定の設定に戻しますか？API キーは保持され、それ以外の設定はすべて上書きされます。`,
     ko: `이 번역 서비스를 기본 설정으로 되돌릴까요? API 키는 유지되고 나머지 설정은 모두 덮어씁니다.`,
   },
+  // ---- pkg/engines ----
+  model_unavailable_hint: {
+    zh: `模型 {model} 已停用或不存在，请到 设置 > 接口设置 重新选择`,
+    en: `Model {model} has been retired or does not exist. Please choose another model in Settings > API Settings.`,
+    zh_TW: `模型 {model} 已停用或不存在，請到 設定 > API 設定 重新選擇`,
+    ja: `モデル {model} は提供終了したか、存在しません。設定 > API設定 で別のモデルを選択してください。`,
+    ko: `모델 {model}은(는) 지원이 종료되었거나 존재하지 않습니다. 설정 > API 설정에서 다른 모델을 선택하세요.`,
+  },
+  model_unavailable_detail: {
+    zh: `（服务商返回：{detail}）`,
+    en: ` (Provider message: {detail})`,
+    zh_TW: `（服務商訊息：{detail}）`,
+    ja: `（プロバイダーのメッセージ：{detail}）`,
+    ko: ` (제공업체 메시지: {detail})`,
+  },
 };
 
 export const newI18n = (lang) => (key) => I18N[key]?.[lang] || "";

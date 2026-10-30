@@ -18,6 +18,7 @@ import {
   TRANS_NEWLINE_LENGTH,
   CACHE_NAME,
   OPT_LANGDETECTOR_ALL,
+  normalizeLangDetector,
   OPT_SHORTCUT_TRANSLATE,
   OPT_SHORTCUT_TRANSONLY,
   OPT_SHORTCUT_STYLE,
@@ -394,7 +395,7 @@ export default function Settings() {
                 fullWidth
                 size="small"
                 name="langDetector"
-                value={langDetector}
+                value={normalizeLangDetector(langDetector)}
                 label={i18n("detected_lang")}
                 onChange={handleChange}
               >

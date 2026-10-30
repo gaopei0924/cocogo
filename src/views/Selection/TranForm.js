@@ -14,6 +14,7 @@ import {
   OPT_LANGS_FROM_REVERSED as OPT_LANGS_FROM,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
   OPT_LANGDETECTOR_ALL,
+  normalizeLangDetector,
   OPT_DICT_ALL,
   OPT_SUG_ALL,
   OPT_LANGS_MAP,
@@ -65,7 +66,9 @@ export default function TranForm({
   const [fromLang, setFromLang] = useState(initFromLang);
   const [toLang, setToLang] = useState(initToLang);
   const [toLang2, setToLang2] = useState(initToLang2);
-  const [langDetector, setLangDetector] = useState(initLangDetector);
+  const [langDetector, setLangDetector] = useState(() =>
+    normalizeLangDetector(initLangDetector)
+  );
   const [enDict, setEnDict] = useState(initEnDict);
   const [enSug, setEnSug] = useState(initEnSug);
   const [dictTab, setDictTab] = useState("default");

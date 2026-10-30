@@ -101,15 +101,32 @@ export const OPT_ALL_TRANS_TYPES = [
   OPT_TRANS_CUSTOMIZE,
 ];
 
+// 微軟偵測依賴已失效的 token 路由、騰訊 Transmart 憑證已過期，兩者都已從選項移除
 export const OPT_LANGDETECTOR_ALL = [
   OPT_TRANS_BUILTINAI,
   OPT_TRANS_GOOGLE,
-  OPT_TRANS_MICROSOFT,
   OPT_TRANS_BAIDU,
-  OPT_TRANS_TENCENT,
 ];
 
 export const OPT_LANGDETECTOR_MAP = new Set(OPT_LANGDETECTOR_ALL);
+
+// 已停用的偵測服務：舊設定若存了這些值，讀取時改用 Google 偵測（不改寫已儲存的設定）
+const RETIRED_LANGDETECTORS = new Set([OPT_TRANS_MICROSOFT, OPT_TRANS_TENCENT]);
+
+/**
+ * 讀取時正規化語言偵測服務設定。
+ *
+ * @param {string} [langDetector] 已儲存的偵測服務名稱，"-" 代表不額外偵測
+ * @returns {string} 實際要使用的偵測服務名稱
+ */
+export const normalizeLangDetector = (langDetector) => {
+  if (!langDetector) {
+    return "-";
+  }
+  return RETIRED_LANGDETECTORS.has(langDetector)
+    ? OPT_TRANS_GOOGLE
+    : langDetector;
+};
 
 // 翻译引擎特殊集合：按能力将翻译引擎分类
 export const API_SPE_TYPES = {

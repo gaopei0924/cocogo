@@ -5,6 +5,7 @@
  */
 
 import { blobToBase64 } from "./utils";
+import { createHttpError } from "./httpError";
 
 /**
  * 将 Response 解析为调用方期望的数据结构。
@@ -20,24 +21,8 @@ export const parseResponse = async (res, expect = null) => {
   }
 
   if (!res.ok) {
-    const msg = {
-      url: res.url,
-      status: res.status,
-      statusText: res.statusText,
-    };
-
-    try {
-      const errorText = await res.clone().text();
-      try {
-        msg.response = JSON.parse(errorText);
-      } catch {
-        msg.response = errorText;
-      }
-    } catch (e) {
-      msg.response = "Unable to read error body";
-    }
-
-    throw new Error(JSON.stringify(msg));
+    // 與串流請求共用同一種錯誤格式，上層才能統一判讀狀態碼與回應內容
+    throw await createHttpError(res);
   }
 
   const contentType = res.headers.get("Content-Type") || "";

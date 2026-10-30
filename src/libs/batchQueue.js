@@ -27,6 +27,7 @@ const BatchQueue = (
   const queue = []; // 存储待处理翻译任务的队列
   let isProcessing = false; // 当前队列是否正在处理中
   let timer = null; // 用于延迟处理任务的定时器
+  let destroyed = false; // 銷毀後不再接收或處理任務（移植上游 9afcf27）
 
   /**
    * 处理当前队列中的任务
@@ -41,8 +42,8 @@ const BatchQueue = (
       timer = null;
     }
 
-    // 如果队列为空或已经在处理中，则直接返回
-    if (queue.length === 0 || isProcessing) {
+    // 如果队列为空、已经在处理中或已銷毀，则直接返回
+    if (destroyed || queue.length === 0 || isProcessing) {
       return;
     }
 
@@ -152,7 +153,7 @@ const BatchQueue = (
     } finally {
       isProcessing = false;
       // 如果队列中还有残留任务，判断是否立即继续处理还是延迟等待
-      if (queue.length > 0) {
+      if (!destroyed && queue.length > 0) {
         if (queue.length >= batchSize) {
           setTimeout(processQueue, 0); // 达到批尺寸，立即起新的事件循环继续处理
         } else {
@@ -166,7 +167,7 @@ const BatchQueue = (
    * 安排下一次队列的延迟防抖执行
    */
   const scheduleProcessing = () => {
-    if (!isProcessing && !timer && queue.length > 0) {
+    if (!destroyed && !isProcessing && !timer && queue.length > 0) {
       timer = setTimeout(processQueue, batchInterval);
     }
   };
@@ -178,6 +179,10 @@ const BatchQueue = (
    * @returns {Promise<string>}
    */
   const addTask = (data, args) => {
+    // 已銷毀的實例不會再處理任務，直接拒絕，避免呼叫端永遠等不到結果
+    if (destroyed) {
+      return Promise.reject(new Error("Queue instance was destroyed."));
+    }
     return new Promise((resolve, reject) => {
       const payload = data;
       queue.push({ payload, resolve, reject, args });
@@ -195,6 +200,7 @@ const BatchQueue = (
    * 销毁队列实例，拒绝所有队列中未决的任务并清理定时器
    */
   const destroy = () => {
+    destroyed = true;
     if (timer) {
       clearTimeout(timer);
       timer = null;
@@ -229,14 +235,12 @@ export const getBatchQueue = (key, taskFn, options) => {
 };
 
 /**
- * 销毁并清除所有活跃的批处理队列
- * // REVIEW: queueMap 内存泄漏隐患。本方法遍历了 queueMap 的所有 value 并调用了 queue.destroy()，
- * // 但并没有调用 `queueMap.clear()` 或从 Map 中删除这些被销毁的 queue 引用。
- * // 导致这些已被 destroy 的 BatchQueue 实例依然驻留在 Map 中，这不仅会产生内存泄漏，
- * // 还可能导致后续相同 key 再次调用 getBatchQueue(key) 时，返回一个已被 destroy 无法正常工作的死实例。
+ * 銷毀並清除所有批處理佇列（移植上游 9afcf27）。
+ * 先從表中移除再銷毀，之後同一個 key 呼叫 getBatchQueue 會拿到全新的佇列，
+ * 不會再拿到已銷毀的實例。
  */
 export const clearAllBatchQueue = () => {
-  for (const queue of queueMap.values()) {
-    queue.destroy();
-  }
+  const queues = [...queueMap.values()];
+  queueMap.clear();
+  queues.forEach((queue) => queue.destroy());
 };

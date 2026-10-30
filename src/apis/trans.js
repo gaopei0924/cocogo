@@ -50,7 +50,6 @@ import {
   INPUT_PLACE_CONTEXT,
   THINKING_PARAM_MAP,
 } from "../config";
-import { msAuth } from "../libs/auth";
 import { genDeeplFree } from "./deepl";
 import { genBaidu } from "./baidu";
 import { interpreter } from "../libs/interpreter";
@@ -97,9 +96,39 @@ import {
 import { getMsgHistory } from "./history";
 import { parseBilingualVtt } from "../subtitle/vtt";
 import { getDocInfo } from "../libs/docInfo";
+import { toFriendlyApiError } from "./apiErrors";
 
 const keyMap = new Map();
 const urlMap = new Map();
+
+/**
+ * 等待請求完成；失敗時把「模型已停用」這類錯誤轉成可操作的提示，其餘錯誤原樣丟出。
+ *
+ * @param {Promise<*>} request 請求 Promise
+ * @param {Object} apiSetting 本次使用的翻譯服務設定
+ * @returns {Promise<*>} 請求結果
+ */
+const withFriendlyApiError = async (request, apiSetting) => {
+  try {
+    return await request;
+  } catch (err) {
+    throw await toFriendlyApiError(err, apiSetting);
+  }
+};
+
+/**
+ * 串流失敗時判斷要不要改走非串流：模型已停用時重送只會得到同樣的錯誤，直接丟出提示。
+ *
+ * @param {Error} err 串流錯誤
+ * @param {Object} apiSetting 本次使用的翻譯服務設定
+ * @returns {Promise<void>} 可以降級時正常結束
+ */
+const throwIfModelUnavailable = async (err, apiSetting) => {
+  const friendly = await toFriendlyApiError(err, apiSetting);
+  if (friendly !== err) {
+    throw friendly;
+  }
+};
 
 // 轮询key/url
 // 轮询 Key / URL 负载均衡。
@@ -525,20 +554,24 @@ const genGoogle2 = ({ texts, from, to, url, key }) => {
   return { url, body, headers };
 };
 
-const genMicrosoft = ({ texts, from, to, token }) => {
+// Edge 瀏覽器內部使用的公開端點（移植上游 #992）：不需取 token，body 是純字串陣列。
+// 舊的 /translate/auth 取 token 路由已回 404；這是沒有官方文件的端點，日後仍可能變動。
+const MICROSOFT_EDGE_TRANSLATE_URL =
+  "https://edge.microsoft.com/translate/translatetext";
+
+const genMicrosoft = ({ texts, from, to }) => {
   const params = queryString.stringify({
-    from,
+    // from 留空代表交給微軟自動偵測來源語言
+    from: from || "",
     to,
-    "api-version": "3.0",
+    isEnterpriseClient: false,
   });
-  const url = `https://api-edge.cognitive.microsofttranslator.com/translate?${params}`;
+  const url = `${MICROSOFT_EDGE_TRANSLATE_URL}?${params}`;
   const headers = {
     "Content-type": "application/json",
-    Authorization: `Bearer ${token}`,
   };
-  const body = texts.map((text) => ({ Text: text }));
 
-  return { url, body, headers };
+  return { url, body: texts, headers };
 };
 
 const genAzureAI = ({ texts, from, to, url, key, region }) => {
@@ -625,7 +658,8 @@ const genVolcengine = ({ texts, from, to }) => {
     text: texts.join(" "),
   };
 
-  const url = "https://translate.volcengine.com/crx/translate/v1";
+  // 不帶結尾斜線會先 307 轉址到這個網址，直接打最終網址省一次往返
+  const url = "https://translate.volcengine.com/crx/translate/v1/";
   const headers = {
     "Content-type": "application/json",
   };
@@ -1538,6 +1572,7 @@ export const handleDict = async ({
       if (err?.name === "AbortError") {
         throw err;
       }
+      await throwIfModelUnavailable(err, apiSetting);
 
       kissLog("dictionary stream failed, fallback to non-stream", err);
     }
@@ -1557,14 +1592,17 @@ export const handleDict = async ({
       },
     });
 
-    const fallbackRes = await fetchData(fallbackInput, fallbackInit, {
-      useCache: false,
-      usePool: true,
-      fetchInterval,
-      fetchLimit,
-      httpTimeout,
-      signal,
-    });
+    const fallbackRes = await withFriendlyApiError(
+      fetchData(fallbackInput, fallbackInit, {
+        useCache: false,
+        usePool: true,
+        fetchInterval,
+        fetchLimit,
+        httpTimeout,
+        signal,
+      }),
+      apiSetting
+    );
     if (!fallbackRes) {
       throw new Error("dictionary got empty response");
     }
@@ -1577,14 +1615,17 @@ export const handleDict = async ({
     return fallbackMarkdown;
   }
 
-  const res = await fetchData(input, init, {
-    useCache: false,
-    usePool: true,
-    fetchInterval,
-    fetchLimit,
-    httpTimeout,
-    signal,
-  });
+  const res = await withFriendlyApiError(
+    fetchData(input, init, {
+      useCache: false,
+      usePool: true,
+      fetchInterval,
+      fetchLimit,
+      httpTimeout,
+      signal,
+    }),
+    apiSetting
+  );
   if (!res) {
     throw new Error("dictionary got empty response");
   }
@@ -1641,14 +1682,6 @@ export async function* handleTranslate(
 
   const enableStream = useStream && API_SPE_TYPES.stream.has(apiType);
 
-  let token = "";
-  if (apiType === OPT_TRANS_MICROSOFT) {
-    token = await msAuth();
-    if (!token) {
-      throw new Error("got msauth error");
-    }
-  }
-
   const getRequest = (requestUseStream) =>
     genTransReq({
       ...apiSetting,
@@ -1660,20 +1693,22 @@ export async function* handleTranslate(
       langMap,
       glossary,
       hisMsgs,
-      token,
       useStream: requestUseStream,
       docInfo,
     });
 
   const runNonStream = async function* (input, init, userMsg) {
-    const response = await fetchData(input, init, {
-      useCache: false,
-      usePool,
-      fetchInterval,
-      fetchLimit,
-      httpTimeout,
-      signal,
-    });
+    const response = await withFriendlyApiError(
+      fetchData(input, init, {
+        useCache: false,
+        usePool,
+        fetchInterval,
+        fetchLimit,
+        httpTimeout,
+        signal,
+      }),
+      apiSetting
+    );
     if (!response) {
       throw new Error("translate got empty response");
     }
@@ -1719,6 +1754,7 @@ export async function* handleTranslate(
       if (err?.name === "AbortError") {
         throw err;
       }
+      await throwIfModelUnavailable(err, apiSetting);
       kissLog("translate stream failed, fallback to non-stream", err);
     }
 
@@ -1867,35 +1903,6 @@ async function* handleTranslateStreamInternal(
 }
 
 /**
- * Microsoft语言识别聚合及解析
- * @param {*} texts
- * @returns
- */
-export const handleMicrosoftLangdetect = async (texts = []) => {
-  const token = await msAuth();
-  const input =
-    "https://api-edge.cognitive.microsofttranslator.com/detect?api-version=3.0";
-  const init = {
-    headers: {
-      "Content-type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    method: "POST",
-    body: JSON.stringify(texts.map((text) => ({ Text: text }))),
-  };
-
-  const res = await fetchData(input, init, {
-    useCache: false,
-  });
-
-  if (Array.isArray(res)) {
-    return res.map((r) => r.language);
-  }
-
-  return [];
-};
-
-/**
  * 执行字幕断句与字幕翻译请求。
  *
  * @param {Object} params 字幕请求参数。
@@ -1956,6 +1963,7 @@ export const handleSubtitle = async ({
       if (err?.name === "AbortError") {
         throw err;
       }
+      await throwIfModelUnavailable(err, apiSetting);
       kissLog("subtitle stream failed, fallback to non-stream", err);
     }
 
@@ -1971,14 +1979,17 @@ export const handleSubtitle = async ({
     });
   }
 
-  const res = await fetchData(input, init, {
-    useCache: false,
-    usePool: true,
-    fetchInterval,
-    fetchLimit,
-    httpTimeout,
-    signal,
-  });
+  const res = await withFriendlyApiError(
+    fetchData(input, init, {
+      useCache: false,
+      usePool: true,
+      fetchInterval,
+      fetchLimit,
+      httpTimeout,
+      signal,
+    }),
+    apiSetting
+  );
   if (!res) {
     kissLog("subtitle got empty response");
     return [];

@@ -236,6 +236,8 @@ function TestButton({ api }) {
         apiSetting,
         useCache: false,
         usePool: false,
+        // 測試的是這個服務本身：沒填金鑰要如實報錯，不能被 Google 2 備援掩蓋
+        fallbackOnMissingKey: false,
       });
       if (!trText) {
         throw new Error(i18n("test_empty_result"));

@@ -2,7 +2,6 @@ import queryString from "query-string";
 import { fetchData } from "../libs/fetch";
 import {
   URL_CACHE_TRAN,
-  URL_CACHE_DELANG,
   URL_CACHE_BINGDICT,
   URL_CACHE_DICT,
   KV_SALT_SYNC,
@@ -10,7 +9,6 @@ import {
   OPT_LANGS_SPEC_DEFAULT,
   API_SPE_TYPES,
   DEFAULT_API_SETTING,
-  OPT_TRANS_MICROSOFT,
   MSG_BUILTINAI_DETECT,
   MSG_BUILTINAI_TRANSLATE,
   OPT_TRANS_BUILTINAI,
@@ -28,7 +26,6 @@ import {
   handleDict,
   handleSubtitle,
   handleSummarize,
-  handleMicrosoftLangdetect,
 } from "./trans";
 import { getHttpCachePolyfill, putHttpCachePolyfill } from "../libs/cache";
 import { getBatchQueue } from "../libs/batchQueue";
@@ -39,6 +36,12 @@ import { normalizeHttpTimeout } from "../libs/request";
 import { getFetchPool } from "../libs/pool";
 import { trustedTypesHelper } from "../libs/trustedTypes";
 import { getDocInfo } from "../libs/docInfo";
+import {
+  adaptFallbackParams,
+  adaptFallbackResult,
+  resolveKeyFallbackSetting,
+} from "./keyFallback";
+import { TEXT_FORMAT_TEXT, TEXT_FORMATS } from "./textFormat";
 
 const PROMPT_CACHE_SALT = "prompt-cache";
 const PROMPT_CACHE_SCOPE_BATCH = "batch";
@@ -174,13 +177,6 @@ export const apiFetchText = (url) =>
   fetchData(url, undefined, { expect: "text" });
 
 /**
- * 获取微软 Edge 翻译服务的授权凭证 Token。
- * @returns {Promise<string>} 微软接口所需的 Bearer Token 凭证字符串
- */
-export const apiMsAuth = async () =>
-  fetchData("https://edge.microsoft.com/translate/auth");
-
-/**
  * 谷歌语言识别 API。
  * @param {string} text 待识别的原文文本
  * @returns {Promise<string>} 识别出的 ISO 语言简写代码 (e.g. "en")
@@ -207,39 +203,6 @@ export const apiGoogleLangdetect = async (text) => {
   if (res?.src) {
     await putHttpCachePolyfill(input, init, res);
     return res.src;
-  }
-
-  return "";
-};
-
-/**
- * 微软 Edge 语言识别 API。
- * 支持在队列中进行高并发批处理合并（Batching）以及本地缓存。
- * @param {string} text 待识别的原文文本
- * @returns {Promise<string>} 语言简写代码
- */
-export const apiMicrosoftLangdetect = async (text) => {
-  const cacheOpts = { text, detector: OPT_TRANS_MICROSOFT };
-  const cacheInput = `${URL_CACHE_DELANG}?${queryString.stringify(cacheOpts)}`;
-
-  // 1. 优先读取本地网络缓存
-  const cache = await getHttpCachePolyfill(cacheInput);
-  if (cache) {
-    return cache;
-  }
-
-  // 2. 无缓存时，推入批量请求合并队列中（200ms 内的请求合并发送，每批最大 20 条）
-  const key = `${URL_CACHE_DELANG}_${OPT_TRANS_MICROSOFT}`;
-  const queue = getBatchQueue(key, handleMicrosoftLangdetect, {
-    batchInterval: 200,
-    batchSize: 20,
-    batchLength: 100000,
-  });
-  const lang = await queue.addTask(text);
-
-  if (lang) {
-    putHttpCachePolyfill(cacheInput, null, lang);
-    return lang;
   }
 
   return "";
@@ -509,41 +472,6 @@ export const apiBaiduTTS = (text, lan = "uk", spd = 3) => {
 };
 
 /**
- * 腾讯 Transmart 语言识别 API。
- * @param {string} text 原文文本
- * @returns {Promise<string>} 语言简写代号
- */
-export const apiTencentLangdetect = async (text) => {
-  const input = "https://transmart.qq.com/api/imt";
-  const body = JSON.stringify({
-    header: {
-      fn: "text_analysis",
-      client_key:
-        "browser-chrome-110.0.0-Mac OS-df4bd4c5-a65d-44b2-a40f-42f34f3535f2-1677486696487",
-    },
-    text,
-  });
-  const init = {
-    headers: {
-      "Content-type": "application/json",
-      "user-agent":
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Safari/537.36",
-      referer: "https://transmart.qq.com/zh-CN/index",
-    },
-    method: "POST",
-    body,
-  };
-  const res = await fetchData(input, init, { useCache: true });
-
-  if (res?.language) {
-    await putHttpCachePolyfill(input, init, res);
-    return res.language;
-  }
-
-  return "";
-};
-
-/**
  * 现代浏览器 (Chrome 127+) 内置 Gemini Nano AI 本地语言识别 API。
  * 依靠扩展 runtime/polyfill 桥接特权页面 API 实现。
  * @param {string} text 待测原文
@@ -605,22 +533,9 @@ const apiBuiltinAITranslate = async ({ text, from, to, apiSetting }) => {
 };
 
 /**
- * 全局统一翻译分发控制网关。
- * 承载了翻译缓存命中判断、并发批量队列合并、流式文本输出处理等最核心的工程化细节。
- * @param {Object} params
- * @param {string} params.text 待翻译的原文字符串 (如果是网页翻译，为被分割出的 DOM 文本块)
- * @param {string} params.fromLang 源语言，默认为 "auto"
- * @param {string} params.toLang 目标翻译语言
- * @param {Object} params.apiSetting 翻译接口的配置参数项
- * @param {string} params.glossary 自定义词汇术语替换表
- * @param {Function} params.onStreamChunk 流式响应增量回调函数 (用于 SSE/LLM 翻译)
- * @param {Object} params.docInfo 视频/文档摘要等额外上下文环境数据
- * @param {boolean} params.useCache 是否应用本地请求缓存 (默认 true)
- * @param {boolean} params.usePool 是否应用限制连接池 (默认 true)
- * @param {AbortSignal} params.signal AbortController 传导的取消控制信号
- * @returns {Promise<Object>} 最终解析出的翻译响应数据 (trText, srLang, srCode, isSame)
+ * 實際執行翻譯：快取、批次佇列與串流輸出（參數同 apiTranslate，不含 fallbackOnMissingKey 與 textFormat）。
  */
-export const apiTranslate = async ({
+const translateWithApi = async ({
   text,
   fromLang = "auto",
   toLang,
@@ -789,6 +704,48 @@ export const apiTranslate = async ({
   }
 
   return { trText, srLang, srCode, isSame };
+};
+
+/**
+ * 全局统一翻译分发控制网关。
+ * 承载了翻译缓存命中判断、并发批量队列合并、流式文本输出处理等最核心的工程化细节。
+ * @param {Object} params
+ * @param {string} params.text 待翻译的原文字符串 (如果是网页翻译，为被分割出的 DOM 文本块)
+ * @param {string} params.fromLang 源语言，默认为 "auto"
+ * @param {string} params.toLang 目标翻译语言
+ * @param {Object} params.apiSetting 翻译接口的配置参数项
+ * @param {string} params.glossary 自定义词汇术语替换表
+ * @param {Function} params.onStreamChunk 流式响应增量回调函数 (用于 SSE/LLM 翻译)
+ * @param {Object} params.docInfo 视频/文档摘要等额外上下文环境数据
+ * @param {boolean} params.useCache 是否应用本地请求缓存 (默认 true)
+ * @param {boolean} params.usePool 是否应用限制连接池 (默认 true)
+ * @param {AbortSignal} params.signal AbortController 传导的取消控制信号
+ * @param {boolean} params.fallbackOnMissingKey 選用的服務缺少 API 金鑰時改用免金鑰的預設服務（預設 true；設定頁的測試按鈕應關閉）
+ * @param {string} params.textFormat text 的格式：純文字 "text"（預設）或整頁翻譯序列化後的 "html"，決定改用備援服務時要不要跳脫 HTML
+ * @returns {Promise<Object>} 最终解析出的翻译响应数据 (trText, srLang, srCode, isSame)
+ */
+export const apiTranslate = async ({
+  fallbackOnMissingKey = true,
+  textFormat = TEXT_FORMAT_TEXT,
+  ...params
+}) => {
+  if (!TEXT_FORMATS.has(textFormat)) {
+    throw new Error(`Unsupported text format: ${String(textFormat)}`);
+  }
+
+  const { apiSetting = DEFAULT_API_SETTING } = params;
+  const fallbackSetting = fallbackOnMissingKey
+    ? resolveKeyFallbackSetting(apiSetting)
+    : apiSetting;
+  if (fallbackSetting === apiSetting) {
+    return translateWithApi({ ...params, apiSetting });
+  }
+
+  // 新安裝還沒填金鑰時改用免金鑰的預設服務，避免懸停翻譯一直跳錯誤（不改動已儲存的設定）
+  const result = await translateWithApi(
+    adaptFallbackParams(params, fallbackSetting, textFormat)
+  );
+  return adaptFallbackResult(result, fallbackSetting, textFormat);
 };
 
 /**
