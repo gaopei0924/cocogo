@@ -173,11 +173,39 @@ export const adaptFallbackResult = (
     ? { ...result, trText: decodeText(result.trText) }
     : result;
 
-const displayName = ({ apiName, apiSlug }) => trimText(apiName) || apiSlug;
+/**
+ * 介面上顯示的服務名稱：沒有名稱（或匯入的設定帶著不是字串的名稱）時改用 apiSlug。
+ *
+ * @param {{apiName?: *, apiSlug: string}} apiSetting 翻譯服務設定
+ * @returns {string}
+ */
+export const apiDisplayName = ({ apiName, apiSlug }) =>
+  trimText(apiName) || apiSlug;
+
+const describeFallback = (apiSetting, fallbackSetting) => ({
+  fromApiSlug: apiSetting.apiSlug,
+  fromApiName: apiDisplayName(apiSetting),
+  apiSlug: fallbackSetting.apiSlug,
+  apiName: apiDisplayName(fallbackSetting),
+});
+
+/**
+ * 送出前先判斷這次會不會改用備援服務（與 apiTranslate 用同一個判斷），讓劃詞翻譯框
+ * 在載入中、翻譯成功或失敗時都標出文字實際送往的服務。不記錄 log，因為還沒有送出任何東西。
+ *
+ * @param {Object|null|undefined} apiSetting 使用者選用的翻譯服務設定
+ * @param {boolean} [fallbackOnMissingKey=true] 是否允許改用備援服務（傳 isKeyFallbackEnabled(setting)）
+ * @returns {{fromApiSlug: string, fromApiName: string, apiSlug: string, apiName: string}|null}
+ *   會改用備援服務時回傳說明，否則為 null
+ */
+export const getKeyFallbackInfo = (apiSetting, fallbackOnMissingKey = true) =>
+  fallbackOnMissingKey && needsKeyFallback(apiSetting)
+    ? describeFallback(apiSetting, DEFAULT_API_SETTING)
+    : null;
 
 /**
  * 在備援服務的翻譯結果附上 keyFallback：使用者選的服務與實際翻譯的服務，
- * 讓劃詞翻譯框標出「Google 翻譯（OpenAI 尚未設定金鑰）」。只在每次呼叫時附上，不寫進翻譯快取。
+ * 內容與 getKeyFallbackInfo 相同。只在每次呼叫時附上，不寫進翻譯快取。
  *
  * @param {Object} result apiTranslate 的結果（不會被修改）
  * @param {Object} apiSetting 使用者選用的翻譯服務設定
@@ -186,10 +214,5 @@ const displayName = ({ apiName, apiSlug }) => trimText(apiName) || apiSlug;
  */
 export const markKeyFallbackResult = (result, apiSetting, fallbackSetting) => ({
   ...result,
-  keyFallback: {
-    fromApiSlug: apiSetting.apiSlug,
-    fromApiName: displayName(apiSetting),
-    apiSlug: fallbackSetting.apiSlug,
-    apiName: displayName(fallbackSetting),
-  },
+  keyFallback: describeFallback(apiSetting, fallbackSetting),
 });

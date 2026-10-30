@@ -4482,11 +4482,11 @@ export const I18N = {
     ko: `API 키가 없으면 Google 번역 사용`,
   },
   key_fallback_switch_helper: {
-    zh: `选用的翻译服务（例如 OpenAI、Claude、DeepL）还没填写 API 密钥时，要翻译的文字会改为发送到 Google 的免费机器翻译，翻译框会标出实际翻译的服务。关闭后，没有密钥的服务会直接显示错误，不会把文字改发给 Google。输入框翻译始终不会改用 Google 翻译。`,
-    en: `When the service you picked (such as OpenAI, Claude or DeepL) has no API key yet, the text is sent to Google's free machine translation instead, and the translation box shows which service actually translated it. Turn this off to show an error for services without a key instead of sending the text to Google. Input box translation never switches to Google Translate.`,
-    zh_TW: `選用的翻譯服務（例如 OpenAI、Claude、DeepL）還沒填 API 金鑰時，要翻譯的文字會改送到 Google 的免費機器翻譯，翻譯框會標出實際翻譯的服務。關閉後，沒有金鑰的服務會直接顯示錯誤，不會把文字改送給 Google。輸入框翻譯一律不會改用 Google 翻譯。`,
-    ja: `選んだ翻訳サービス（OpenAI、Claude、DeepL など）に API キーが未設定のとき、翻訳するテキストは Google の無料機械翻訳に送られ、翻訳ポップアップには実際に翻訳したサービスが表示されます。オフにすると、キーのないサービスはエラーを表示し、テキストを Google に送りません。入力ボックス翻訳では Google 翻訳に切り替えません。`,
-    ko: `선택한 번역 서비스(예: OpenAI, Claude, DeepL)에 API 키가 없으면 번역할 텍스트를 Google 무료 기계 번역으로 보내고, 번역창에 실제로 번역한 서비스를 표시합니다. 끄면 키가 없는 서비스는 오류를 표시하고 텍스트를 Google로 보내지 않습니다. 입력창 번역은 Google 번역으로 바꾸지 않습니다.`,
+    zh: `选用的翻译服务（例如 OpenAI、Claude、DeepL）还没填写 API 密钥时，要翻译的文字会改为发送到 Google 的免费机器翻译，翻译框会标出实际翻译的服务。关闭后，没有密钥的服务会直接显示错误，不会把文字改发给 Google。更改后，已打开的标签页需要刷新才会生效。输入框翻译始终不会改用 Google 翻译。`,
+    en: `When the service you picked (such as OpenAI, Claude or DeepL) has no API key yet, the text is sent to Google's free machine translation instead, and the translation box shows which service actually translated it. Turn this off to show an error for services without a key instead of sending the text to Google. Tabs that are already open pick up the change after you reload them. Input box translation never switches to Google Translate.`,
+    zh_TW: `選用的翻譯服務（例如 OpenAI、Claude、DeepL）還沒填 API 金鑰時，要翻譯的文字會改送到 Google 的免費機器翻譯，翻譯框會標出實際翻譯的服務。關閉後，沒有金鑰的服務會直接顯示錯誤，不會把文字改送給 Google。變更後，已經開著的分頁要重新整理才會生效。輸入框翻譯一律不會改用 Google 翻譯。`,
+    ja: `選んだ翻訳サービス（OpenAI、Claude、DeepL など）に API キーが未設定のとき、翻訳するテキストは Google の無料機械翻訳に送られ、翻訳ポップアップには実際に翻訳したサービスが表示されます。オフにすると、キーのないサービスはエラーを表示し、テキストを Google に送りません。すでに開いているタブには、再読み込みすると反映されます。入力ボックス翻訳では Google 翻訳に切り替えません。`,
+    ko: `선택한 번역 서비스(예: OpenAI, Claude, DeepL)에 API 키가 없으면 번역할 텍스트를 Google 무료 기계 번역으로 보내고, 번역창에 실제로 번역한 서비스를 표시합니다. 끄면 키가 없는 서비스는 오류를 표시하고 텍스트를 Google로 보내지 않습니다. 이미 열려 있는 탭은 새로고침해야 변경 사항이 적용됩니다. 입력창 번역은 Google 번역으로 바꾸지 않습니다.`,
   },
   input_trans_missing_key: {
     zh: `「{name}」还没设置 API 密钥。为了保护你输入的内容，输入框翻译不会改用其他服务；请到设置页填写密钥，或在“输入框翻译”改选其他服务。`,
@@ -4494,6 +4494,13 @@ export const I18N = {
     zh_TW: `「{name}」還沒設定 API 金鑰。為了保護你輸入的內容，輸入框翻譯不會改用其他服務；請到設定頁填入金鑰，或在「輸入框翻譯」改選其他服務。`,
     ja: `「{name}」の API キーが未設定です。入力内容を守るため、入力ボックス翻訳はほかのサービスに切り替えません。設定画面でキーを入力するか、「入力ボックス翻訳」で別のサービスを選んでください。`,
     ko: `"{name}"의 API 키가 아직 설정되지 않았습니다. 입력한 내용을 보호하기 위해 입력창 번역은 다른 서비스로 바꾸지 않습니다. 설정에서 키를 입력하거나 "입력창 번역"에서 다른 서비스를 선택하세요.`,
+  },
+  input_trans_missing_service: {
+    zh: `找不到输入框翻译选用的服务（可能已被删除）。为了保护你输入的内容，输入框翻译不会改用其他服务；请到“输入框翻译”重新选择服务。`,
+    en: `Can't find the service chosen for input box translation (it may have been deleted). To protect what you type, input box translation won't switch to another service. Pick a service again under Input Box Translation.`,
+    zh_TW: `找不到輸入框翻譯選用的服務（可能已經刪除）。為了保護你輸入的內容，輸入框翻譯不會改用其他服務；請到「輸入框翻譯」重新選擇服務。`,
+    ja: `入力ボックス翻訳で選んだサービスが見つかりません（削除された可能性があります）。入力内容を守るため、入力ボックス翻訳はほかのサービスに切り替えません。「入力ボックス翻訳」でサービスを選び直してください。`,
+    ko: `입력창 번역에 선택한 서비스를 찾을 수 없습니다(삭제되었을 수 있습니다). 입력한 내용을 보호하기 위해 입력창 번역은 다른 서비스로 바꾸지 않습니다. "입력창 번역"에서 서비스를 다시 선택하세요.`,
   },
 };
 

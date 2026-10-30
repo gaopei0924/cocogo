@@ -165,3 +165,233 @@ describe("InputTranslator never falls back", () => {
     expect(apiTranslate.mock.calls[0][0].text).toBe("hello");
   });
 });
+
+// 匯入或同步來的設定可能帶著不是字串的名稱；不能因此拋錯而讓提示消失
+describe("InputTranslator with an odd service name", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  afterEach(() => {
+    jest.runOnlyPendingTimers();
+    jest.useRealTimers();
+  });
+
+  test.each([
+    ["a number", 42],
+    ["an object", { zh: "OpenAI" }],
+  ])("falls back to the slug when the name is %s", async (_, apiName) => {
+    focusInput();
+
+    await expect(
+      createTranslator({
+        apiSlug: "openai_work",
+        transApis: [
+          builtin(OPT_TRANS_OPENAI, {
+            key: "",
+            apiSlug: "openai_work",
+            apiName,
+          }),
+        ],
+      }).handleTranslate({ isBtnTrigger: true })
+    ).resolves.toBeUndefined();
+
+    expect(apiTranslate).not.toHaveBeenCalled();
+    expect(getNotice().textContent).toContain(
+      "「openai_work」還沒設定 API 金鑰"
+    );
+  });
+});
+
+// 選用的服務被刪掉後，不能悄悄改用預設的 Google 翻譯
+describe("InputTranslator when the chosen service is gone", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+    apiTranslate.mockResolvedValue({ trText: "", isSame: false });
+  });
+
+  afterEach(() => {
+    jest.runOnlyPendingTimers();
+    jest.useRealTimers();
+  });
+
+  test.each([
+    ["other services remain", [builtin(OPT_TRANS_GOOGLE_2)]],
+    ["no services remain", []],
+  ])(
+    "sends nothing and asks to pick a service again when %s",
+    async (_, transApis) => {
+      const input = focusInput("私人訊息");
+
+      await createTranslator({
+        apiSlug: "openai_deleted",
+        transApis,
+      }).handleTranslate({ isBtnTrigger: true });
+
+      expect(apiTranslate).not.toHaveBeenCalled();
+      expect(input.value).toBe("私人訊息");
+      const notice = getNotice();
+      expect(notice).not.toBeNull();
+      expect(notice.textContent).toContain("找不到輸入框翻譯選用的服務");
+      expect(notice.textContent).toContain("重新選擇");
+    }
+  );
+
+  test("uses the interface language", async () => {
+    focusInput();
+
+    await createTranslator({
+      apiSlug: "openai_deleted",
+      uiLang: "en",
+    }).handleTranslate({ isBtnTrigger: true });
+
+    expect(getNotice().textContent).toContain(
+      "Can't find the service chosen for input box translation"
+    );
+  });
+});
+
+// 提示一定要落在視窗內，否則按了快捷鍵什麼都沒看到
+describe("InputTranslator notice placement", () => {
+  const MARGIN = 8;
+  const GAP = 6;
+  const NOTICE_SIZE = { width: 300, height: 60 };
+
+  const makeRect = ({ top, left, width, height }) => ({
+    top,
+    left,
+    width,
+    height,
+    bottom: top + height,
+    right: left + width,
+    x: left,
+    y: top,
+    toJSON() {},
+  });
+
+  // 輸入框與提示各自回傳指定的位置與大小（jsdom 沒有版面配置）
+  const stubLayout = (input, inputRect) =>
+    jest
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function getRect() {
+        if (this === input) {
+          return makeRect(inputRect);
+        }
+        if (this.getAttribute("role") === "status") {
+          return makeRect({ top: 0, left: 0, ...NOTICE_SIZE });
+        }
+        return makeRect({ top: 0, left: 0, width: 0, height: 0 });
+      });
+
+  const showNotice = async (inputRect) => {
+    const input = focusInput();
+    stubLayout(input, inputRect);
+    await createTranslator().handleTranslate({ isBtnTrigger: true });
+    const notice = getNotice();
+    return {
+      top: parseFloat(notice.style.top),
+      left: parseFloat(notice.style.left),
+      bottom: notice.style.bottom,
+    };
+  };
+
+  const expectInsideViewport = ({ top, left }) => {
+    expect(top).toBeGreaterThanOrEqual(MARGIN);
+    expect(top + NOTICE_SIZE.height).toBeLessThanOrEqual(
+      window.innerHeight - MARGIN
+    );
+    expect(left).toBeGreaterThanOrEqual(MARGIN);
+    expect(left + NOTICE_SIZE.width).toBeLessThanOrEqual(
+      window.innerWidth - MARGIN
+    );
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.runOnlyPendingTimers();
+    jest.useRealTimers();
+  });
+
+  test("sits below the input when there is room", async () => {
+    const position = await showNotice({
+      top: 100,
+      left: 40,
+      width: 400,
+      height: 50,
+    });
+
+    expect(position.top).toBe(150 + GAP);
+    expect(position.left).toBe(40);
+    expect(position.bottom).toBe("");
+  });
+
+  test("moves above the input near the bottom of the window", async () => {
+    const top = window.innerHeight - 60;
+    const position = await showNotice({
+      top,
+      left: 40,
+      width: 400,
+      height: 40,
+    });
+
+    expect(position.top).toBe(top - GAP - NOTICE_SIZE.height);
+    expectInsideViewport(position);
+  });
+
+  test("stays on screen for an editor taller than the window", async () => {
+    const position = await showNotice({
+      top: -200,
+      left: 40,
+      width: 600,
+      height: window.innerHeight + 400,
+    });
+
+    expectInsideViewport(position);
+    // 放在輸入框看得到的範圍底部
+    expect(position.top).toBe(window.innerHeight - NOTICE_SIZE.height - MARGIN);
+  });
+
+  test("stays on screen for an editor whose top has scrolled away", async () => {
+    const position = await showNotice({
+      top: -200,
+      left: 40,
+      width: 600,
+      height: window.innerHeight + 200 - 40,
+    });
+
+    expectInsideViewport(position);
+  });
+
+  test("does not run past the right edge for a narrow input", async () => {
+    const position = await showNotice({
+      top: 100,
+      left: window.innerWidth - 60,
+      width: 50,
+      height: 30,
+    });
+
+    expectInsideViewport(position);
+    expect(position.left).toBe(window.innerWidth - NOTICE_SIZE.width - MARGIN);
+  });
+
+  test("stays on screen when the input has scrolled out of view", async () => {
+    const position = await showNotice({
+      top: -300,
+      left: -100,
+      width: 200,
+      height: 40,
+    });
+
+    expectInsideViewport(position);
+  });
+});

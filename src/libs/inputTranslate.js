@@ -2,7 +2,6 @@ import {
   DEFAULT_INPUT_RULE,
   DEFAULT_INPUT_SHORTCUT,
   OPT_LANGS_LIST,
-  DEFAULT_API_SETTING,
   OPT_INPUT_DOT_DISABLE,
   OPT_INPUT_DOT_MOBILE,
   OPT_TRANS_GOOGLE_2,
@@ -10,7 +9,7 @@ import {
   SURFACE_DARK,
   newI18n,
 } from "../config";
-import { needsKeyFallback } from "../apis/keyFallback";
+import { apiDisplayName, needsKeyFallback } from "../apis/keyFallback";
 import { fromGoogle2Text, toGoogle2Text } from "./google2Text";
 import { resolveApiPromptSettings } from "../config/prompt";
 import { isMobile } from "./mobile";
@@ -238,14 +237,62 @@ function removeLoading(loadingId) {
 const INPUT_NOTICE_ID = "kiss-input-notice";
 const INPUT_NOTICE_DURATION = 6000; // 毫秒
 const INPUT_NOTICE_GAP = 6; // 與輸入框的距離 (px)
-const INPUT_NOTICE_ROOM = 80; // 輸入框下方剩不到這個高度時改放上方 (px)
+const INPUT_NOTICE_MARGIN = 8; // 與視窗邊緣至少保留的距離 (px)
 
 function removeInputNotice() {
   document.getElementById(INPUT_NOTICE_ID)?.remove();
 }
 
+// 把數值限制在 [min, max]；max 比 min 小（提示比視窗還大）時取 min，至少開頭看得到
+const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+
 /**
- * 在輸入框下方（空間不夠時改放上方）顯示一則提示。
+ * 提示偏好的上緣位置：優先放輸入框下方，放不下改放上方；
+ * 上下都放不下（例如捲動到一半、比視窗還高的編輯器）時，放進輸入框看得到的範圍底部。
+ *
+ * @param {DOMRect} rect 輸入框的位置
+ * @param {number} height 提示的高度
+ * @returns {number}
+ */
+function preferredNoticeTop(rect, height) {
+  const maxTop = window.innerHeight - height - INPUT_NOTICE_MARGIN;
+  const below = rect.bottom + INPUT_NOTICE_GAP;
+  if (below <= maxTop) {
+    return below;
+  }
+  const above = rect.top - INPUT_NOTICE_GAP - height;
+  if (above >= INPUT_NOTICE_MARGIN) {
+    return above;
+  }
+  return (
+    Math.min(rect.bottom, window.innerHeight) - height - INPUT_NOTICE_MARGIN
+  );
+}
+
+/**
+ * 算出提示左上角的位置，一律夾在視窗內，不會整個跑到畫面外或被右緣截掉。
+ *
+ * @param {DOMRect} rect 輸入框的位置
+ * @param {{width: number, height: number}} size 提示的實際大小
+ * @returns {{top: number, left: number}}
+ */
+function placeInputNotice(rect, { width, height }) {
+  return {
+    top: clamp(
+      preferredNoticeTop(rect, height),
+      INPUT_NOTICE_MARGIN,
+      window.innerHeight - height - INPUT_NOTICE_MARGIN
+    ),
+    left: clamp(
+      rect.left,
+      INPUT_NOTICE_MARGIN,
+      window.innerWidth - width - INPUT_NOTICE_MARGIN
+    ),
+  };
+}
+
+/**
+ * 在輸入框旁顯示一則提示，位置見 placeInputNotice。
  * 用 textContent 放文字，服務名稱等內容不會被當成 HTML；不攔截滑鼠，不妨礙使用者繼續打字。
  *
  * @param {HTMLElement} node 輸入框
@@ -253,21 +300,16 @@ function removeInputNotice() {
  */
 function showInputNotice(node, message) {
   removeInputNotice();
-  const rect = node.getBoundingClientRect();
-  const placeAbove = rect.bottom + INPUT_NOTICE_ROOM > window.innerHeight;
-  const vertical = placeAbove
-    ? `bottom: ${Math.max(0, window.innerHeight - rect.top + INPUT_NOTICE_GAP)}px;`
-    : `top: ${rect.bottom + INPUT_NOTICE_GAP}px;`;
-
   const div = document.createElement("div");
   div.id = INPUT_NOTICE_ID;
   div.setAttribute("role", "status");
   div.textContent = message;
+  // 先放在左上角量出實際大小再移到輸入框旁；在同一段程式內完成，畫面不會先閃一下
   div.style.cssText = `
         position: fixed;
-        ${vertical}
-        left: ${Math.max(8, rect.left)}px;
-        max-width: min(360px, calc(100vw - 16px));
+        top: 0;
+        left: 0;
+        max-width: min(360px, calc(100vw - ${INPUT_NOTICE_MARGIN * 2}px));
         padding: 8px 10px;
         border-radius: 6px;
         border-left: 3px solid ${BRAND_COLOR};
@@ -280,6 +322,14 @@ function showInputNotice(node, message) {
         pointer-events: none;
     `;
   document.body.appendChild(div);
+
+  const { width, height } = div.getBoundingClientRect();
+  const { top, left } = placeInputNotice(node.getBoundingClientRect(), {
+    width,
+    height,
+  });
+  div.style.top = `${top}px`;
+  div.style.left = `${left}px`;
 }
 
 /**
@@ -290,9 +340,8 @@ function showInputNotice(node, message) {
  * @returns {string}
  */
 const formatMissingKeyNotice = (uiLang, apiSetting) =>
-  newI18n(uiLang)("input_trans_missing_key").replace(
-    "{name}",
-    () => apiSetting.apiName?.trim() || apiSetting.apiSlug
+  newI18n(uiLang)("input_trans_missing_key").replace("{name}", () =>
+    apiDisplayName(apiSetting)
   );
 
 // ==========================================
@@ -642,25 +691,8 @@ export class InputTranslator {
       }
     }
 
-    const rawApiSetting =
-      this.#config.transApis.find((api) => api.apiSlug === apiSlug) ||
-      DEFAULT_API_SETTING;
-
-    const apiSetting = resolveApiPromptSettings(
-      rawApiSetting,
-      this.#config.prompts,
-      this.#config.subtitleSetting
-    );
-
-    // 輸入框裡可能是私人訊息：選用的服務沒填金鑰時不改用 Google 翻譯，
-    // 也不把文字送出去換一個錯誤，直接在輸入框旁說明
-    if (needsKeyFallback(apiSetting)) {
-      this.#showNotice(
-        node,
-        formatMissingKeyNotice(this.#config.uiLang, apiSetting)
-      );
-      return;
-    }
+    const apiSetting = this.#resolveApiSetting(node, apiSlug);
+    if (!apiSetting) return;
 
     const loadingId = "kiss-loading-" + genEventName();
 
@@ -698,6 +730,34 @@ export class InputTranslator {
         this.showFloatButton(node);
       }
     }
+  }
+
+  /**
+   * 找出輸入框翻譯選用的服務。輸入框裡可能是私人訊息：服務已被刪除或還沒填金鑰時，
+   * 不改用 Google 翻譯，也不把文字送出去換一個錯誤，直接在輸入框旁說明並回傳 null。
+   *
+   * @param {HTMLElement} node 輸入框
+   * @param {string} apiSlug 選用的服務
+   * @returns {Object|null} 套用提示詞後的服務設定
+   */
+  #resolveApiSetting(node, apiSlug) {
+    const { uiLang, transApis, prompts, subtitleSetting } = this.#config;
+    const rawApiSetting = transApis.find((api) => api.apiSlug === apiSlug);
+    if (!rawApiSetting) {
+      this.#showNotice(node, newI18n(uiLang)("input_trans_missing_service"));
+      return null;
+    }
+
+    const apiSetting = resolveApiPromptSettings(
+      rawApiSetting,
+      prompts,
+      subtitleSetting
+    );
+    if (needsKeyFallback(apiSetting)) {
+      this.#showNotice(node, formatMissingKeyNotice(uiLang, apiSetting));
+      return null;
+    }
+    return apiSetting;
   }
 
   // 顯示輸入框旁的提示，幾秒後自動消失；新的提示會取代舊的

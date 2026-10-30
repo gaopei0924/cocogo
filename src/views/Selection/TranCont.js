@@ -5,6 +5,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useEffect, useMemo, useState } from "react";
 import { apiTranslate } from "../../apis";
+import { getKeyFallbackInfo } from "../../apis/keyFallback";
 import {
   API_SPE_TYPES,
   OPT_TRANS_BUILTINAI,
@@ -131,7 +132,7 @@ const translateBuiltinText = async (text, translate) => {
  * 用函式替換，服務名稱裡的 $& 之類字元才不會被當成替換語法。
  *
  * @param {Function} i18n 介面文案函式。
- * @param {{fromApiName: string}} keyFallback apiTranslate 結果附帶的備援說明。
+ * @param {{fromApiName: string}} keyFallback getKeyFallbackInfo 回傳的備援說明。
  * @returns {string} 服務說明。
  */
 const formatKeyFallbackLabel = (i18n, keyFallback) =>
@@ -197,14 +198,18 @@ export default function TranCont({
   const [trText, setTrText] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  // 實際翻譯的服務與原本選的不同時（沒填金鑰改用 Google 翻譯），記下 apiTranslate 回報的說明。
-  // 翻譯新文字時先沿用上一次的結果，避免標籤在載入中來回跳動；結果回來後再更新。
-  const [keyFallback, setKeyFallback] = useState(null);
 
   // 根据 slug 找到当前组件实例负责调用的翻译接口配置。
   const apiSetting = useMemo(
     () => transApis.find((api) => api.apiSlug === apiSlug),
     [transApis, apiSlug]
+  );
+
+  // 送出前就決定會不會改用 Google 翻譯（與 apiTranslate 同一個判斷），
+  // 文字一送出就往 Google 去了，載入中與翻譯失敗時也要標出實際送往的服務
+  const keyFallback = useMemo(
+    () => getKeyFallbackInfo(apiSetting, fallbackOnMissingKey),
+    [apiSetting, fallbackOnMissingKey]
   );
 
   useEffect(() => {
@@ -248,10 +253,6 @@ export default function TranCont({
         setLoading(true);
         setTrText("");
         setError("");
-        // 關掉備援後不可能再改用 Google 翻譯，先清掉舊說明，免得翻譯失敗時還標著 Google
-        if (!fallbackOnMissingKey) {
-          setKeyFallback(null);
-        }
 
         const translate = (requestText) =>
           apiTranslate({
@@ -264,16 +265,13 @@ export default function TranCont({
             // 将组件生命周期的取消信号下传，避免划词内容变化后旧请求继续占用网络与回写 UI。
             signal: controller.signal,
           });
-        const result =
+        const { trText } =
           apiSetting.apiType === OPT_TRANS_BUILTINAI
             ? await translateBuiltinText(text, translate)
             : await translate(normalizeRequestText(text, apiSetting.apiType));
 
         if (active) {
-          setTrText(
-            normalizeTranslationText(result.trText, apiSetting.apiType, text)
-          );
-          setKeyFallback(result.keyFallback || null);
+          setTrText(normalizeTranslationText(trText, apiSetting.apiType, text));
         }
       } catch (err) {
         if (err?.name === "AbortError") {
