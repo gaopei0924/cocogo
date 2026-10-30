@@ -1,8 +1,10 @@
 import {
   RULE_RUNTIME_LOCKED_KEYS,
+  RULE_RUNTIME_PATCH_KEYS,
   RULE_SCRIPT_KEYS,
   hasRuleScripts,
   pickHookResult,
+  pickRuntimeRulePatch,
   redactApiSetting,
   redactApisMap,
   stripRuleScripts,
@@ -113,6 +115,100 @@ describe("ruleSecurity", () => {
     test("ignores non-object results", () => {
       expect(pickHookResult(undefined)).toEqual({});
       expect(pickHookResult("text")).toEqual({});
+    });
+  });
+  describe("pickRuntimeRulePatch (runtime rule allow-list)", () => {
+    test("allows exactly the fields the extension's own UI sends", () => {
+      // Popup 的開關與選單（PopupCont.js handleChange），加上 toggleTransOnly / toggleStyle
+      expect([...RULE_RUNTIME_PATCH_KEYS].sort()).toEqual(
+        [
+          "apiSlug",
+          "autoScan",
+          "fromLang",
+          "hasRichText",
+          "isPlainText",
+          "scanAll",
+          "textStyle",
+          "toLang",
+          "transOnly",
+        ].sort()
+      );
+    });
+
+    test("never allows a locked (script / CSS) field", () => {
+      RULE_RUNTIME_LOCKED_KEYS.forEach((key) => {
+        expect(RULE_RUNTIME_PATCH_KEYS).not.toContain(key);
+      });
+    });
+
+    test("keeps allowed fields with valid values", () => {
+      const patch = {
+        fromLang: "en",
+        toLang: "zh-TW",
+        apiSlug: "OpenAI",
+        textStyle: "underline",
+        transOnly: "true",
+        autoScan: "false",
+        scanAll: "true",
+        hasRichText: "false",
+        isPlainText: true,
+      };
+      expect(pickRuntimeRulePatch(patch)).toEqual(patch);
+    });
+
+    test("drops script, CSS, selector and unknown fields", () => {
+      expect(
+        pickRuntimeRulePatch({
+          toLang: "ja",
+          transStartHook: "() => {}",
+          transEndHook: "() => {}",
+          injectJs: "alert(1)",
+          injectCss: "body{display:none}",
+          selector: "body",
+          rootsSelector: "html",
+          keepSelector: "*",
+          ignoreSelector: "",
+          blockSelector: "p",
+          hasShadowroot: "true",
+          transTag: "script",
+          selectStyle: "background:url(https://evil.example)",
+          transOpen: "true",
+          pattern: "*",
+          somethingElse: "x",
+        })
+      ).toEqual({ toLang: "ja" });
+    });
+
+    test("drops values with the wrong type or an unexpected flag value", () => {
+      expect(
+        pickRuntimeRulePatch({
+          toLang: { toString: () => "ja" },
+          fromLang: ["en"],
+          apiSlug: 1,
+          textStyle: null,
+          transOnly: true,
+          autoScan: "yes",
+          isPlainText: "true",
+        })
+      ).toEqual({});
+    });
+
+    test("drops over-long strings", () => {
+      expect(pickRuntimeRulePatch({ toLang: "x".repeat(1000) })).toEqual({});
+    });
+
+    test("ignores inherited properties and non-object input", () => {
+      const inherited = Object.create({ toLang: "ja" });
+      expect(pickRuntimeRulePatch(inherited)).toEqual({});
+      expect(pickRuntimeRulePatch(null)).toEqual({});
+      expect(pickRuntimeRulePatch("toLang")).toEqual({});
+      expect(pickRuntimeRulePatch(["ja"])).toEqual({});
+    });
+
+    test("returns a new object", () => {
+      const patch = { toLang: "ja" };
+      const picked = pickRuntimeRulePatch(patch);
+      expect(picked).not.toBe(patch);
     });
   });
 });

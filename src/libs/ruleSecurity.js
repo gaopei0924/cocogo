@@ -9,6 +9,7 @@
  *
  * 規則中的腳本欄位會被 Sval 直譯器在擴充功能的內容腳本環境執行，能讀取擴充功能的資料。
  * 因此腳本只能來自可信來源，而且即使是可信腳本，也不交給它任何 API 金鑰。
+ * 執行期規則更新採白名單（pickRuntimeRulePatch）：只接受擴充功能介面實際會送的欄位。
  */
 
 // 會被 Sval 直譯器實際執行的 JavaScript 欄位
@@ -20,10 +21,45 @@ export const RULE_SCRIPT_KEYS = Object.freeze([
 
 // 執行期一律不接受變更的欄位：腳本，加上經背景頁注入的 CSS。
 // 執行期的規則更新可能來自網頁，而沒有任何正當用途需要在執行期改寫這些欄位。
+// 實際的防線是下方的白名單 RULE_RUNTIME_PATCH_KEYS；這份清單保留作為不變式（白名單永遠不得包含它們）。
 export const RULE_RUNTIME_LOCKED_KEYS = Object.freeze([
   ...RULE_SCRIPT_KEYS,
   "injectCss",
 ]);
+
+// 執行期字串欄位（語言代碼、服務識別、樣式識別）的長度上限，擋掉灌爆記憶體的惡意值
+const RUNTIME_STRING_MAX_LENGTH = 200;
+
+const isRuntimeString = (value) =>
+  typeof value === "string" && value.length <= RUNTIME_STRING_MAX_LENGTH;
+
+// 規則中的開關欄位以字串 "true" / "false" 儲存
+const isRuntimeFlag = (value) => value === "true" || value === "false";
+
+const isBoolean = (value) => typeof value === "boolean";
+
+// 執行期規則更新的白名單：欄位 → 值的驗證函式。
+// 執行期更新的來源包括網頁可觸達的管道（公開事件 "cocogo_translator"、iframe / 油猴模式的
+// window message），所以只收錄擴充功能自己的介面實際會送出的欄位：
+// - Popup（含頁面內 Popup）的開關與選單：views/Popup/PopupCont.js 的 handleChange
+// - Translator 內部：toggleTransOnly（transOnly）、toggleStyle（textStyle）
+// 翻譯開關、劃詞、懸停、輸入框等功能各有專屬的訊息動作，不經由規則更新。
+// 新增欄位前請確認它不能被用來執行程式碼、改變擷取範圍或注入樣式。
+const RULE_RUNTIME_PATCH_VALIDATORS = Object.freeze({
+  fromLang: isRuntimeString,
+  toLang: isRuntimeString,
+  apiSlug: isRuntimeString,
+  textStyle: isRuntimeString,
+  transOnly: isRuntimeFlag,
+  autoScan: isRuntimeFlag,
+  scanAll: isRuntimeFlag,
+  hasRichText: isRuntimeFlag,
+  isPlainText: isBoolean,
+});
+
+export const RULE_RUNTIME_PATCH_KEYS = Object.freeze(
+  Object.keys(RULE_RUNTIME_PATCH_VALIDATORS)
+);
 
 // 使用者腳本永遠看不到的翻譯接口欄位（金鑰，以及常被用來放權杖的自訂標頭與請求體）
 export const API_SECRET_KEYS = Object.freeze([
@@ -132,4 +168,28 @@ export function pickHookResult(result) {
     }
   });
   return picked;
+}
+
+/**
+ * 從執行期規則更新中只挑出白名單內、且值合法的欄位。
+ *
+ * 用於所有執行期規則更新（Translator.updateRule 與 TranslatorManager 的 MSG_TRANS_PUTRULE）。
+ * 白名單外的欄位（腳本、注入 CSS、選擇器、譯文標籤、樣式字串等）與型別不符的值一律丟棄。
+ *
+ * @param {unknown} patch 執行期收到的規則片段（可能來自網頁）
+ * @returns {object} 可安全套用的新物件；沒有可套用的欄位時為空物件
+ */
+export function pickRuntimeRulePatch(patch) {
+  if (!isPlainObject(patch)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(RULE_RUNTIME_PATCH_VALIDATORS)
+      .filter(
+        ([key, isValid]) =>
+          Object.prototype.hasOwnProperty.call(patch, key) &&
+          isValid(patch[key])
+      )
+      .map(([key]) => [key, patch[key]])
+  );
 }

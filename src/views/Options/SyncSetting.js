@@ -22,10 +22,20 @@ import {
   OPT_SYNCTYPE_WORKER,
   OPT_SYNCTYPE_WEBDAV,
   OPT_SYNCTYPE_GIST,
-  OPT_SYNCTOKEN_PERFIX,
 } from "../../config";
 import { useState } from "react";
 import { changeSyncEncryptKey, syncSettingAndRules } from "../../libs/sync";
+import {
+  SHARE_FORMAT_ENCRYPTED,
+  SHARE_FORMAT_LEGACY,
+  decodeShareString,
+  detectShareStringFormat,
+  encodeShareString,
+} from "../../libs/shareString";
+import SharePassphraseDialog, {
+  SHARE_DIALOG_CREATE,
+  SHARE_DIALOG_UNLOCK,
+} from "./SharePassphraseDialog";
 import { useAlert } from "../../hooks/Alert";
 import { useSetting } from "../../hooks/Setting";
 import { kissLog } from "../../libs/log";
@@ -56,6 +66,9 @@ export default function SyncSetting() {
   // 敏感字段默认隐藏，用户可临时切换明文查看。
   const [showSyncKey, setShowSyncKey] = useState(false);
   const [showSyncEncryptKey, setShowSyncEncryptKey] = useState(false);
+  // 分享字串對話框：create＝設定分享密碼並複製，unlock＝輸入分享密碼以匯入
+  const [shareDialogMode, setShareDialogMode] = useState(null);
+  const [pendingShareString, setPendingShareString] = useState("");
   const { reloadSetting } = useSetting();
 
   const getSyncErrorMessage = (err, fallback = i18n("sync_failed")) => {
@@ -99,61 +112,67 @@ export default function SyncSetting() {
     }
   };
 
-  // 将当前同步服务的 Url、User、Key 生成一段 Base64 分享口令以支持跨设备一键同步导入
-  const handleGenerateShareString = async () => {
+  // 🔒 分享字串含同步密碼與同步加密密碼：一律以分享密碼加密（見 libs/shareString.js），
+  //    而且不把字串或剪貼簿內容寫進記錄。
+  const handleGenerateShareString = () => {
+    setShareDialogMode(SHARE_DIALOG_CREATE);
+  };
+
+  const closeShareDialog = () => {
+    setShareDialogMode(null);
+    setPendingShareString("");
+  };
+
+  // 以分享密碼加密目前的同步連線設定並複製；失敗時由對話框顯示錯誤
+  const handleCreateShareString = async (passphrase) => {
+    const shareString = await encodeShareString(
+      { syncType, syncUrl, syncUser, syncKey, syncEncryptKey },
+      passphrase
+    );
+    await navigator.clipboard.writeText(shareString);
+    closeShareDialog();
+    alert.success(i18n("share_string_copied"));
+  };
+
+  // 以分享密碼解開剪貼簿裡的加密分享字串並套用
+  const handleUnlockShareString = async (passphrase) => {
+    const { config } = await decodeShareString(pendingShareString, passphrase);
+    await updateSync(config);
+    closeShareDialog();
+    alert.success(i18n("share_string_imported"));
+  };
+
+  // 舊版 cg_ 字串只是 base64、沒有加密：仍可匯入，但要提醒使用者
+  const importLegacyShareString = async (text) => {
     try {
-      const base64Config = btoa(
-        JSON.stringify({
-          syncType: syncType,
-          syncUrl: syncUrl,
-          syncUser: syncUser,
-          syncKey: syncKey,
-          syncEncryptKey: syncEncryptKey,
-        })
-      );
-      const shareString = `${OPT_SYNCTOKEN_PERFIX}${base64Config}`;
-      await navigator.clipboard.writeText(shareString);
-      kissLog("Share string copied to clipboard", shareString);
-    } catch (error) {
-      kissLog("Failed to copy share string to clipboard", error);
+      const { config } = await decodeShareString(text);
+      await updateSync(config);
+      alert.warning(i18n("share_string_legacy_imported"));
+    } catch (err) {
+      kissLog("import legacy share string", err?.code || err?.name || "error");
+      alert.error(i18n("share_string_invalid"));
     }
   };
 
-  // 从系统剪贴板中读取分享口令并进行解析，一键恢复同步服务连接
+  // 從剪貼簿讀取分享字串：加密格式先詢問分享密碼，舊版格式直接匯入並警告
   const handleImportFromClipboard = async () => {
+    let text;
     try {
-      const text = await navigator.clipboard.readText();
-      kissLog("read_clipboard", text);
-      if (text.startsWith(OPT_SYNCTOKEN_PERFIX)) {
-        const base64Config = text.slice(OPT_SYNCTOKEN_PERFIX.length);
-        const jsonString = atob(base64Config);
-        const updatedConfig = JSON.parse(jsonString);
+      text = await navigator.clipboard.readText();
+    } catch (err) {
+      kissLog("read clipboard", err?.name || "error");
+      alert.error(i18n("share_string_read_failed"));
+      return;
+    }
 
-        // 验证同步服务类型是否合法
-        if (!OPT_SYNCTYPE_ALL.includes(updatedConfig.syncType)) {
-          kissLog("error syncType", updatedConfig.syncType);
-          return;
-        }
-
-        if (
-          updatedConfig.syncUrl ||
-          updatedConfig.syncType === OPT_SYNCTYPE_GIST
-        ) {
-          updateSync({
-            syncType: updatedConfig.syncType,
-            syncUrl: updatedConfig.syncUrl,
-            syncUser: updatedConfig.syncUser,
-            syncKey: updatedConfig.syncKey,
-            syncEncryptKey: updatedConfig.syncEncryptKey || "",
-          });
-        } else {
-          kissLog("Invalid config structure");
-        }
-      } else {
-        kissLog("Invalid share string", text);
-      }
-    } catch (error) {
-      kissLog("Failed to read from clipboard or parse JSON", error);
+    const format = detectShareStringFormat(text);
+    if (format === SHARE_FORMAT_ENCRYPTED) {
+      setPendingShareString(text);
+      setShareDialogMode(SHARE_DIALOG_UNLOCK);
+    } else if (format === SHARE_FORMAT_LEGACY) {
+      await importLegacyShareString(text);
+    } else {
+      alert.error(i18n("share_string_invalid"));
     }
   };
 
@@ -385,10 +404,11 @@ export default function SyncSetting() {
           >
             {i18n("sync_now")}
           </LoadingButton>
-          {/* 生成同步分享码并拷贝到剪贴板 */}
+          {/* 以分享密碼加密同步設定並複製到剪貼簿（連線設定完整時才能使用） */}
           <Button
             size="small"
             variant="outlined"
+            disabled={(!isGistSync && !syncUrl) || !syncKey}
             onClick={handleGenerateShareString}
             startIcon={<ContentCopyIcon />}
           >
@@ -453,6 +473,15 @@ export default function SyncSetting() {
           </LoadingButton>
         </DialogActions>
       </Dialog>
+      <SharePassphraseDialog
+        mode={shareDialogMode}
+        onClose={closeShareDialog}
+        onSubmit={
+          shareDialogMode === SHARE_DIALOG_UNLOCK
+            ? handleUnlockShareString
+            : handleCreateShareString
+        }
+      />
     </Box>
   );
 }

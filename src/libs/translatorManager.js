@@ -32,6 +32,34 @@ import {
   MSG_TRANSINPUT_TOGGLE,
 } from "../config";
 import { logger } from "./log";
+import { pickRuntimeRulePatch } from "./ruleSecurity";
+
+// 需要同步給子 iframe 的動作：只有影響各 frame 翻譯狀態的指令。
+// Popup、劃詞框、輸入框翻譯等介面只存在於頂層頁面，不轉發；
+// 這也確保轉發內容不會帶到選取文字之類的自由文字（見 #frameRelayArgs）。
+// iframe 收到 window message 時也只接受這份清單內的動作。
+const FRAME_RELAY_ACTIONS = new Set([
+  MSG_TRANS_TOGGLE,
+  MSG_TRANS_TOGGLE_ONLY,
+  MSG_TRANS_TOGGLE_STYLE,
+  MSG_TRANS_PUTRULE,
+  MSG_TRANSBOX_TOGGLE,
+  MSG_MOUSEHOVER_TOGGLE,
+  MSG_TRANSINPUT_TOGGLE,
+  MSG_HOVERNODE_TOGGLE,
+]);
+
+/**
+ * 解析網頁可觸達管道（公開事件、window message）送來的訊息。
+ * 只取出字串型別的 action 與 args，其餘一律丟棄；格式不符回傳 null。
+ * @param {unknown} data CustomEvent.detail 或 MessageEvent.data
+ * @returns {{action: string, args: unknown}|null}
+ */
+const parsePageMessage = (data) => {
+  if (!data || typeof data !== "object") return null;
+  const { action, args } = data;
+  return typeof action === "string" && action ? { action, args } : null;
+};
 
 /**
  * 前台翻译业务的总生命周期管理器。
@@ -553,17 +581,28 @@ export default class TranslatorManager {
 
   /**
    * 处理同窗口 CustomEvent 通信。
+   *
+   * 🔒 這是公開給網頁的事件，任何網頁都能送：內容一律視為不可信。
    */
   #handleWindowMessage(event) {
     logger.debug("handle window message:", event);
-    this.#processActions(event.detail);
+    const message = parsePageMessage(event.detail);
+    if (!message) return;
+    this.#processActions(message);
   }
 
   /**
    * 处理 iframe 或页面内 postMessage 通信。
+   *
+   * 🔒 正當的發送端只有上層 frame 內容腳本的 sendIframeMsg，因此只接受來自父視窗
+   * （頂層油猴模式則是自己）、且屬於可轉發動作的訊息。父頁面本身的網頁腳本同樣能發送，
+   * 所以內容仍視為不可信，規則更新照樣經過白名單。
    */
   #handleInnerMessage(event) {
-    this.#processActions(event.data);
+    if (event.source !== window.parent) return;
+    const message = parsePageMessage(event.data);
+    if (!message || !FRAME_RELAY_ACTIONS.has(message.action)) return;
+    this.#processActions(message);
   }
 
   /**
@@ -646,6 +685,31 @@ export default class TranslatorManager {
   }
 
   /**
+   * 套用執行期規則更新。
+   *
+   * 🔒 來源可能是網頁（公開事件、iframe 訊息），只套用白名單欄位（libs/ruleSecurity.js）。
+   * 沒有可套用的欄位就不呼叫 updateRule，避免網頁藉空更新反覆觸發重新掃描。
+   */
+  #applyRulePatch(args) {
+    const patch = pickRuntimeRulePatch(args);
+    if (Object.keys(patch).length === 0) {
+      logger.debug("rule patch ignored: no allowed fields.");
+      return;
+    }
+    this._translator?.updateRule(patch);
+  }
+
+  /**
+   * 產生轉發給子 iframe 的參數。
+   *
+   * 跨源的子 iframe 讀不到實際來源，只能以 "*" 發送（見 libs/iframe.js），因此轉發內容
+   * 只保留規則白名單欄位，其餘動作不帶參數，確保不含任何敏感資料。
+   */
+  #frameRelayArgs(action, args) {
+    return action === MSG_TRANS_PUTRULE ? pickRuntimeRulePatch(args) : undefined;
+  }
+
+  /**
    * 翻译动作分发入口。
    *
    * 顶层页面发起的动作会同步广播给 iframe；来自扩展 background 的动作
@@ -655,8 +719,9 @@ export default class TranslatorManager {
     if (!action) return;
 
     // 非 background 指令需要主动同步给子 iframe，保持多 frame 页面状态一致。
-    if (!fromExt) {
-      sendIframeMsg(action, args);
+    // background 的指令本來就會送達每個 frame，不再二次廣播。
+    if (!fromExt && FRAME_RELAY_ACTIONS.has(action)) {
+      sendIframeMsg(action, this.#frameRelayArgs(action, args));
     }
 
     logger.debug("process action:", action, args);
@@ -674,7 +739,7 @@ export default class TranslatorManager {
       case MSG_TRANS_GETRULE:
         break;
       case MSG_TRANS_PUTRULE:
-        this._translator?.updateRule(args);
+        this.#applyRulePatch(args);
         break;
       case MSG_OPEN_TRANBOX:
         document.dispatchEvent(

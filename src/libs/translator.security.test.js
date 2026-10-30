@@ -125,6 +125,40 @@ describe("Translator security boundary", () => {
     });
   });
 
+  test("runtime rule updates only apply allow-listed fields (not a deny-list)", () => {
+    const translator = createTranslator();
+    const before = translator.rule;
+
+    translator.updateRule({
+      selector: "script",
+      rootsSelector: "html",
+      keepSelector: "*",
+      transTag: "img",
+      selectStyle: "background:url(https://evil.example/x)",
+      termsStyle: "display:none",
+      hasShadowroot: "true",
+      pattern: "*",
+      transOpen: "true",
+      fromLang: "ja",
+      textStyle: "underline",
+    });
+
+    expect(translator.rule).toEqual({
+      ...before,
+      fromLang: "ja",
+      textStyle: "underline",
+    });
+  });
+
+  test("runtime rule updates drop allow-listed fields with invalid values", () => {
+    const translator = createTranslator();
+    const before = translator.rule;
+
+    translator.updateRule({ toLang: { evil: true }, autoScan: "maybe" });
+
+    expect(translator.rule).toEqual(before);
+  });
+
   test("a user's own transStartHook never sees API keys", async () => {
     const translator = createTranslator({
       transStartHook:

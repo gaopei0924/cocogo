@@ -31,15 +31,13 @@ import {
   MSG_UPDATE_CSP,
   DEFAULT_HTTP_TIMEOUT,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
-  SYNC_FILE_PREFIX,
 } from "../../config";
 import { useShortcut } from "../../hooks/Shortcut";
 import ShortcutInput from "./ShortcutInput";
 import { useFab } from "../../hooks/Fab";
 import { sendBgMsg } from "../../libs/msg";
 import { kissLog, LogLevel } from "../../libs/log";
-import UploadButton from "./UploadButton";
-import DownloadButton from "./DownloadButton";
+import SettingBackup from "./SettingBackup";
 import ValidationInput from "../../hooks/ValidationInput";
 
 /**
@@ -163,15 +161,6 @@ export default function Settings() {
     }
   };
 
-  // 导入备份 JSON 配置文件
-  const handleImport = async (data) => {
-    try {
-      updateSetting(JSON.parse(data));
-    } catch (err) {
-      kissLog("import setting", err);
-    }
-  };
-
   // 解构当前基础查词偏好设置
   const {
     uiLang,
@@ -197,21 +186,8 @@ export default function Settings() {
   return (
     <Box>
       <Stack spacing={3}>
-        {/* 数据导入导出控制条 */}
-        <Stack
-          direction="row"
-          alignItems="center"
-          spacing={2}
-          useFlexGap
-          flexWrap="wrap"
-        >
-          <UploadButton text={i18n("import")} handleImport={handleImport} />
-          <DownloadButton
-            handleData={() => JSON.stringify(setting, null, 2)}
-            text={i18n("export")}
-            fileName={`${SYNC_FILE_PREFIX}-setting_v2_${Date.now()}.json`}
-          />
-        </Stack>
+        {/* 資料匯入匯出控制列（🔒 匯出預設不含金鑰，見 SettingBackup） */}
+        <SettingBackup />
 
         {/* 基础参数网格配置区 */}
         <Box>
