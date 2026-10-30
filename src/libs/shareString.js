@@ -9,6 +9,8 @@
  *
  * - 金鑰：PBKDF2-SHA-256，600,000 次迭代，每次隨機 16 位元組鹽。迭代次數跟著版本前綴
  *   固定，不寫進字串，避免被竄改成極大值拖垮頁面。
+ * - 分享密碼先做 NFKC 正規化再編碼：字串會在不同裝置間傳遞，同一組密碼可能以 NFC 或 NFD
+ *   送出，中文輸入法也常切換全形／半形，不正規化會被誤判成「密碼錯誤」。
  * - 加密：AES-GCM-256，每次隨機 12 位元組 IV；前綴當作附加驗證資料（AAD），
  *   字串任何一處被改動（含前綴）都無法解開。
  * - 前綴 "cg2_" 與舊版 "cg_" 不會互相混淆（第三個字元不同）。
@@ -109,6 +111,23 @@ const getSubtle = () => {
 
 const encodeText = (text) => new TextEncoder().encode(text);
 
+/**
+ * 分享密碼的正規化（NFKC）。加密、解密與介面上的長度檢查都必須用同一個結果。
+ * @param {unknown} passphrase
+ * @returns {string} 不是字串時回傳空字串
+ */
+export const normalizeSharePassphrase = (passphrase) =>
+  typeof passphrase === "string" ? passphrase.normalize("NFKC") : "";
+
+/**
+ * 分享密碼是否達到最低長度（以正規化後的字元數計算，一個表情符號算一個字元）。
+ * @param {unknown} passphrase
+ * @returns {boolean}
+ */
+export const isSharePassphraseLongEnough = (passphrase) =>
+  [...normalizeSharePassphrase(passphrase)].length >=
+  SHARE_PASSPHRASE_MIN_LENGTH;
+
 const bytesToBase64Url = (bytes) => {
   let binary = "";
   bytes.forEach((byte) => {
@@ -134,7 +153,7 @@ const base64UrlToBytes = (text) => {
 const deriveShareKey = async (subtle, passphrase, salt) => {
   const keyMaterial = await subtle.importKey(
     "raw",
-    encodeText(passphrase),
+    encodeText(normalizeSharePassphrase(passphrase)),
     "PBKDF2",
     false,
     ["deriveKey"]
@@ -169,14 +188,11 @@ export function detectShareStringFormat(text) {
 /**
  * 以分享密碼加密同步設定，產生新版分享字串。
  * @param {object} config 同步設定（只會取用連線欄位）
- * @param {string} passphrase 分享密碼，至少 SHARE_PASSPHRASE_MIN_LENGTH 個字元
+ * @param {string} passphrase 分享密碼，NFKC 正規化後至少 SHARE_PASSPHRASE_MIN_LENGTH 個字元
  * @returns {Promise<string>}
  */
 export async function encodeShareString(config, passphrase) {
-  if (
-    typeof passphrase !== "string" ||
-    [...passphrase].length < SHARE_PASSPHRASE_MIN_LENGTH
-  ) {
+  if (!isSharePassphraseLongEnough(passphrase)) {
     throw new ShareStringError("passphrase_too_short");
   }
   const plaintext = encodeText(JSON.stringify(pickShareConfig(config)));
@@ -217,7 +233,7 @@ const decryptPayload = async (encoded, passphrase) => {
 
   let plaintext;
   try {
-    const key = await deriveShareKey(subtle, String(passphrase ?? ""), salt);
+    const key = await deriveShareKey(subtle, passphrase, salt);
     plaintext = await subtle.decrypt(aesParams(iv), key, ciphertext);
   } catch {
     // AES-GCM 無法分辨「密碼錯誤」與「內容遭竄改」，兩者都是驗證失敗

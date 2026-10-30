@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import Button from "@mui/material/Button";
@@ -13,6 +13,8 @@ import { kissLog } from "../../libs/log";
 import {
   SHARE_PASSPHRASE_MIN_LENGTH,
   ShareStringError,
+  isSharePassphraseLongEnough,
+  normalizeSharePassphrase,
 } from "../../libs/shareString";
 
 export const SHARE_DIALOG_CREATE = "create";
@@ -40,6 +42,9 @@ const FALLBACK_ERROR_KEYS = {
  * - create：設定分享密碼（輸入兩次）後產生加密的分享字串
  * - unlock：輸入分享密碼以解開加密的分享字串
  *
+ * 欄位包在表單裡，按 Enter 即可送出；長度與兩次輸入的比對都以正規化後的密碼計算，
+ * 與 libs/shareString.js 加解密時的處理一致。
+ *
  * @param {Object} props
  * @param {"create"|"unlock"|null} props.mode 為 null 時關閉
  * @param {Function} props.onClose 取消或關閉
@@ -55,6 +60,8 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
   const [lastMode, setLastMode] = useState(mode);
   const view = mode || lastMode;
   const isCreate = view === SHARE_DIALOG_CREATE;
+  const titleId = useId();
+  const descriptionId = useId();
 
   // 每次開啟或關閉都清空，密碼不留在畫面狀態裡
   useEffect(() => {
@@ -72,10 +79,13 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
 
   const validate = () => {
     if (!isCreate) return "";
-    if ([...passphrase].length < SHARE_PASSPHRASE_MIN_LENGTH) {
+    if (!isSharePassphraseLongEnough(passphrase)) {
       return tooShortMessage();
     }
-    return passphrase === confirmation ? "" : i18n("share_passphrase_mismatch");
+    return normalizeSharePassphrase(passphrase) ===
+      normalizeSharePassphrase(confirmation)
+      ? ""
+      : i18n("share_passphrase_mismatch");
   };
 
   const errorMessage = (err) => {
@@ -85,7 +95,10 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
     return i18n(key);
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    // 送出中再按 Enter 不重複送出（按鈕 loading 時已停用，但表單仍會收到 submit）
+    if (busy) return;
     const validationError = validate();
     if (validationError) {
       setError(validationError);
@@ -109,8 +122,18 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
   };
 
   return (
-    <Dialog open={!!mode} onClose={handleClose}>
-      <DialogTitle>
+    <Dialog
+      open={!!mode}
+      onClose={handleClose}
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      PaperProps={{
+        component: "form",
+        onSubmit: handleSubmit,
+        noValidate: true,
+      }}
+    >
+      <DialogTitle id={titleId}>
         {i18n(
           isCreate
             ? "share_passphrase_create_title"
@@ -119,7 +142,7 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
       </DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1, maxWidth: 420 }}>
-          <DialogContentText>
+          <DialogContentText id={descriptionId}>
             {i18n(
               isCreate
                 ? "share_passphrase_create_desc"
@@ -155,11 +178,7 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
         <Button onClick={handleClose} disabled={busy}>
           {i18n("cancel")}
         </Button>
-        <LoadingButton
-          variant="contained"
-          loading={busy}
-          onClick={handleSubmit}
-        >
+        <LoadingButton type="submit" variant="contained" loading={busy}>
           {i18n(
             isCreate ? "share_string_copy_action" : "share_string_import_action"
           )}

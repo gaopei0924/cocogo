@@ -16,6 +16,7 @@ const {
   decodeShareString,
   detectShareStringFormat,
   encodeShareString,
+  normalizeSharePassphrase,
 } = require("./shareString");
 
 const CONFIG = {
@@ -121,7 +122,9 @@ describe("share string encryption", () => {
       JSON.stringify(CONFIG)
     ).length;
     // salt(16) + iv(12) + 密文 + GCM 驗證標籤(16)
-    expect(payloadBytes(shareString).length).toBe(16 + 12 + plaintextLength + 16);
+    expect(payloadBytes(shareString).length).toBe(
+      16 + 12 + plaintextLength + 16
+    );
     expect(Array.from(payloadBytes(shareString).slice(0, 16))).toEqual(
       Array.from(kdfParams.salt)
     );
@@ -191,6 +194,49 @@ describe("share string encryption", () => {
     );
   });
 
+  // 分享字串會在不同裝置之間傳遞：同一組密碼在不同平台或輸入法可能以 NFC（組合字元）或
+  // NFD（基底字元＋附加符號）送出，中文輸入法也常切換全形／半形。兩種寫法要能互相解開。
+  test("an NFC and an NFD spelling of the same passphrase decrypt each other", async () => {
+    const nfc = "café crème brûlée".normalize("NFC");
+    const nfd = nfc.normalize("NFD");
+    expect(nfd).not.toBe(nfc);
+
+    const fromNfc = await encodeShareString(CONFIG, nfc);
+    const fromNfd = await encodeShareString(CONFIG, nfd);
+
+    await expect(decodeShareString(fromNfc, nfd)).resolves.toMatchObject({
+      config: CONFIG,
+    });
+    await expect(decodeShareString(fromNfd, nfc)).resolves.toMatchObject({
+      config: CONFIG,
+    });
+  });
+
+  test("full-width and half-width forms of a passphrase are the same", async () => {
+    const shareString = await encodeShareString(
+      CONFIG,
+      "ｓｈａｒｅ　ｐａｓｓ１２３"
+    );
+
+    await expect(
+      decodeShareString(shareString, "share pass123")
+    ).resolves.toMatchObject({ config: CONFIG });
+  });
+
+  test("normalizeSharePassphrase applies NFKC and tolerates non-strings", () => {
+    expect(normalizeSharePassphrase("cafe\u0301")).toBe("caf\u00e9");
+    expect(normalizeSharePassphrase("ＡＢＣ１２３")).toBe("ABC123");
+    expect(normalizeSharePassphrase(undefined)).toBe("");
+    expect(normalizeSharePassphrase(42)).toBe("");
+  });
+
+  test("the minimum length is counted after normalization", async () => {
+    // "ﬃ"（U+FB03）正規化後是 "ffi" 三個字元：6 個 → 18 個字元，可以通過
+    await expect(
+      encodeShareString(CONFIG, "\ufb03".repeat(6))
+    ).resolves.toMatch(/^cg2_/);
+  });
+
   test("refuses a passphrase shorter than the minimum", async () => {
     expect(SHARE_PASSPHRASE_MIN_LENGTH).toBeGreaterThanOrEqual(8);
     await expectCode(
@@ -220,10 +266,12 @@ describe("share string encryption", () => {
 
 describe("legacy (unencrypted) share strings", () => {
   test("still decode, flagged as legacy, without a passphrase", async () => {
-    await expect(decodeShareString(legacyShareString(CONFIG))).resolves.toEqual({
-      config: CONFIG,
-      format: SHARE_FORMAT_LEGACY,
-    });
+    await expect(decodeShareString(legacyShareString(CONFIG))).resolves.toEqual(
+      {
+        config: CONFIG,
+        format: SHARE_FORMAT_LEGACY,
+      }
+    );
     expect(detectShareStringFormat(legacyShareString(CONFIG))).toBe(
       SHARE_FORMAT_LEGACY
     );
