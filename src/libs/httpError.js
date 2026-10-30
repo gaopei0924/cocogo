@@ -3,6 +3,9 @@
  * @description HTTP 錯誤的建立與判讀。串流與非串流請求失敗時都丟出同一種格式的錯誤
  * （message 為 JSON 字串，含 url、status、statusText 與回應內容），
  * 因為錯誤經過 background 轉送時只會保留 message，上層必須能從 message 讀回狀態碼與回應。
+ *
+ * 🔒 錯誤訊息最後可能寫進網頁讀得到的 DOM，所以建立錯誤時就先去掉網址的查詢字串、
+ * 片段與帳密，並把請求帶的金鑰（標頭、查詢參數、請求體）從網址與回應內容裡遮掉。
  */
 
 const UNREADABLE_BODY = "Unable to read error body";
@@ -31,6 +34,199 @@ const MODEL_NOT_FOUND_404_PATTERNS = [/not_found_error/i, /\bis not found\b/i];
 // 附在提示後面的服務商原始訊息上限，太長會把提示擠到看不見
 export const PROVIDER_MESSAGE_MAX_LENGTH = 200;
 
+// 金鑰被遮掉後顯示的文字
+export const REDACTED = "[REDACTED]";
+
+// 太短的值不當成金鑰，避免把 auto、sse 這類一般字詞也遮掉
+const MIN_SECRET_LENGTH = 6;
+
+// 名稱像是放憑證的標頭、查詢參數與請求體欄位
+const SECRET_NAME_RE = /key|token|secret|auth|sign|pass|cred|session|cookie/i;
+
+// 「Bearer xxx」「DeepL-Auth-Key xxx」這類標頭值，去掉前面的驗證方式只留憑證本身
+const AUTH_SCHEME_RE = /^[\w-]+\s+(\S[\s\S]*)$/;
+
+// 網址裡的帳密（https://user:pass@host）
+const USERINFO_RE = /^([a-z][a-z\d+.-]*:\/\/)[^/@]*@/i;
+
+// 解析相對網址用的基準，只用來讀查詢參數
+const URL_PARSE_BASE = "http://localhost";
+
+// 走訪 JSON 的最大深度；正常的請求體與錯誤回應都很淺，超過就整段遮掉
+const MAX_REDACT_DEPTH = 20;
+
+// 整份 HTML 錯誤頁（反向代理、CDN）不是給人看的一句話
+const MARKUP_RE = /^\s*<[a-z!?][\s\S]*>\s*$/i;
+
+/**
+ * 去掉網址的查詢字串、片段與帳密，只留 scheme、主機與路徑。
+ *
+ * @param {*} url 原始網址
+ * @returns {string} 可以放進錯誤訊息的網址；不是字串時回傳空字串
+ */
+export const redactUrl = (url) => {
+  if (typeof url !== "string" || !url) {
+    return "";
+  }
+  const [withoutHash] = url.split("#", 1);
+  const [withoutQuery] = withoutHash.split("?", 1);
+  return withoutQuery.replace(USERINFO_RE, "$1");
+};
+
+const uniqueSecrets = (values) => [
+  ...new Set(
+    values
+      .filter((value) => typeof value === "string")
+      .map((value) => value.trim())
+      .filter((value) => value.length >= MIN_SECRET_LENGTH)
+  ),
+];
+
+const decodeSafe = (value) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
+// 網址的帳密與名稱像金鑰的查詢參數
+const collectUrlSecrets = (url) => {
+  if (typeof url !== "string" || !url) {
+    return [];
+  }
+  try {
+    const parsed = new URL(url, URL_PARSE_BASE);
+    const params = Array.from(parsed.searchParams.entries())
+      .filter(([name]) => SECRET_NAME_RE.test(name))
+      .map(([, value]) => value);
+    const userinfo = [parsed.username, parsed.password].flatMap((value) =>
+      value ? [value, decodeSafe(value)] : []
+    );
+    return [...params, ...userinfo];
+  } catch {
+    return [];
+  }
+};
+
+// 標頭可能是物件、Headers 或 [名稱, 值] 陣列
+const headerEntries = (headers) => {
+  if (!headers || typeof headers !== "object") {
+    return [];
+  }
+  if (Array.isArray(headers)) {
+    return headers.filter((pair) => Array.isArray(pair) && pair.length >= 2);
+  }
+  if (typeof headers.entries === "function") {
+    return Array.from(headers.entries());
+  }
+  return Object.entries(headers);
+};
+
+const collectHeaderSecrets = (headers) =>
+  headerEntries(headers)
+    .filter(
+      ([name, value]) => SECRET_NAME_RE.test(name) && typeof value === "string"
+    )
+    .flatMap(([, value]) => {
+      const credential = value.trim().match(AUTH_SCHEME_RE)?.[1];
+      return credential ? [value, credential] : [value];
+    });
+
+// 走訪 JSON 請求體，取出名稱像金鑰的字串欄位（例如小牛翻譯的 apikey）
+const collectFieldSecrets = (value, depth = 0) => {
+  if (!value || typeof value !== "object" || depth > MAX_REDACT_DEPTH) {
+    return [];
+  }
+  const entries = Array.isArray(value)
+    ? value.map((item) => ["", item])
+    : Object.entries(value);
+  return entries.flatMap(([name, item]) => {
+    if (typeof item === "string") {
+      return SECRET_NAME_RE.test(name) ? [item] : [];
+    }
+    return collectFieldSecrets(item, depth + 1);
+  });
+};
+
+const parseJsonSafe = (text) => {
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+};
+
+// 請求體可能是 JSON 或表單字串（DeepL 舊版的 auth_key）；其他型別讀不到就略過
+const collectBodySecrets = (body) => {
+  if (typeof body !== "string" || !body) {
+    return [];
+  }
+  const json = parseJsonSafe(body);
+  if (json.ok) {
+    return collectFieldSecrets(json.value);
+  }
+  if (!body.includes("=")) {
+    return [];
+  }
+  return Array.from(new URLSearchParams(body).entries())
+    .filter(([name]) => SECRET_NAME_RE.test(name))
+    .map(([, value]) => value);
+};
+
+/**
+ * 從請求本身找出要遮掉的憑證：驗證類標頭、名稱像金鑰的查詢參數與請求體欄位、網址帳密。
+ *
+ * @param {{input?: string|{url?: string}, init?: Object}} [request] 發出的請求
+ * @returns {string[]} 不重複的憑證值
+ */
+export const collectRequestSecrets = ({ input, init } = {}) => {
+  const url = typeof input === "string" ? input : input?.url;
+  return uniqueSecrets([
+    ...collectUrlSecrets(url),
+    ...collectHeaderSecrets(init?.headers),
+    ...collectBodySecrets(init?.body),
+  ]);
+};
+
+/**
+ * 把文字裡出現的憑證換成 [REDACTED]；長的先換，避免短憑證只遮掉長憑證的一部分。
+ *
+ * @param {*} text 要處理的文字；不是字串時原樣回傳
+ * @param {string[]} [secrets=[]] 要遮掉的憑證
+ * @returns {*} 遮掉憑證後的文字
+ */
+export const redactSecrets = (text, secrets = []) => {
+  if (typeof text !== "string" || !text) {
+    return text;
+  }
+  return uniqueSecrets(Array.isArray(secrets) ? secrets : [])
+    .sort((a, b) => b.length - a.length)
+    .reduce((result, secret) => result.split(secret).join(REDACTED), text);
+};
+
+// 遞迴遮掉回應內容（物件或文字）裡的憑證，回傳新的值、不改動原本的物件
+const redactDeep = (value, secrets, depth = 0) => {
+  if (typeof value === "string") {
+    return redactSecrets(value, secrets);
+  }
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  if (depth >= MAX_REDACT_DEPTH) {
+    return REDACTED;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactDeep(item, secrets, depth + 1));
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([name, item]) => [
+      redactSecrets(name, secrets),
+      redactDeep(item, secrets, depth + 1),
+    ])
+  );
+};
+
 /**
  * 讀取失敗回應的內容：能解析成 JSON 就回傳物件，否則回傳原始文字。
  *
@@ -54,16 +250,23 @@ export const readErrorBody = async (res) => {
 
 /**
  * 依失敗的回應建立錯誤物件，message 為可被 parseHttpError 讀回的 JSON 字串。
+ * 網址只留到路徑，請求帶的憑證與最終網址查詢參數裡的金鑰都會從網址與回應內容遮掉。
  *
  * @param {Response} res 失敗的 Fetch Response
+ * @param {{secrets?: string[]}} [options]
+ * @param {string[]} [options.secrets=[]] 要遮掉的憑證，通常來自 collectRequestSecrets
  * @returns {Promise<Error>} 帶 status 屬性的錯誤
  */
-export const createHttpError = async (res) => {
+export const createHttpError = async (res, { secrets = [] } = {}) => {
+  const allSecrets = [
+    ...(Array.isArray(secrets) ? secrets : []),
+    ...collectUrlSecrets(res.url),
+  ];
   const detail = {
-    url: res.url,
+    url: redactSecrets(redactUrl(res.url), allSecrets),
     status: res.status,
-    statusText: res.statusText,
-    response: await readErrorBody(res),
+    statusText: redactSecrets(res.statusText, allSecrets),
+    response: redactDeep(await readErrorBody(res), allSecrets),
   };
   return Object.assign(new Error(JSON.stringify(detail)), {
     status: res.status,
@@ -144,7 +347,7 @@ const pickProviderMessage = (response) => {
 };
 
 /**
- * 取出服務商回應裡給人看的錯誤訊息，壓成一行並限制長度；找不到時回傳空字串。
+ * 取出服務商回應裡給人看的錯誤訊息，壓成一行並限制長度；找不到或是整份 HTML 錯誤頁時回傳空字串。
  *
  * @param {*} response parseHttpError 讀回的回應內容
  * @returns {string} 服務商的錯誤訊息
@@ -155,6 +358,9 @@ export const extractProviderMessage = (response) => {
     return "";
   }
   const text = message.replace(/\s+/g, " ").trim();
+  if (MARKUP_RE.test(text)) {
+    return "";
+  }
   return text.length > PROVIDER_MESSAGE_MAX_LENGTH
     ? `${text.slice(0, PROVIDER_MESSAGE_MAX_LENGTH - 1)}…`
     : text;
