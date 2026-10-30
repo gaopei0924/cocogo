@@ -11,6 +11,7 @@ jest.mock("./libs/storage", () => ({
   getFabWithDefault: jest.fn(),
   getWordsWithDefault: jest.fn(),
   runDataMigration: jest.fn(),
+  tryInitFirstRunRules: jest.fn(),
 }));
 
 jest.mock("./libs/iframe", () => ({
@@ -63,6 +64,7 @@ const {
   getFabWithDefault,
   getWordsWithDefault,
   runDataMigration,
+  tryInitFirstRunRules,
 } = require("./libs/storage");
 const { matchRule } = require("./libs/rules");
 const { runSubtitle } = require("./subtitle/subtitle");
@@ -86,6 +88,7 @@ function setContentType(value) {
 
 function expectNoNormalUserscriptStartup() {
   expect(runDataMigration).not.toHaveBeenCalled();
+  expect(tryInitFirstRunRules).not.toHaveBeenCalled();
   expect(getSettingWithDefault).not.toHaveBeenCalled();
   expect(matchRule).not.toHaveBeenCalled();
   expect(TranslatorManager).not.toHaveBeenCalled();
@@ -224,6 +227,38 @@ describe("common iframe startup", () => {
     expect(TranslatorManager).not.toHaveBeenCalled();
     expect(mockTranslatorManagerStart).not.toHaveBeenCalled();
     expect(runSubtitle).not.toHaveBeenCalled();
+  });
+
+  test("擴充功能的內容腳本不補寫安裝預設（安裝事件已在 background 處理）", async () => {
+    await run();
+
+    expect(tryInitFirstRunRules).not.toHaveBeenCalled();
+    expect(TranslatorManager).toHaveBeenCalledTimes(1);
+  });
+
+  test("油猴腳本先補寫第一次執行的預設規則，再遷移資料、比對規則", async () => {
+    const calls = [];
+    tryInitFirstRunRules.mockImplementation(async () => {
+      calls.push("initFirstRun");
+      return true;
+    });
+    runDataMigration.mockImplementation(async () => {
+      calls.push("migrate");
+    });
+    matchRule.mockImplementation(async () => {
+      calls.push("matchRule");
+      return { transOpen: "true", highlightWords: "-" };
+    });
+    globalThis.GM = { info: {} };
+
+    try {
+      await run(true);
+
+      expect(tryInitFirstRunRules).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual(["initFirstRun", "migrate", "matchRule"]);
+    } finally {
+      delete globalThis.GM;
+    }
   });
 
   test("creates legacy userscript GM shim before data migration", async () => {
