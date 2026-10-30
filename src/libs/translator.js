@@ -3168,6 +3168,18 @@ overflow-wrap: anywhere !important;`;
     this.#transOnlyRevertTarget = null;
   }
 
+  // 送給 background 的單向通知：擴充功能 context 失效、注入被擋等失敗只記到 kissLog，
+  // 同步丟出的錯誤也接住，不讓它變成內容腳本裡沒人處理的 rejection
+  #notifyBg(action, args, label) {
+    try {
+      Promise.resolve(sendBgMsg(action, args)).catch((err) =>
+        kissLog(label, err)
+      );
+    } catch (err) {
+      kissLog(label, err);
+    }
+  }
+
   // 注入JS/CSS
   #initInjector() {
     if (this.#isJsInjected) {
@@ -3179,7 +3191,7 @@ overflow-wrap: anywhere !important;`;
       const { injectJs, injectCss, toLang } = this.#rule;
 
       if (isExt) {
-        injectCss && sendBgMsg(MSG_INJECT_CSS, injectCss);
+        injectCss && this.#notifyBg(MSG_INJECT_CSS, injectCss, "inject css");
       } else {
         injectCss && injectInternalCss(injectCss);
       }
@@ -3253,7 +3265,7 @@ overflow-wrap: anywhere !important;`;
       this.#translateTitle();
     }
 
-    isExt && sendBgMsg(MSG_UPDATE_ICON, true);
+    isExt && this.#notifyBg(MSG_UPDATE_ICON, true, "update icon");
   }
 
   // 翻译页面标题
@@ -3287,7 +3299,7 @@ overflow-wrap: anywhere !important;`;
       document.title = this.#docInfo.title;
     }
 
-    isExt && sendBgMsg(MSG_UPDATE_ICON, false);
+    isExt && this.#notifyBg(MSG_UPDATE_ICON, false, "update icon");
   }
 
   // 重新扫描页面
