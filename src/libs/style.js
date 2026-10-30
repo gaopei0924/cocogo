@@ -86,11 +86,22 @@ const genLineStyle = (style, color, thickness = 1) => `
 const genBuiltinStyles = (color = DEFAULT_COLOR) => ({
   // 閱讀（推薦）：中文接在英文段落下方時，原本沿用英文的 1.4–1.5 行高會擠在一起。
   // 行高 1.8 只作用在譯文那幾行；字距 .02em 讓方塊字不黏；透明度 .88 讓譯文略淡於原文、一眼分得出。
+  // 「僅顯示譯文」時沒有原文可比，調淡只會讓灰字網站的內文掉到 AA 以下，所以恢復不透明。
+  // translator.js 隱藏原文時，會把 inner 旁邊的換行 <br> 或空白 span 設成 hidden，這裡就靠它判斷。
+  // 兩條規則分開寫：不支援 :has() 的瀏覽器只丟掉第二條；巢狀選擇器都以符號開頭，舊版 CSS Nesting 也吃得下。
   [OPT_STYLE_READING]: `
     line-height: 1.8;
     letter-spacing: 0.02em;
     opacity: 0.88;
     -webkit-opacity: 0.88;
+    [hidden] + & {
+      opacity: 1;
+      -webkit-opacity: 1;
+    }
+    &:has(+ [hidden]) {
+      opacity: 1;
+      -webkit-opacity: 1;
+    }
   `,
   // 无样式
   [OPT_STYLE_NONE]: ``,

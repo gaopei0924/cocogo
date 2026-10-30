@@ -12,7 +12,7 @@ import {
   OPT_STYLE_READING,
   DEFAULT_CUSTOM_STYLES,
 } from "../config/styles";
-import { BRAND_COLOR_STRONG } from "../config/brand";
+import { BRAND_COLOR_STRONG, DOM_PREFIX } from "../config/brand";
 
 // 把 CSS 字串壓成單行、去掉多餘空白，方便比對
 const flat = (code) => code.replace(/\s+/g, " ").trim();
@@ -41,6 +41,84 @@ describe("閱讀（推薦）樣式", () => {
     const [textClass, textStyles] = genTextClass();
     expect(textClass[OPT_STYLE_READING]).toEqual(expect.any(String));
     expect(textStyles).toContain(`.${textClass[OPT_STYLE_READING]}`);
+  });
+});
+
+describe("閱讀樣式在「僅顯示譯文」時不調淡", () => {
+  // 照 translator.js 的插入方式組出譯文節點：
+  // wrapper 裡一個換行 <br>（長段落）或空白 span（短句）加上套樣式的 inner；
+  // 隱藏原文時這個 <br>／span 會帶 hidden，這是「僅顯示譯文」唯一的 DOM 訊號
+  const buildWrapper = ({ hidden, separator = "br", translationFirst = false }) => {
+    const [textClass] = genTextClass();
+    const wrapper = document.createElement(`${DOM_PREFIX}-t`);
+    wrapper.className = `${DOM_PREFIX}-wrapper notranslate`;
+    const inner = document.createElement("font");
+    inner.className = `${DOM_PREFIX}-inner ${textClass[OPT_STYLE_READING]}`;
+    inner.textContent = "譯文";
+    const sep =
+      separator === "br"
+        ? document.createElement("br")
+        : Object.assign(document.createElement("span"), {
+            className: `${DOM_PREFIX}-space`,
+            textContent: " ",
+          });
+    sep.hidden = hidden;
+    const children = translationFirst ? [inner, sep] : [sep, inner];
+    children.forEach((child) => wrapper.appendChild(child));
+    document.body.appendChild(wrapper);
+    return inner;
+  };
+  const opacityOf = (el) => window.getComputedStyle(el).opacity;
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  test("雙語對照時譯文略淡（.88），跟原文分得出來", () => {
+    expect(opacityOf(buildWrapper({ hidden: false }))).toBe("0.88");
+    expect(
+      opacityOf(buildWrapper({ hidden: false, separator: "space" }))
+    ).toBe("0.88");
+  });
+
+  test("隱藏原文（長段落用 <br>）時恢復不透明", () => {
+    expect(opacityOf(buildWrapper({ hidden: true }))).toBe("1");
+  });
+
+  test("隱藏原文（短句用空白 span）時恢復不透明", () => {
+    expect(opacityOf(buildWrapper({ hidden: true, separator: "space" }))).toBe(
+      "1"
+    );
+  });
+
+  test("譯文在上的排列也照樣處理（分隔元素在 inner 後面）", () => {
+    expect(
+      opacityOf(buildWrapper({ hidden: false, translationFirst: true }))
+    ).toBe("0.88");
+    expect(
+      opacityOf(buildWrapper({ hidden: true, translationFirst: true }))
+    ).toBe("1");
+    expect(
+      opacityOf(
+        buildWrapper({ hidden: true, separator: "space", translationFirst: true })
+      )
+    ).toBe("1");
+  });
+
+  test("shadow root 用的原始樣式字串也帶著這兩條規則", () => {
+    const [textClass, textStyles] = genTextClass();
+    const code = flat(textStyles);
+    const cls = textClass[OPT_STYLE_READING];
+    expect(code).toContain(`.${cls} {`);
+    expect(code).toContain("[hidden] + & { opacity: 1;");
+    expect(code).toContain("&:has(+ [hidden]) { opacity: 1;");
+  });
+
+  test("巢狀選擇器以符號開頭，舊版 CSS Nesting 也解析得了（shadow root 用原始字串）", () => {
+    const code = flat(builtinStylesMap[OPT_STYLE_READING]);
+    expect(code).toMatch(/\[hidden\] \+ & \{ opacity: 1;/);
+    // 兩條規則分開寫：不支援 :has() 的瀏覽器只會丟掉那一條，不會連 [hidden] + & 一起失效
+    expect(code).not.toMatch(/\[hidden\] \+ &,/);
   });
 });
 
