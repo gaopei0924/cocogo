@@ -4,7 +4,7 @@
  */
 
 import { OPT_TRANS_OPENAI } from "./api";
-import { OPT_STYLE_NONE } from "./styles";
+import { OPT_STYLE_READING } from "./styles";
 
 // --- 规则模式关键字 ---
 export const GLOBAL_KEY = "*"; // 全局匹配键名，表示继承全局设置
@@ -124,7 +124,8 @@ export const GLOBLA_RULE = {
   apiSlug: OPT_TRANS_OPENAI, // 默认采用 OpenAI（可在设置页随时切换引擎）
   fromLang: "auto", // 默认自动识别原文语言
   toLang: "zh-TW", // 默认翻译为繁体中文（台湾）
-  textStyle: OPT_STYLE_NONE, // 默认译文不加额外线条/高亮背景
+  // 新安裝預設用「閱讀（推薦）」。安裝時整份規則會寫進儲存，舊使用者已存的樣式不受影響
+  textStyle: OPT_STYLE_READING,
   transOpen: "false", // 默认不自动开始翻译网页 (需要手动点击或快捷键)
   // bgColor: DEFAULT_COLOR, // 译文颜色 (作废)
   // textDiyStyle: DEFAULT_DIY_STYLE, // 自定义译文样式 (作废)

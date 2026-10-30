@@ -19,7 +19,25 @@ import {
   OPT_STYLE_DASHBOX_BOLD,
   OPT_STYLE_DASHLINE_BOLD,
   OPT_STYLE_WAVYLINE_BOLD,
+  OPT_STYLE_READING,
+  BRAND_COLOR_STRONG,
 } from "../config";
+
+// 品牌色 #0891B2 的 RGB，用來組半透明底色與光暈
+const BRAND_RGB = "8, 145, 178";
+const brandAlpha = (a) => `rgba(${BRAND_RGB}, ${a})`;
+
+// 這些樣式會注入宿主網頁（不在 shadow root），Theme.js 的 reduced-motion 規則管不到，
+// 所以動畫一律包在 no-preference 裡：系統開了「減少動態效果」就只留靜態外觀。
+const withMotion = (rules) => `
+  @media (prefers-reduced-motion: no-preference) {
+    ${rules}
+  }
+`;
+
+// 發光樣式的兩段光暈：改用品牌色，在白底網頁上也看得到（原本的 #fff 光暈幾乎隱形）
+const GLOW_SHADOW_SOFT = `0 0 4px ${brandAlpha(0.45)}, 0 0 10px ${brandAlpha(0.35)}`;
+const GLOW_SHADOW_STRONG = `0 0 6px ${brandAlpha(0.6)}, 0 0 16px ${brandAlpha(0.45)}`;
 
 const gradientFlow = keyframes`
   to {
@@ -38,16 +56,10 @@ const blink = keyframes`
 
 const glow = keyframes`
   from {
-    text-shadow: 0 0 10px #fff, 
-    0 0 20px #fff, 
-    0 0 30px #0073e6, 
-    0 0 40px #0073e6;
+    text-shadow: ${GLOW_SHADOW_SOFT};
   }
   to {
-    text-shadow: 0 0 20px #fff, 
-    0 0 30px #ff4da6, 
-    0 0 40px #ff4da6, 
-    0 0 50px #ff4da6;
+    text-shadow: ${GLOW_SHADOW_STRONG};
   }
 `;
 
@@ -72,6 +84,14 @@ const genLineStyle = (style, color, thickness = 1) => `
 `;
 
 const genBuiltinStyles = (color = DEFAULT_COLOR) => ({
+  // 閱讀（推薦）：中文接在英文段落下方時，原本沿用英文的 1.4–1.5 行高會擠在一起。
+  // 行高 1.8 只作用在譯文那幾行；字距 .02em 讓方塊字不黏；透明度 .88 讓譯文略淡於原文、一眼分得出。
+  [OPT_STYLE_READING]: `
+    line-height: 1.8;
+    letter-spacing: 0.02em;
+    opacity: 0.88;
+    -webkit-opacity: 0.88;
+  `,
   // 无样式
   [OPT_STYLE_NONE]: ``,
   // 下划线
@@ -100,13 +120,14 @@ const genBuiltinStyles = (color = DEFAULT_COLOR) => ({
     padding: 0.2em 0.3em;
     box-sizing: border-box;
   `,
-  // 马克笔
+  // 馬克筆：原本用實色 #0891B2 蓋住下半行，#333 內文只剩 3.43:1。
+  // 改成 22% 的半透明品牌色，疊在白底上 #333 內文約 9.7:1
   [OPT_STYLE_MARKER]: `
-    background: linear-gradient(to top, ${color} 50%, transparent 50%);
+    background: linear-gradient(to top, ${brandAlpha(0.22)} 45%, transparent 45%);
   `,
-  // 渐变马克笔
+  // 漸層馬克筆：最濃處改成 30% 半透明品牌色（#333 內文約 8.8:1）
   [OPT_STYLE_GRADIENT_MARKER]: `
-    background: linear-gradient(to top, transparent, ${color} 20%, transparent 60%);
+    background: linear-gradient(to top, transparent, ${brandAlpha(0.3)} 20%, transparent 60%);
   `,
   // 模糊
   [OPT_STYLE_FUZZY]: `
@@ -117,10 +138,10 @@ const genBuiltinStyles = (color = DEFAULT_COLOR) => ({
       -webkit-filter: none;
     }
   `,
-  // 高亮
+  // 反白標示：白字配深一階品牌色（5.36:1，達 AA；原本的 #0891B2 只有 3.68:1）
   [OPT_STYLE_HIGHLIGHT]: `
     color: #fff;
-    background-color: ${color};
+    background-color: ${BRAND_COLOR_STRONG};
   `,
   // 引用
   [OPT_STYLE_BLOCKQUOTE]: `
@@ -129,7 +150,7 @@ const genBuiltinStyles = (color = DEFAULT_COLOR) => ({
     display: block;
     padding: 0.25em 0.5em;
     border-left: 0.25em solid ${color};
-    background: rgb(32, 156, 238, 0.2);
+    background: ${brandAlpha(0.12)};
     &:hover {
       opacity: 1;
       -webkit-opacity: 1;
@@ -148,18 +169,19 @@ const genBuiltinStyles = (color = DEFAULT_COLOR) => ({
     color: transparent;
     -webkit-background-clip: text;
     background-clip: text;
-    animation: ${gradientFlow} 4s linear infinite;
+    ${withMotion(`animation: ${gradientFlow} 4s linear infinite;`)}
     & * {
       background-color: transparent !important;
     }
   `,
-  // 闪现
+  // 閃現：只閃 3 次（共 3 秒），不再無限循環（WCAG 2.2.2：超過 5 秒的閃動要能停止）
   [OPT_STYLE_BLINK]: `
-    animation: ${blink} 1s infinite;
+    ${withMotion(`animation: ${blink} 1s 3;`)}
   `,
-  // 发光
+  // 發光：靜態光暈打底，允許動態時才在兩段光暈之間呼吸
   [OPT_STYLE_GLOW]: `
-    animation: ${glow} 2s ease-in-out infinite alternate;
+    text-shadow: ${GLOW_SHADOW_SOFT};
+    ${withMotion(`animation: ${glow} 2s ease-in-out infinite alternate;`)}
   `,
   // 多彩
   [OPT_STYLE_COLORFUL]: `
