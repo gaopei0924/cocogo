@@ -147,12 +147,14 @@ export const DEFAULT_TRANBOX_SETTING = {
 };
 
 // --- 字幕默认样式属性 ---
+// 字幕預設底色。0.72 讓白字在雪景、白板等亮畫面上仍約有 9:1 對比（0.5 時不到 4:1）
+export const SUBTITLE_WINDOW_BG = "rgba(0, 0, 0, 0.72)";
 const SUBTITLE_WINDOW_STYLE = `padding: 0.5em 1em;
-background-color: rgba(0, 0, 0, 0.72);
+background-color: ${SUBTITLE_WINDOW_BG};
 color: white;
 line-height: 1.3;
 text-shadow: 1px 1px 2px black;
-display: inline-block`; // 字幕外層視窗的預設 CSS；底色 0.72 讓白字在雪景、白板等亮畫面上仍有足夠對比
+display: inline-block`; // 字幕外層視窗的預設 CSS
 
 const SUBTITLE_ORIGIN_STYLE = `font-size: clamp(1rem, 2cqw, 3rem);`; // 字幕原文的默认 CSS 样式
 const SUBTITLE_TRANSLATION_STYLE = `font-size: clamp(1rem, 2cqw, 3rem);`; // 字幕译文的默认 CSS 样式
