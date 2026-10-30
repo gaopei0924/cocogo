@@ -1,8 +1,9 @@
 import { useEffect, useCallback } from "react";
 import { isGm } from "../libs/client";
 import { kissLog } from "../libs/log";
+import { subscribeInnerAction } from "../libs/innerChannel";
 import { useLangMap } from "./I18n";
-import { MSG_OPEN_TRANBOX, EVENT_KISS_INNER } from "../config";
+import { MSG_OPEN_TRANBOX } from "../config";
 
 export default function useTranboxShortcuts({
   showBox,
@@ -23,23 +24,20 @@ export default function useTranboxShortcuts({
     }
   }, [showBox, handleToggleTranbox, setShowBox]);
 
-  // 副作用：监听自定义打开翻译面板的 DOM 通信事件（浏览器扩展快捷键触发时会广播此内部消息）
+  // 副作用：订阅打开翻译面板的内部指令（浏览器扩展快捷键触发时由 translatorManager 发出）。
+  // 🔒 走模組內的通道而不是 document 事件，網頁無法偽造（見 libs/innerChannel.js）
   useEffect(() => {
-    const handleStatusUpdate = (event) => {
-      if (event.detail?.action === MSG_OPEN_TRANBOX) {
-        const text = event.detail?.args?.text?.trim();
-        if (text) {
-          handleOpenTranbox?.(text);
-          return;
-        }
-        handleToggle();
+    const handleInnerAction = (message) => {
+      if (message?.action !== MSG_OPEN_TRANBOX) return;
+      const text = message.args?.text;
+      if (typeof text === "string" && text.trim()) {
+        handleOpenTranbox?.(text.trim());
+        return;
       }
+      handleToggle();
     };
 
-    document.addEventListener(EVENT_KISS_INNER, handleStatusUpdate);
-    return () => {
-      document.removeEventListener(EVENT_KISS_INNER, handleStatusUpdate);
-    };
+    return subscribeInnerAction(handleInnerAction);
   }, [handleToggle, handleOpenTranbox]);
 
   // 副作用：注册油猴脚本专用的右键菜单/脚本管理器菜单，供用户点击菜单拉起划词翻译框

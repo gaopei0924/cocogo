@@ -5,13 +5,13 @@ import { TransboxManager } from "./tranbox";
 import { shortcutRegister } from "./shortcut";
 import { sendIframeMsg } from "./iframe";
 import {
-  EVENT_KISS_INNER,
   EVENT_KISS_TRANSLATOR,
   MSG_HOVERNODE_TOGGLE,
   MSG_INPUT_TRANSLATE,
   newI18n,
 } from "../config";
 import { touchTapListener } from "./touch";
+import { publishInnerAction } from "./innerChannel";
 import { PopupManager } from "./popupManager";
 import { FabManager } from "./fabManager";
 import {
@@ -743,11 +743,8 @@ export default class TranslatorManager {
         this.#applyRulePatch(args);
         break;
       case MSG_OPEN_TRANBOX:
-        document.dispatchEvent(
-          new CustomEvent(EVENT_KISS_INNER, {
-            detail: { action: MSG_OPEN_TRANBOX, args },
-          })
-        );
+        // 走模組內的通道而不是 document 事件，網頁無法偽造（見 libs/innerChannel.js）
+        publishInnerAction({ action: MSG_OPEN_TRANBOX, args });
         break;
       case MSG_POPUP_TOGGLE:
         this._popupManager?.toggle();

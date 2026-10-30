@@ -48,7 +48,6 @@ const { apiTranslate } = require("../apis");
 const { sendIframeMsg } = require("./iframe");
 const {
   DEFAULT_API_LIST,
-  EVENT_KISS_INNER,
   EVENT_KISS_TRANSLATOR,
   MSG_OPEN_TRANBOX,
   MSG_POPUP_TOGGLE,
@@ -56,6 +55,7 @@ const {
   MSG_TRANS_TOGGLE,
 } = require("../config");
 const TranslatorManager = require("./translatorManager").default;
+const { subscribeInnerAction } = require("./innerChannel");
 
 const OPENAI_KEY = "sk-OPENAI-SECRET";
 const CLAUDE_KEY = "sk-ant-CLAUDE-SECRET";
@@ -244,16 +244,16 @@ describe("TranslatorManager page-message security boundary", () => {
 
   test("the window message channel only accepts frame-relay actions", () => {
     createManager({ isIframe: true });
-    const innerHandler = jest.fn();
-    document.addEventListener(EVENT_KISS_INNER, innerHandler);
+    const innerListener = jest.fn();
+    const unsubscribe = subscribeInnerAction(innerListener);
 
     dispatchWindowMessage({
       action: MSG_OPEN_TRANBOX,
       args: { text: "spend the user's API quota" },
     });
 
-    expect(innerHandler).not.toHaveBeenCalled();
-    document.removeEventListener(EVENT_KISS_INNER, innerHandler);
+    expect(innerListener).not.toHaveBeenCalled();
+    unsubscribe();
   });
 
   test("a rule update with nothing allowed does not touch the translator", () => {

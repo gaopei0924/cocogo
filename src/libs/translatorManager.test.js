@@ -8,7 +8,6 @@ const mockFabInstances = [];
 const activeManagers = [];
 
 jest.mock("../config", () => ({
-  EVENT_KISS_INNER: "kiss-inner",
   EVENT_KISS_TRANSLATOR: "kiss-translator",
   MSG_HOVERNODE_TOGGLE: "hovernode-toggle",
   MSG_INPUT_TRANSLATE: "input-translate",
@@ -141,6 +140,7 @@ const { InputTranslator } = require("./inputTranslate");
 const { PopupManager } = require("./popupManager");
 const { FabManager } = require("./fabManager");
 const TranslatorManager = require("./translatorManager").default;
+const { subscribeInnerAction } = require("./innerChannel");
 
 function setupMockConstructors() {
   Translator.mockImplementation((args) => {
@@ -352,11 +352,12 @@ describe("TranslatorManager SPA lifecycle", () => {
     expect(browser.runtime.onMessage.addListener).toHaveBeenCalledTimes(1);
   });
 
-  test("passes open-tranbox args through the inner event", () => {
+  test("passes open-tranbox args through the inner channel, not a DOM event", () => {
     const manager = createManager({ transboxOnly: true });
-    const eventHandler = jest.fn();
+    const innerListener = jest.fn();
+    const documentDispatch = jest.spyOn(document, "dispatchEvent");
     manager.start();
-    document.addEventListener("kiss-inner", eventHandler);
+    const unsubscribe = subscribeInnerAction(innerListener);
 
     const runtimeHandler =
       browser.runtime.onMessage.addListener.mock.calls[0][0];
@@ -367,13 +368,15 @@ describe("TranslatorManager SPA lifecycle", () => {
       sendResponse
     );
 
-    expect(eventHandler).toHaveBeenCalledTimes(1);
-    expect(eventHandler.mock.calls[0][0].detail).toEqual({
+    expect(innerListener).toHaveBeenCalledTimes(1);
+    expect(innerListener).toHaveBeenCalledWith({
       action: "open-tranbox",
       args: { text: "hello" },
     });
+    expect(documentDispatch).not.toHaveBeenCalled();
 
-    document.removeEventListener("kiss-inner", eventHandler);
+    unsubscribe();
+    documentDispatch.mockRestore();
   });
 
   test("cleans up transbox-only runtime on stop", () => {
