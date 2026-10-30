@@ -3701,6 +3701,63 @@ export const I18N = {
     ja: `閉じる`,
     ko: `닫기`,
   },
+  // ---- pkg/security ----
+  export_include_keys: {
+    zh: `包含密钥（明文）`,
+    en: `Include API keys (plain text)`,
+    zh_TW: `包含金鑰（明文）`,
+    ja: `APIキーを含める（平文）`,
+    ko: `API 키 포함(평문)`,
+  },
+  export_keys_excluded_hint: {
+    zh: `导出的文件不含 API 密钥、自定义请求头和请求体；导入时会保留你当前的密钥。`,
+    en: `Exported files leave out API keys and custom headers and bodies. Importing keeps the keys you already have.`,
+    zh_TW: `匯出的檔案不含 API 金鑰、自訂標頭和請求內容；匯入時會保留你目前的金鑰。`,
+    ja: `エクスポートしたファイルには API キー、カスタムヘッダー、カスタムボディは含まれません。インポートしても現在のキーはそのまま残ります。`,
+    ko: `내보낸 파일에는 API 키, 사용자 지정 헤더와 본문이 포함되지 않습니다. 가져오기를 해도 현재 키는 그대로 유지됩니다.`,
+  },
+  export_include_keys_confirm_title: {
+    zh: `导出时包含密钥？`,
+    en: `Include API keys in the export?`,
+    zh_TW: `匯出時要包含金鑰嗎？`,
+    ja: `エクスポートに API キーを含めますか？`,
+    ko: `내보내기에 API 키를 포함할까요?`,
+  },
+  export_include_keys_confirm_message: {
+    zh: `文件会以明文写入所有翻译服务的 API 密钥，以及自定义请求头和请求体。拿到这个文件的人都能使用你的账号和额度。请只保存在只有你能访问的地方，不要上传到网盘、发给别人或附在问题反馈里。`,
+    en: `The file will contain every translation service's API key, custom headers and bodies in plain text. Anyone who gets the file can use your accounts and quota. Keep it somewhere only you can access, and don't upload it to cloud storage, send it to anyone, or attach it to bug reports.`,
+    zh_TW: `檔案會以明文寫入所有翻譯服務的 API 金鑰，以及自訂標頭和請求內容。拿到這個檔案的人都能使用你的帳號和額度。請只存放在只有你能存取的地方，不要上傳到雲端硬碟、傳給別人或附在問題回報裡。`,
+    ja: `ファイルにはすべての翻訳サービスの API キー、カスタムヘッダー、カスタムボディが平文で書き込まれます。このファイルを入手した人は誰でもあなたのアカウントと利用枠を使えます。自分だけがアクセスできる場所に保管し、クラウドストレージへのアップロード、他人への送信、不具合報告への添付はしないでください。`,
+    ko: `파일에 모든 번역 서비스의 API 키와 사용자 지정 헤더·본문이 평문으로 기록됩니다. 이 파일을 가진 사람은 누구나 당신의 계정과 사용량을 쓸 수 있습니다. 본인만 접근할 수 있는 곳에 보관하고, 클라우드 저장소에 올리거나 다른 사람에게 보내거나 버그 신고에 첨부하지 마세요.`,
+  },
+  export_include_keys_confirm_action: {
+    zh: `我了解，包含密钥`,
+    en: `I understand, include keys`,
+    zh_TW: `我了解，包含金鑰`,
+    ja: `理解しました。キーを含める`,
+    ko: `이해했습니다, 키 포함`,
+  },
+  export_include_keys_active: {
+    zh: `下一次导出会包含明文密钥；导出后会自动改回不含密钥。`,
+    en: `The next export will include plain-text keys. It switches back to leaving them out afterwards.`,
+    zh_TW: `下一次匯出會包含明文金鑰；匯出後會自動改回不含金鑰。`,
+    ja: `次回のエクスポートには平文のキーが含まれます。エクスポート後は自動的にキーを含めない設定に戻ります。`,
+    ko: `다음 내보내기에는 평문 키가 포함됩니다. 내보낸 뒤에는 자동으로 키를 제외하도록 돌아갑니다.`,
+  },
+  import_setting_success: {
+    zh: `已导入设置。`,
+    en: `Settings imported.`,
+    zh_TW: `已匯入設定。`,
+    ja: `設定をインポートしました。`,
+    ko: `설정을 가져왔습니다.`,
+  },
+  import_setting_invalid: {
+    zh: `无法导入：这不是有效的设置文件。`,
+    en: `Import failed: this is not a valid settings file.`,
+    zh_TW: `無法匯入：這不是有效的設定檔。`,
+    ja: `インポートできません：有効な設定ファイルではありません。`,
+    ko: `가져올 수 없습니다: 올바른 설정 파일이 아닙니다.`,
+  },
 };
 
 export const newI18n = (lang) => (key) => I18N[key]?.[lang] || "";
