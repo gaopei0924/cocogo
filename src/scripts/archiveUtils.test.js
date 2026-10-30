@@ -16,6 +16,8 @@ import {
 } from "./archiveUtils";
 
 const STORE_TARGETS = ["chrome", "edge", "firefox", "thunderbird"];
+// 模擬 package.json 目前的版本號
+const VERSION = "2.0.28";
 
 function writeFile(root, relPath, content = "x") {
   const filePath = path.join(root, relPath);
@@ -24,9 +26,17 @@ function writeFile(root, relPath, content = "x") {
 }
 
 // 模擬一份被 Finder 汙染過的擴充功能建置輸出
-function makeExtensionBuild(buildRoot, name, { withManifest = true } = {}) {
+function makeExtensionBuild(
+  buildRoot,
+  name,
+  { withManifest = true, version = VERSION } = {}
+) {
   if (withManifest) {
-    writeFile(buildRoot, `${name}/manifest.json`, '{"manifest_version":3}');
+    writeFile(
+      buildRoot,
+      `${name}/manifest.json`,
+      JSON.stringify({ manifest_version: 3, version })
+    );
   }
   writeFile(buildRoot, `${name}/background.js`, "");
   writeFile(buildRoot, `${name}/images/logo16.png`, "png");
@@ -39,6 +49,17 @@ function makeExtensionBuild(buildRoot, name, { withManifest = true } = {}) {
 
 function taskOf(name) {
   return ARCHIVE_TASKS.find((task) => task.name === name);
+}
+
+// 模擬 build-task.mjs 的 edge 建置：整包複製 chrome
+function copyBuild(from, to) {
+  fs.cpSync(path.join(buildRoot, from), path.join(buildRoot, to), {
+    recursive: true,
+  });
+}
+
+function runTask(name, { zip = bestzip, expectedVersion = VERSION } = {}) {
+  return archiveTask({ buildRoot, task: taskOf(name), zip, expectedVersion });
 }
 
 function zipEntries(zipPath) {
@@ -68,6 +89,13 @@ describe("ARCHIVE_TASKS", () => {
       });
     }
   );
+
+  test("edge 標記為 chrome 的複本，其他目標沒有", () => {
+    expect(taskOf("edge").copyOf).toBe("chrome");
+    ["chrome", "firefox", "thunderbird", "userscript"].forEach((name) => {
+      expect(taskOf(name).copyOf).toBeNull();
+    });
+  });
 
   test("userscript 維持整個資料夾打包，不要求 manifest", () => {
     expect(taskOf("userscript")).toMatchObject({
@@ -221,11 +249,7 @@ describe("archiveTask", () => {
     async (_, zip) => {
       makeExtensionBuild(buildRoot, "chrome");
 
-      const result = await archiveTask({
-        buildRoot,
-        task: taskOf("chrome"),
-        zip,
-      });
+      const result = await runTask("chrome", { zip });
 
       expect(result.status).toBe("zipped");
       const entries = zipEntries(path.join(buildRoot, "chrome.zip"));
@@ -245,7 +269,7 @@ describe("archiveTask", () => {
       destination: path.join(buildRoot, "chrome.zip"),
     });
 
-    await archiveTask({ buildRoot, task: taskOf("chrome"), zip: bestzip });
+    await runTask("chrome");
 
     expect(zipEntries(path.join(buildRoot, "chrome.zip"))).not.toContain(
       "stale.txt"
@@ -253,11 +277,7 @@ describe("archiveTask", () => {
   });
 
   test("沒有建置輸出的目標會略過，不產生 zip", async () => {
-    const result = await archiveTask({
-      buildRoot,
-      task: taskOf("edge"),
-      zip: bestzip,
-    });
+    const result = await runTask("edge");
 
     expect(result.status).toBe("skipped");
     expect(fs.existsSync(path.join(buildRoot, "edge.zip"))).toBe(false);
@@ -266,23 +286,118 @@ describe("archiveTask", () => {
   test("缺少根目錄 manifest 時失敗，並刪掉不合格的 zip", async () => {
     makeExtensionBuild(buildRoot, "chrome", { withManifest: false });
 
-    await expect(
-      archiveTask({ buildRoot, task: taskOf("chrome"), zip: bestzip })
-    ).rejects.toThrow(/manifest\.json/);
+    await expect(runTask("chrome")).rejects.toThrow(/manifest\.json/);
     expect(fs.existsSync(path.join(buildRoot, "chrome.zip"))).toBe(false);
   });
 
   test("userscript 保留資料夾結構", async () => {
     writeFile(buildRoot, "userscript/cocogo.user.js", "// script");
 
-    await archiveTask({
-      buildRoot,
-      task: taskOf("userscript"),
-      zip: bestzip,
-    });
+    await runTask("userscript");
 
     expect(zipEntries(path.join(buildRoot, "userscript.zip"))).toContain(
       "userscript/cocogo.user.js"
     );
+  });
+});
+
+describe("archiveTask 過期建置檢查", () => {
+  test("沒給 package.json 版本號時直接報錯，不會跳過檢查", async () => {
+    makeExtensionBuild(buildRoot, "chrome");
+
+    await expect(
+      archiveTask({ buildRoot, task: taskOf("chrome"), zip: bestzip })
+    ).rejects.toThrow(/版本/);
+    expect(fs.existsSync(path.join(buildRoot, "chrome.zip"))).toBe(false);
+  });
+
+  test("manifest 版本和 package.json 不同時不打包，並刪掉舊 zip", async () => {
+    makeExtensionBuild(buildRoot, "chrome", { version: "2.0.27" });
+    writeFile(buildRoot, "chrome.zip", "stale");
+
+    const result = await runTask("chrome");
+
+    expect(result.status).toBe("stale");
+    expect(result.reasons.join("\n")).toMatch(/2\.0\.27/);
+    expect(result.reasons.join("\n")).toMatch(/2\.0\.28/);
+    expect(fs.existsSync(path.join(buildRoot, "chrome.zip"))).toBe(false);
+  });
+
+  test("manifest 沒有 version 也當成過期", async () => {
+    makeExtensionBuild(buildRoot, "chrome");
+    writeFile(buildRoot, "chrome/manifest.json", '{"manifest_version":3}');
+
+    const result = await runTask("chrome");
+
+    expect(result.status).toBe("stale");
+  });
+
+  test("manifest.json 不是有效的 JSON 時明確報錯", async () => {
+    makeExtensionBuild(buildRoot, "chrome");
+    writeFile(buildRoot, "chrome/manifest.json", "{oops");
+
+    await expect(runTask("chrome")).rejects.toThrow(/manifest\.json/);
+  });
+
+  test("edge 和 chrome 內容一致時正常打包（Finder 暫存檔不算差異）", async () => {
+    makeExtensionBuild(buildRoot, "chrome");
+    copyBuild("chrome", "edge");
+    // 依 archive.mjs 的順序先打包 chrome，這一步會清掉 chrome 裡的暫存檔
+    await runTask("chrome");
+
+    const result = await runTask("edge");
+
+    expect(result.status).toBe("zipped");
+    expect(zipEntries(path.join(buildRoot, "edge.zip"))).toContain(
+      "manifest.json"
+    );
+  });
+
+  test("重建 chrome 後沒重建 edge：不打包 edge，並指出不同的檔案", async () => {
+    makeExtensionBuild(buildRoot, "chrome");
+    copyBuild("chrome", "edge");
+    writeFile(buildRoot, "chrome/background.js", "// 新版程式碼");
+    writeFile(buildRoot, "chrome/options.js", "");
+    writeFile(buildRoot, "edge.zip", "stale");
+
+    const result = await runTask("edge");
+
+    expect(result.status).toBe("stale");
+    const reasons = result.reasons.join("\n");
+    expect(reasons).toMatch(/build\/chrome/);
+    expect(reasons).toMatch(/background\.js/);
+    expect(reasons).toMatch(/options\.js/);
+    expect(fs.existsSync(path.join(buildRoot, "edge.zip"))).toBe(false);
+  });
+
+  test("改了版本號、重建 chrome 但沒重建 edge：edge 的版本與內容都會被指出", async () => {
+    makeExtensionBuild(buildRoot, "chrome", { version: "2.0.27" });
+    copyBuild("chrome", "edge");
+    makeExtensionBuild(buildRoot, "chrome", { version: "2.0.28" });
+
+    expect((await runTask("chrome")).status).toBe("zipped");
+    const result = await runTask("edge");
+
+    expect(result.status).toBe("stale");
+    expect(result.reasons.join("\n")).toMatch(/2\.0\.27/);
+    expect(result.reasons.join("\n")).toMatch(/manifest\.json/);
+  });
+
+  test("只有 build/edge、沒有 build/chrome 時無法確認，不打包", async () => {
+    makeExtensionBuild(buildRoot, "edge");
+
+    const result = await runTask("edge");
+
+    expect(result.status).toBe("stale");
+    expect(result.reasons.join("\n")).toMatch(/build\/chrome/);
+    expect(fs.existsSync(path.join(buildRoot, "edge.zip"))).toBe(false);
+  });
+
+  test("userscript 沒有 manifest，不做版本檢查", async () => {
+    writeFile(buildRoot, "userscript/cocogo.user.js", "// script");
+
+    const result = await runTask("userscript", { expectedVersion: "9.9.9" });
+
+    expect(result.status).toBe("zipped");
   });
 });

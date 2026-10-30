@@ -7,7 +7,9 @@ import path from "path";
 const ROOT_DIR = path.resolve(__dirname, "../..");
 const SRC_DIR = path.join(ROOT_DIR, "src");
 
-// Chrome / Edge 共用這份 manifest（Edge 建置是直接複製 Chrome 的輸出）
+// Chrome / Edge 直接用這份 manifest（Edge 建置是直接複製 Chrome 的輸出）。
+// Safari 也從這份建置，但 build-safari.mjs 會用 patchSafariManifest 補回 declarativeNetRequest
+// （Safari 16 才認得只有 WithHostAccess 的寫法），測試在 safariProject.test.js。
 const chromeManifest = JSON.parse(
   fs.readFileSync(path.join(ROOT_DIR, "public/manifest.json"), "utf8")
 );

@@ -17,6 +17,35 @@ const SAFARI_CONFIG = Object.freeze({
 const SETTING_INDENT = "\n\t\t\t\t";
 // Apple Developer Team ID：10 碼英數字
 const TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/;
+// converter 產生的工程裡既有的 DEVELOPMENT_TEAM 設定（包含空字串 ""）
+const EXISTING_TEAM_PATTERN = /DEVELOPMENT_TEAM = [^;\n]*;/g;
+// 沒有既有設定時，加在專案層級的 Debug / Release 設定裡（所有目標都會繼承）
+const TEAM_ANCHOR_PATTERN = /(COPY_PHASE_STRIP = NO;)/g;
+
+/**
+ * Safari 版要額外補回的權限。
+ * public/manifest.json 為了不讓 Chrome 跳安裝警告，只保留 declarativeNetRequestWithHostAccess；
+ * 但依 MDN browser-compat-data，Safari 16 才認得這個權限，updateDynamicRules 卻是 Safari 15.4 就有。
+ * converter 產生的工程最低支援 iOS 15.0 / macOS 10.14，不補回的話，Safari 15.4～15.x 拿不到
+ * browser.declarativeNetRequest，CSP 移除與 Origin 改寫（百度、有道）會默默失效。
+ */
+const SAFARI_EXTRA_PERMISSIONS = Object.freeze(["declarativeNetRequest"]);
+
+/**
+ * 檢查 DEVELOPMENT_TEAM（來自 .env.local）。
+ * @param {unknown} value
+ * @returns {string|undefined} 沒有設定（或空字串）時回傳 undefined
+ * @throws 格式不對時
+ */
+function normalizeDevelopmentTeam(value) {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string" || !TEAM_ID_PATTERN.test(value)) {
+    throw new Error(
+      `DEVELOPMENT_TEAM 格式不對（應為 10 碼大寫英數字）：${value}`
+    );
+  }
+  return value;
+}
 
 /**
  * 把 1.2.3 轉成 10203，給 CURRENT_PROJECT_VERSION 用。
@@ -41,19 +70,21 @@ function setVersions(content, version) {
     );
 }
 
-function addDevelopmentTeam(content, developmentTeam) {
-  if (!developmentTeam || content.includes("DEVELOPMENT_TEAM = ")) {
-    return content;
-  }
-  if (!TEAM_ID_PATTERN.test(developmentTeam)) {
+// 有設定 DEVELOPMENT_TEAM 就以 .env.local 為準：工程檔已有這個設定就改寫，沒有就加上去
+function setDevelopmentTeam(content, developmentTeam) {
+  const team = normalizeDevelopmentTeam(developmentTeam);
+  if (!team) return content;
+
+  const setting = `DEVELOPMENT_TEAM = ${team};`;
+  const patched = content.includes("DEVELOPMENT_TEAM = ")
+    ? content.replace(EXISTING_TEAM_PATTERN, setting)
+    : content.replace(TEAM_ANCHOR_PATTERN, `$1${SETTING_INDENT}${setting}`);
+  if (!patched.includes(setting)) {
     throw new Error(
-      `DEVELOPMENT_TEAM 格式不對（應為 10 碼大寫英數字）：${developmentTeam}`
+      "工程檔裡找不到可以寫入 DEVELOPMENT_TEAM 的位置（COPY_PHASE_STRIP = NO;），converter 的輸出格式可能變了"
     );
   }
-  return content.replace(
-    /(COPY_PHASE_STRIP = NO;)/g,
-    `$1${SETTING_INDENT}DEVELOPMENT_TEAM = ${developmentTeam};`
-  );
+  return patched;
 }
 
 // 只對 App 目標注入（Extension 目標的顯示名稱是「Cocogo Extension」）。
@@ -84,8 +115,24 @@ function addAppInfoKeys(content, { projectName, appCategory }) {
  */
 function patchPbxproj(content, options) {
   const withVersions = setVersions(content, options.version);
-  const withTeam = addDevelopmentTeam(withVersions, options.developmentTeam);
+  const withTeam = setDevelopmentTeam(withVersions, options.developmentTeam);
   return addAppInfoKeys(withTeam, options);
+}
+
+/**
+ * 替 Safari 版的 manifest 補上 SAFARI_EXTRA_PERMISSIONS，回傳新物件；已經有就原樣回傳。
+ * @param {object} manifest
+ * @returns {object}
+ */
+function patchSafariManifest(manifest) {
+  if (!manifest || !Array.isArray(manifest.permissions)) {
+    throw new Error("Safari 的 manifest.json 缺少 permissions 陣列");
+  }
+  const missing = SAFARI_EXTRA_PERMISSIONS.filter(
+    (permission) => !manifest.permissions.includes(permission)
+  );
+  if (!missing.length) return manifest;
+  return { ...manifest, permissions: [...manifest.permissions, ...missing] };
 }
 
 /**
@@ -103,7 +150,9 @@ function patchInfoPlist(content) {
 
 module.exports = {
   SAFARI_CONFIG,
+  normalizeDevelopmentTeam,
   parseProjectVersion,
   patchInfoPlist,
   patchPbxproj,
+  patchSafariManifest,
 };
