@@ -41,7 +41,7 @@ import { useApiList, useApiItem } from "../../hooks/Api";
 import { useConfirm } from "../../hooks/Confirm";
 import { resolveApiPromptSettings } from "../../config/prompt";
 import { apiTranslate } from "../../apis";
-import { fetchModelList } from "../../libs/modelList";
+import { canFetchModelList, fetchModelList } from "../../libs/modelList";
 import Box from "@mui/material/Box";
 import ReusableAutocomplete from "./ReusableAutocomplete";
 import ShowMoreButton from "./ShowMoreButton";
@@ -544,9 +544,9 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
 
   const handleLoadModelList = useCallback(async () => {
     const requestKey = `${apiSlug}|${modelListUrl}|${key}`;
+    // 公開清單（Ollama、OpenRouter 等）沒填 Key 也能拉取，由 modelList 判斷
     if (
-      !modelListUrl?.trim() ||
-      !key?.trim() ||
+      !canFetchModelList({ apiType, modelListUrl, key }) ||
       requestedModelListKeyRef.current === requestKey ||
       modelListStatus === "loading"
     ) {

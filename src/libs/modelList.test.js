@@ -1,5 +1,18 @@
-import { createModelListRequest, parseModelListResponse } from "./modelList";
-import { OPT_TRANS_GEMINI, OPT_TRANS_OPENAI } from "../config/api";
+import {
+  canFetchModelList,
+  createModelListRequest,
+  parseModelListResponse,
+} from "./modelList";
+import {
+  OPT_TRANS_CEREBRAS,
+  OPT_TRANS_CLAUDE,
+  OPT_TRANS_DEEPSEEK,
+  OPT_TRANS_GEMINI,
+  OPT_TRANS_OLLAMA,
+  OPT_TRANS_OPENAI,
+  OPT_TRANS_OPENCODEGO,
+  OPT_TRANS_OPENROUTER,
+} from "../config/api";
 
 describe("modelList", () => {
   test("parses OpenAI-compatible model lists", () => {
@@ -86,5 +99,137 @@ describe("modelList", () => {
         method: "GET",
       },
     });
+  });
+
+  test("uses only the first key when several keys are configured", () => {
+    expect(
+      createModelListRequest({
+        apiType: OPT_TRANS_DEEPSEEK,
+        modelListUrl: "https://api.deepseek.com/models",
+        key: " sk-first \nsk-second,sk-third",
+      })
+    ).toEqual({
+      input: "https://api.deepseek.com/models",
+      init: {
+        method: "GET",
+        headers: {
+          Authorization: "Bearer sk-first",
+        },
+      },
+    });
+  });
+
+  test("sends the Anthropic headers instead of a bearer token for Claude", () => {
+    expect(
+      createModelListRequest({
+        apiType: OPT_TRANS_CLAUDE,
+        modelListUrl: "https://api.anthropic.com/v1/models?limit=1000",
+        key: "sk-ant-test",
+      })
+    ).toEqual({
+      input: "https://api.anthropic.com/v1/models?limit=1000",
+      init: {
+        method: "GET",
+        headers: {
+          "x-api-key": "sk-ant-test",
+          "anthropic-version": "2023-06-01",
+          "anthropic-dangerous-direct-browser-access": "true",
+        },
+      },
+    });
+  });
+
+  test.each([
+    [OPT_TRANS_OLLAMA, "http://localhost:11434/v1/models"],
+    [OPT_TRANS_OPENROUTER, "https://openrouter.ai/api/v1/models"],
+    [OPT_TRANS_OPENCODEGO, "https://opencode.ai/inference/go/v1/models"],
+  ])("fetches the public %s list without a key", (apiType, modelListUrl) => {
+    expect(
+      createModelListRequest({ apiType, modelListUrl, key: "  " })
+    ).toEqual({
+      input: modelListUrl,
+      init: {
+        method: "GET",
+      },
+    });
+  });
+
+  test("still sends the key to a public list when one is configured", () => {
+    expect(
+      createModelListRequest({
+        apiType: OPT_TRANS_OPENROUTER,
+        modelListUrl: "https://openrouter.ai/api/v1/models",
+        key: "sk-or-test",
+      }).init.headers
+    ).toEqual({ Authorization: "Bearer sk-or-test" });
+  });
+
+  test("switches Cerebras to its public list when no key is set", () => {
+    expect(
+      createModelListRequest({
+        apiType: OPT_TRANS_CEREBRAS,
+        modelListUrl: "https://api.cerebras.ai/v1/models",
+        key: "",
+      })
+    ).toEqual({
+      input: "https://api.cerebras.ai/public/v1/models",
+      init: {
+        method: "GET",
+      },
+    });
+  });
+
+  test("does not guess a public list for a custom Cerebras URL without a key", () => {
+    expect(
+      createModelListRequest({
+        apiType: OPT_TRANS_CEREBRAS,
+        modelListUrl: "https://proxy.example.com/v1/models",
+        key: "",
+      })
+    ).toBeNull();
+  });
+
+  test("needs a key for lists that are not public", () => {
+    expect(
+      createModelListRequest({
+        apiType: OPT_TRANS_OPENAI,
+        modelListUrl: "https://api.openai.com/v1/models",
+        key: "",
+      })
+    ).toBeNull();
+  });
+
+  test("does not send an unfilled key placeholder", () => {
+    expect(
+      createModelListRequest({
+        apiType: OPT_TRANS_OLLAMA,
+        modelListUrl: "http://localhost:11434/v1/models?key={{key}}",
+        key: "",
+      })
+    ).toBeNull();
+  });
+
+  test("canFetchModelList mirrors whether a request can be built", () => {
+    expect(
+      canFetchModelList({
+        apiType: OPT_TRANS_OLLAMA,
+        modelListUrl: "http://localhost:11434/v1/models",
+        key: "",
+      })
+    ).toBe(true);
+    expect(
+      canFetchModelList({
+        apiType: OPT_TRANS_OPENAI,
+        modelListUrl: "https://api.openai.com/v1/models",
+        key: "",
+      })
+    ).toBe(false);
+    expect(
+      canFetchModelList({
+        apiType: OPT_TRANS_OPENAI,
+        modelListUrl: "",
+        key: "sk-test",
+      })
+    ).toBe(false);
   });
 });

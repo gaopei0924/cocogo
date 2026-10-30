@@ -1,7 +1,15 @@
-import { OPT_TRANS_GEMINI } from "../config/api";
+import {
+  KEYLESS_MODEL_LIST_URLS,
+  OPT_TRANS_CLAUDE,
+  OPT_TRANS_GEMINI,
+  PUBLIC_MODEL_LIST_TYPES,
+} from "../config/api";
 
 // 模型列表 URL 中可显式放置该占位符；存在占位符时不会额外注入 Authorization 头。
 const MODEL_KEY_PLACEHOLDER = "{{key}}";
+
+// 與翻譯請求（apis/trans.js genClaude）使用同一個 API 版本
+const ANTHROPIC_VERSION = "2023-06-01";
 
 /**
  * 去掉 Gemini 原生模型列表返回的资源名前缀。
@@ -107,26 +115,66 @@ const appendQueryParam = (url, name, value) => {
 };
 
 /**
+ * 取出第一把金鑰。多金鑰服務以換行或逗號分隔（同 trans.js keyPick），
+ * 整串直接放進 header 會變成無效的請求頭；列模型只需要其中一把。
+ *
+ * @param {string} key 使用者填寫的 Key 欄位。
+ * @returns {string} 第一把非空金鑰；沒有時回傳空字串。
+ */
+const pickFirstKey = (key) =>
+  String(key || "")
+    .split(/\n|,/)
+    .map((item) => item.trim())
+    .find(Boolean) || "";
+
+/**
+ * 沒填金鑰時的模型列表請求：只對公開清單（或本機服務）發出，不帶任何驗證資訊。
+ *
+ * @param {string} apiType 当前 API 类型。
+ * @param {string} url 已去除空白的模型列表 URL。
+ * @returns {{input: string, init: Object}|null} 無法免金鑰取得時回傳 null。
+ */
+const createKeylessRequest = (apiType, url) => {
+  // URL 需要填入金鑰才能使用時，沒有金鑰就不發請求
+  if (url.includes(MODEL_KEY_PLACEHOLDER)) {
+    return null;
+  }
+
+  const keylessUrl = PUBLIC_MODEL_LIST_TYPES.has(apiType)
+    ? url
+    : KEYLESS_MODEL_LIST_URLS[apiType]?.[url];
+
+  return keylessUrl ? { input: keylessUrl, init: { method: "GET" } } : null;
+};
+
+/**
  * 根据 API 类型和用户配置生成模型列表请求参数。
  *
  * 鉴权规则：
  * - URL 包含 `{{key}}` 时，将 key 写入 URL，不再添加请求头，兼容特殊服务。
  * - Gemini 原生模型列表使用 `?key=...` 鉴权。
+ * - Claude 使用 Anthropic 規定的 `x-api-key`、`anthropic-version`，並帶上
+ *   允許瀏覽器直接呼叫的 `anthropic-dangerous-direct-browser-access`。
  * - 其他接口默认使用 OpenAI 兼容的 `Authorization: Bearer ...`。
+ * - 沒填 Key 時，只有公開清單（Ollama、OpenRouter、OpenCodeGo）或有免金鑰
+ *   公開清單的服務（Cerebras）會發出請求。
  *
  * @param {Object} params 参数对象。
  * @param {string} params.apiType 当前 API 类型。
  * @param {string} params.modelListUrl 模型列表接口地址。
- * @param {string} params.key API Key。
+ * @param {string} params.key API Key（可含多把，以換行或逗號分隔）。
  * @returns {{input: string, init: Object}|null} 可传给请求层的参数；配置不足时返回 null。
  */
 export function createModelListRequest({ apiType, modelListUrl, key }) {
   const trimmedUrl = (modelListUrl || "").trim();
-  const trimmedKey = (key || "").trim();
+  const firstKey = pickFirstKey(key);
 
-  // 用户没有同时配置模型列表 URL 和 Key 时，不发起网络请求。
-  if (!trimmedUrl || !trimmedKey) {
+  if (!trimmedUrl) {
     return null;
+  }
+
+  if (!firstKey) {
+    return createKeylessRequest(apiType, trimmedUrl);
   }
 
   // 显式占位符优先，允许用户自行决定 key 位于 path、query 或其他自定义位置。
@@ -134,7 +182,7 @@ export function createModelListRequest({ apiType, modelListUrl, key }) {
     return {
       input: trimmedUrl.replaceAll(
         MODEL_KEY_PLACEHOLDER,
-        encodeURIComponent(trimmedKey)
+        encodeURIComponent(firstKey)
       ),
       init: {
         method: "GET",
@@ -145,9 +193,23 @@ export function createModelListRequest({ apiType, modelListUrl, key }) {
   // Google Gemini 原生 REST API 不使用 Bearer header，而是通过 key query 参数鉴权。
   if (apiType === OPT_TRANS_GEMINI) {
     return {
-      input: appendQueryParam(trimmedUrl, "key", trimmedKey),
+      input: appendQueryParam(trimmedUrl, "key", firstKey),
       init: {
         method: "GET",
+      },
+    };
+  }
+
+  if (apiType === OPT_TRANS_CLAUDE) {
+    return {
+      input: trimmedUrl,
+      init: {
+        method: "GET",
+        headers: {
+          "x-api-key": firstKey,
+          "anthropic-version": ANTHROPIC_VERSION,
+          "anthropic-dangerous-direct-browser-access": "true",
+        },
       },
     };
   }
@@ -158,10 +220,20 @@ export function createModelListRequest({ apiType, modelListUrl, key }) {
     init: {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${trimmedKey}`,
+        Authorization: `Bearer ${firstKey}`,
       },
     },
   };
+}
+
+/**
+ * 目前的設定是否足以拉取模型列表（設定頁用來決定聚焦時要不要發請求）。
+ *
+ * @param {Object} params 同 createModelListRequest。
+ * @returns {boolean} 可以發出請求時為 true。
+ */
+export function canFetchModelList(params) {
+  return createModelListRequest(params) !== null;
 }
 
 /**

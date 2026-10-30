@@ -854,12 +854,42 @@ const defaultApi = {
 // Gemini OpenAI 相容接口的模型列表：原生 /v1beta/models 不接受 Bearer 驗證
 const GEMINI_OPENAI_MODEL_LIST_URL =
   "https://generativelanguage.googleapis.com/v1beta/openai/models";
+// Anthropic 預設一頁只回 20 筆，有效加即將停用的型號已接近上限，一次取滿 1000 筆
+const CLAUDE_MODEL_LIST_URL = "https://api.anthropic.com/v1/models?limit=1000";
+// 只列對話模型，排除向量、繪圖、語音等翻譯用不到的型號
+const SILICONFLOW_MODEL_LIST_URL =
+  "https://api.siliconflow.cn/v1/models?sub_type=chat";
+const CEREBRAS_MODEL_LIST_URL = "https://api.cerebras.ai/v1/models";
+// Cerebras 另提供免金鑰的公開清單（含價格與 context 長度）
+const CEREBRAS_PUBLIC_MODEL_LIST_URL =
+  "https://api.cerebras.ai/public/v1/models";
 
-// 舊版內建、實際無法使用的模型列表 URL → 修正後的 URL
+// 舊版內建、實際無法使用或不完整的模型列表 URL → 修正後的 URL。
+// 只比對完全相同的舊預設值；使用者自己改過的網址不會被動到。
 const STALE_MODEL_LIST_URLS = {
   [OPT_TRANS_GEMINI_2]: {
     "https://generativelanguage.googleapis.com/v1beta/models":
       GEMINI_OPENAI_MODEL_LIST_URL,
+  },
+  [OPT_TRANS_CLAUDE]: {
+    "https://api.anthropic.com/v1/models": CLAUDE_MODEL_LIST_URL,
+  },
+  [OPT_TRANS_SILICONFLOW]: {
+    "https://api.siliconflow.cn/v1/models": SILICONFLOW_MODEL_LIST_URL,
+  },
+};
+
+// 模型清單本身公開（或在本機）的服務：沒填金鑰也能直接拉取
+export const PUBLIC_MODEL_LIST_TYPES = new Set([
+  OPT_TRANS_OLLAMA,
+  OPT_TRANS_OPENROUTER,
+  OPT_TRANS_OPENCODEGO,
+]);
+
+// 官方清單要金鑰、但另有免金鑰公開清單的服務：只在使用者保留官方預設網址時換用
+export const KEYLESS_MODEL_LIST_URLS = {
+  [OPT_TRANS_CEREBRAS]: {
+    [CEREBRAS_MODEL_LIST_URL]: CEREBRAS_PUBLIC_MODEL_LIST_URL,
   },
 };
 
@@ -924,13 +954,14 @@ const defaultApiOpts = {
   [OPT_TRANS_OPENCODEGO]: {
     ...defaultApi,
     url: "https://opencode.ai/zen/go/v1/chat/completions",
+    modelListUrl: "https://opencode.ai/inference/go/v1/models",
     model: "deepseek-v4-flash",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_SILICONFLOW]: {
     ...defaultApi,
     url: "https://api.siliconflow.cn/v1/chat/completions",
-    modelListUrl: "https://api.siliconflow.cn/v1/models",
+    modelListUrl: SILICONFLOW_MODEL_LIST_URL,
     model: "deepseek-ai/DeepSeek-V4.1-Flash",
     ...defaultAiApiOpts,
   },
@@ -951,7 +982,7 @@ const defaultApiOpts = {
   [OPT_TRANS_CEREBRAS]: {
     ...defaultApi,
     url: "https://api.cerebras.ai/v1/chat/completions",
-    modelListUrl: "https://api.cerebras.ai/v1/models",
+    modelListUrl: CEREBRAS_MODEL_LIST_URL,
     model: "gpt-oss-120b",
     ...defaultAiApiOpts,
   },
@@ -969,6 +1000,7 @@ const defaultApiOpts = {
   [OPT_TRANS_EPHONEAI]: {
     ...defaultApi,
     url: "https://api.ephone.ai/v1/chat/completions",
+    modelListUrl: "https://api.ephone.ai/v1/models",
   },
   [OPT_TRANS_OPENAI]: {
     ...defaultApi,
@@ -994,7 +1026,7 @@ const defaultApiOpts = {
   [OPT_TRANS_CLAUDE]: {
     ...defaultApi,
     url: "https://api.anthropic.com/v1/messages",
-    modelListUrl: "https://api.anthropic.com/v1/models",
+    modelListUrl: CLAUDE_MODEL_LIST_URL,
     model: "claude-haiku-4-5-20251001",
     ...defaultAiApiOpts,
   },

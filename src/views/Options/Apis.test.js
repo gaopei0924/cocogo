@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { Simulate } from "react-dom/test-utils";
 import Apis from "./Apis";
-import { OPT_TRANS_OPENAI } from "../../config";
+import { OPT_TRANS_OLLAMA, OPT_TRANS_OPENAI } from "../../config";
 import { fetchModelList } from "../../libs/modelList";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -43,6 +43,7 @@ jest.mock("../../apis", () => ({
 }));
 
 jest.mock("../../libs/modelList", () => ({
+  ...jest.requireActual("../../libs/modelList"),
   fetchModelList: jest.fn(),
 }));
 
@@ -194,6 +195,38 @@ describe("Apis model list", () => {
     });
 
     expect(fetchModelList).not.toHaveBeenCalled();
+
+    view.unmount();
+  });
+
+  test("loads a public model list without a key", async () => {
+    fetchModelList.mockResolvedValue(["qwen3.5"]);
+    const view = await renderApis(
+      createApi({
+        apiSlug: "Ollama",
+        apiName: "Ollama",
+        apiType: OPT_TRANS_OLLAMA,
+        url: "http://localhost:11434/v1/chat/completions",
+        modelListUrl: "http://localhost:11434/v1/models",
+        key: "",
+      })
+    );
+    const modelInput = getInput(view.container, "model");
+
+    await act(async () => {
+      Simulate.focus(modelInput);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fetchModelList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiType: OPT_TRANS_OLLAMA,
+        modelListUrl: "http://localhost:11434/v1/models",
+        key: "",
+      })
+    );
+    expect(modelInput.getAttribute("data-options")).toContain("qwen3.5");
 
     view.unmount();
   });

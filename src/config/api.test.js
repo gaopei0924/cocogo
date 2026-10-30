@@ -1,14 +1,28 @@
 import {
+  API_SPE_TYPES,
+  DEFAULT_API_LIST,
   normalizeApiModelListUrls,
+  OPT_ADDABLE_TRANS_TYPES,
+  OPT_ALL_TRANS_TYPES,
   OPT_LANGS_TO_CODE,
   OPT_LANGS_TO_SPEC,
+  OPT_TRANS_CLAUDE,
   OPT_TRANS_CLOUDFLAREAI,
   OPT_TRANS_DEEPL,
   OPT_TRANS_DEEPSEEK,
+  OPT_TRANS_EPHONEAI,
   OPT_TRANS_GEMINI,
   OPT_TRANS_GEMINI_2,
+  OPT_TRANS_GOOGLE_2,
   OPT_TRANS_OPENAI,
+  OPT_TRANS_OPENCODEGO,
+  OPT_TRANS_SILICONFLOW,
+  OPT_TRANS_TENCENT,
+  THINKING_PARAM_MAP,
 } from "./api";
+
+const defaultOf = (apiType) =>
+  DEFAULT_API_LIST.find((api) => api.apiType === apiType);
 
 describe("normalizeApiModelListUrls", () => {
   test("旧数据缺少 modelListUrl 时按接口类型补充默认模型列表 URL", () => {
@@ -111,5 +125,64 @@ describe("DeepL language codes", () => {
     expect(toCode.get("ZH-HANT")).toBe("zh-TW");
     expect(toCode.get("ZH-HANS")).toBe("zh-CN");
     expect(toCode.get("ZH")).toBe("zh-CN");
+  });
+});
+
+describe("model list URLs", () => {
+  test.each([
+    [OPT_TRANS_OPENCODEGO, "https://opencode.ai/inference/go/v1/models"],
+    [OPT_TRANS_EPHONEAI, "https://api.ephone.ai/v1/models"],
+    [OPT_TRANS_SILICONFLOW, "https://api.siliconflow.cn/v1/models?sub_type=chat"],
+    [OPT_TRANS_CLAUDE, "https://api.anthropic.com/v1/models?limit=1000"],
+  ])("%s defaults to %s", (apiType, url) => {
+    expect(defaultOf(apiType).modelListUrl).toBe(url);
+  });
+
+  test.each([
+    [
+      OPT_TRANS_CLAUDE,
+      "https://api.anthropic.com/v1/models",
+      "https://api.anthropic.com/v1/models?limit=1000",
+    ],
+    [
+      OPT_TRANS_SILICONFLOW,
+      "https://api.siliconflow.cn/v1/models",
+      "https://api.siliconflow.cn/v1/models?sub_type=chat",
+    ],
+  ])("the old built-in %s list URL is upgraded once", (apiType, oldUrl, newUrl) => {
+    const transApis = [{ apiSlug: apiType, apiType, modelListUrl: oldUrl }];
+
+    const nextApis = normalizeApiModelListUrls(transApis);
+
+    expect(nextApis[0].modelListUrl).toBe(newUrl);
+    expect(normalizeApiModelListUrls(nextApis)).toBe(nextApis);
+  });
+
+  test("a stale URL of one service is not rewritten on another service", () => {
+    const transApis = [
+      {
+        apiSlug: "Custom-anthropic",
+        apiType: OPT_TRANS_OPENAI,
+        modelListUrl: "https://api.anthropic.com/v1/models",
+      },
+    ];
+
+    expect(normalizeApiModelListUrls(transApis)).toBe(transApis);
+  });
+
+  test("old ePhone data without the field gets the new default list URL", () => {
+    const [next] = normalizeApiModelListUrls([
+      { apiSlug: "ePhoneAI", apiType: OPT_TRANS_EPHONEAI },
+    ]);
+
+    expect(next.modelListUrl).toBe("https://api.ephone.ai/v1/models");
+  });
+
+  test("an explicitly empty ePhone list URL stays empty", () => {
+    const transApis = [
+      { apiSlug: "ePhoneAI", apiType: OPT_TRANS_EPHONEAI, modelListUrl: "" },
+    ];
+
+    expect(normalizeApiModelListUrls(transApis)).toBe(transApis);
   });
 });
