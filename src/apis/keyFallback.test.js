@@ -10,6 +10,7 @@ import {
   needsKeyFallback,
   resolveKeyFallbackSetting,
 } from "./keyFallback";
+import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "./textFormat";
 import { kissLog } from "../libs/log";
 import {
   DEFAULT_API_LIST,
@@ -244,5 +245,70 @@ describe("Google 2 plain-text adaptation", () => {
         DEFAULT_API_SETTING
       )
     ).toEqual({ trText: '"你好"\n世界', srLang: "en", isSame: false });
+  });
+});
+
+// 整頁翻譯送來的是已序列化的 HTML（文字已跳脫、標籤換成佔位符），譯文會寫回 innerHTML。
+// 這時再跳脫一次，Google 只會還原一層，解碼後網頁上原本是文字的 <b> 就變成真的標籤。
+describe("Google 2 adaptation for serialized HTML", () => {
+  const serialized = "Use &lt;b&gt;bold&lt;/b&gt; tags in <i1>this</i1> post.";
+
+  test("sends serialized HTML as is", () => {
+    const params = adaptFallbackParams(
+      { text: serialized, toLang: "zh-TW" },
+      DEFAULT_API_SETTING,
+      TEXT_FORMAT_HTML
+    );
+
+    expect(params.text).toBe(serialized);
+    expect(params.apiSetting).toBe(DEFAULT_API_SETTING);
+  });
+
+  test("keeps escaped tags escaped in the result", () => {
+    expect(
+      adaptFallbackResult(
+        { trText: "使用 &lt;b&gt;粗體&lt;/b&gt; 標籤", srLang: "en" },
+        DEFAULT_API_SETTING,
+        TEXT_FORMAT_HTML
+      )
+    ).toEqual({ trText: "使用 &lt;b&gt;粗體&lt;/b&gt; 標籤", srLang: "en" });
+  });
+
+  test("keeps escaped tags escaped in stream chunks", () => {
+    const onStreamChunk = jest.fn();
+    const params = adaptFallbackParams(
+      { text: serialized, onStreamChunk },
+      DEFAULT_API_SETTING,
+      TEXT_FORMAT_HTML
+    );
+
+    params.onStreamChunk({
+      id: 0,
+      text: ["&lt;y 之後", "en"],
+      isComplete: true,
+    });
+
+    expect(onStreamChunk).toHaveBeenCalledWith({
+      id: 0,
+      text: ["&lt;y 之後", "en"],
+      isComplete: true,
+    });
+  });
+
+  test("still converts plain text when asked explicitly", () => {
+    expect(
+      adaptFallbackParams(
+        { text: "x<y" },
+        DEFAULT_API_SETTING,
+        TEXT_FORMAT_TEXT
+      ).text
+    ).toBe("x&lt;y");
+    expect(
+      adaptFallbackResult(
+        { trText: "x&lt;y" },
+        DEFAULT_API_SETTING,
+        TEXT_FORMAT_TEXT
+      ).trText
+    ).toBe("x<y");
   });
 });

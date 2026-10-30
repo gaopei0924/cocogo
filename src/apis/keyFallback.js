@@ -18,6 +18,7 @@ import {
 } from "../config";
 import { fromGoogle2Text, toGoogle2Text } from "../libs/google2Text";
 import { kissLog } from "../libs/log";
+import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "./textFormat";
 
 // 本機或使用者自訂的 AI 服務不一定需要金鑰
 const KEY_OPTIONAL_AI_TYPES = new Set([
@@ -98,21 +99,23 @@ export const resolveKeyFallbackSetting = (apiSetting) => {
   return DEFAULT_API_SETTING;
 };
 
-// 呼叫端是照原服務（純文字）準備內容的；Google 2 走 translateHtml，
-// 要比照劃詞框直接選 Google 2 時的做法：送出前跳脫 HTML、保留換行，收到後再還原
+// Google 2 走 translateHtml。純文字要比照劃詞框直接選 Google 2 時的做法：送出前跳脫 HTML、保留換行，收到後再還原。
+// 已序列化的 HTML（整頁翻譯）本來就是 translateHtml 要的格式，比照直接選 Google 2 的整頁翻譯原樣送出、原樣交回：
+// 再跳脫一次的話，Google 只會還原一層，解碼後網頁上當成文字顯示的 <b> 就變成真的標籤寫進 innerHTML
 const isGoogle2 = (apiSetting) => apiSetting?.apiType === OPT_TRANS_GOOGLE_2;
 
-const decodeText = (text, apiSetting) =>
-  isGoogle2(apiSetting) && typeof text === "string"
-    ? fromGoogle2Text(text)
-    : text;
+const needsPlainTextConversion = (apiSetting, textFormat) =>
+  isGoogle2(apiSetting) && textFormat !== TEXT_FORMAT_HTML;
 
-const decodeChunkText = (text, apiSetting) => {
+const decodeText = (text) =>
+  typeof text === "string" ? fromGoogle2Text(text) : text;
+
+const decodeChunkText = (text) => {
   if (Array.isArray(text)) {
     const [trText, ...rest] = text;
-    return [decodeText(trText, apiSetting), ...rest];
+    return [decodeText(trText), ...rest];
   }
-  return decodeText(text, apiSetting);
+  return decodeText(text);
 };
 
 /**
@@ -120,35 +123,42 @@ const decodeChunkText = (text, apiSetting) => {
  *
  * @param {Object} params apiTranslate 的原始參數
  * @param {Object} fallbackSetting 備援服務設定
+ * @param {string} [textFormat="text"] text 的格式（TEXT_FORMAT_TEXT 或 TEXT_FORMAT_HTML）
  * @returns {Object} 新的參數物件
  */
-export const adaptFallbackParams = (params, fallbackSetting) => {
+export const adaptFallbackParams = (
+  params,
+  fallbackSetting,
+  textFormat = TEXT_FORMAT_TEXT
+) => {
   const { text, onStreamChunk } = params;
+  const convert = needsPlainTextConversion(fallbackSetting, textFormat);
   return {
     ...params,
     apiSetting: fallbackSetting,
     text:
-      isGoogle2(fallbackSetting) && typeof text === "string" && text
-        ? toGoogle2Text(text)
-        : text,
-    onStreamChunk: onStreamChunk
-      ? (chunk) =>
-          onStreamChunk({
-            ...chunk,
-            text: decodeChunkText(chunk.text, fallbackSetting),
-          })
-      : onStreamChunk,
+      convert && typeof text === "string" && text ? toGoogle2Text(text) : text,
+    onStreamChunk:
+      onStreamChunk && convert
+        ? (chunk) =>
+            onStreamChunk({ ...chunk, text: decodeChunkText(chunk.text) })
+        : onStreamChunk,
   };
 };
 
 /**
- * 把備援服務的翻譯結果還原成呼叫端預期的純文字。
+ * 把備援服務的翻譯結果還原成呼叫端預期的格式（純文字才需要解碼）。
  *
  * @param {Object} result apiTranslate 的結果
  * @param {Object} fallbackSetting 備援服務設定
+ * @param {string} [textFormat="text"] text 的格式（TEXT_FORMAT_TEXT 或 TEXT_FORMAT_HTML）
  * @returns {Object} 新的結果物件
  */
-export const adaptFallbackResult = (result, fallbackSetting) => ({
-  ...result,
-  trText: decodeText(result.trText, fallbackSetting),
-});
+export const adaptFallbackResult = (
+  result,
+  fallbackSetting,
+  textFormat = TEXT_FORMAT_TEXT
+) =>
+  needsPlainTextConversion(fallbackSetting, textFormat)
+    ? { ...result, trText: decodeText(result.trText) }
+    : result;

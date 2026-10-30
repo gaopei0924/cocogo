@@ -13,8 +13,9 @@ const LEGACY_STREAM_ERROR_RE = /HTTP error! status: (\d{3})/;
 // 停用或不存在的模型，服務商會回 400 或 404
 const MODEL_ERROR_STATUSES = new Set([400, 404]);
 
-// 404 只要提到模型就足以判斷；400 涵蓋的錯誤太廣，必須是明確的「模型不存在／已停用」字樣
-const MODEL_MENTION_RE = /model|模型/i;
+// 只認明確的「模型不存在／已停用」字樣。404 不能只看有沒有提到模型：
+// OpenRouter 的隱私設定擋掉免費模型、供應商路由排除所有供應商，也都回 404 且提到 model，
+// 誤判成模型停用會蓋掉服務商真正的原因（例如要去哪個設定頁調整）
 const MODEL_GONE_PATTERNS = [
   /model_not_found/i,
   /model[\s\S]{0,120}?(?:does not exist|doesn't exist|not exist|not found|deprecated|decommissioned|discontinued|retired|no longer (?:available|supported))/i,
@@ -22,6 +23,13 @@ const MODEL_GONE_PATTERNS = [
   /not a valid model/i,
   /模型[\s\S]{0,20}?(?:不存在|已下线|已下線|已停用|已下架)/,
 ];
+
+// 只有 404 才認得的寫法（還要同時提到模型）：Anthropic 的 not_found_error 只寫「model: <名稱>」
+const MODEL_MENTION_RE = /model|模型/i;
+const MODEL_NOT_FOUND_404_PATTERNS = [/not_found_error/i, /\bis not found\b/i];
+
+// 附在提示後面的服務商原始訊息上限，太長會把提示擠到看不見
+export const PROVIDER_MESSAGE_MAX_LENGTH = 200;
 
 /**
  * 讀取失敗回應的內容：能解析成 JSON 就回傳物件，否則回傳原始文字。
@@ -87,6 +95,9 @@ export const parseHttpError = (error) => {
   return legacy ? { status: Number(legacy[1]), response: "" } : null;
 };
 
+const matchesAny = (patterns, body) =>
+  patterns.some((pattern) => pattern.test(body));
+
 const stringifyBody = (response) => {
   if (typeof response === "string") {
     return response;
@@ -110,8 +121,41 @@ export const isModelUnavailableError = (detail) => {
   }
 
   const body = stringifyBody(detail.response);
-  if (detail.status === 404) {
-    return MODEL_MENTION_RE.test(body);
+  if (matchesAny(MODEL_GONE_PATTERNS, body)) {
+    return true;
   }
-  return MODEL_GONE_PATTERNS.some((pattern) => pattern.test(body));
+  return (
+    detail.status === 404 &&
+    MODEL_MENTION_RE.test(body) &&
+    matchesAny(MODEL_NOT_FOUND_404_PATTERNS, body)
+  );
+};
+
+// 各家錯誤訊息放的位置：OpenAI／Anthropic／Gemini／OpenRouter 在 error.message，
+// SiliconFlow 在 message，Ollama 的 error 直接是字串，也有服務直接回純文字
+const pickProviderMessage = (response) => {
+  if (typeof response === "string") {
+    return response;
+  }
+  if (typeof response?.error === "string") {
+    return response.error;
+  }
+  return response?.error?.message ?? response?.message;
+};
+
+/**
+ * 取出服務商回應裡給人看的錯誤訊息，壓成一行並限制長度；找不到時回傳空字串。
+ *
+ * @param {*} response parseHttpError 讀回的回應內容
+ * @returns {string} 服務商的錯誤訊息
+ */
+export const extractProviderMessage = (response) => {
+  const message = pickProviderMessage(response);
+  if (typeof message !== "string") {
+    return "";
+  }
+  const text = message.replace(/\s+/g, " ").trim();
+  return text.length > PROVIDER_MESSAGE_MAX_LENGTH
+    ? `${text.slice(0, PROVIDER_MESSAGE_MAX_LENGTH - 1)}…`
+    : text;
 };

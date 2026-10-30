@@ -1,5 +1,7 @@
 import {
+  PROVIDER_MESSAGE_MAX_LENGTH,
   createHttpError,
+  extractProviderMessage,
   isModelUnavailableError,
   parseHttpError,
 } from "./httpError";
@@ -181,6 +183,46 @@ describe("isModelUnavailableError", () => {
       },
     ],
     ["a 404 without any model mention", 404, "Not Found"],
+    // OpenRouter：帳號隱私設定擋掉免費模型，要去設定頁調整，不是模型停用
+    [
+      "an OpenRouter data-policy block",
+      404,
+      {
+        error: {
+          message:
+            "No endpoints found matching your data policy (Free model publication). Configure: https://openrouter.ai/settings/privacy",
+          code: 404,
+        },
+      },
+    ],
+    // OpenRouter：供應商路由排除了所有供應商
+    [
+      "an OpenRouter provider-routing miss",
+      404,
+      {
+        error: {
+          message: "No allowed providers are available for the selected model.",
+          code: 404,
+        },
+      },
+    ],
+    [
+      "an Anthropic 404 for a wrong endpoint",
+      404,
+      {
+        type: "error",
+        error: { type: "not_found_error", message: "Not Found" },
+      },
+    ],
+    [
+      "a 404 that only mentions models in passing",
+      404,
+      {
+        error: {
+          message: "Route /v2/chat is not available for this model tier",
+        },
+      },
+    ],
     [
       "an invalid key that mentions the model",
       401,
@@ -195,5 +237,46 @@ describe("isModelUnavailableError", () => {
   test("ignores a missing error detail", () => {
     expect(isModelUnavailableError(null)).toBe(false);
     expect(isModelUnavailableError(undefined)).toBe(false);
+  });
+});
+
+describe("extractProviderMessage", () => {
+  test.each([
+    [
+      "OpenAI-style error.message",
+      { error: { message: "The model `gpt-5.5` does not exist", code: "x" } },
+      "The model `gpt-5.5` does not exist",
+    ],
+    [
+      "a top-level message",
+      { code: 20012, message: "Model does not exist." },
+      "Model does not exist.",
+    ],
+    [
+      "a string error field",
+      { error: 'model "llama3.1" not found' },
+      'model "llama3.1" not found',
+    ],
+    ["a plain-text body", "  upstream\n  exploded ", "upstream exploded"],
+  ])("reads %s", (_, response, expected) => {
+    expect(extractProviderMessage(response)).toBe(expected);
+  });
+
+  test.each([
+    ["an empty body", ""],
+    ["a missing body", undefined],
+    ["a body without a message", { error: { code: 404 } }],
+    ["a non-string message", { error: { message: { nested: true } } }],
+  ])("returns an empty string for %s", (_, response) => {
+    expect(extractProviderMessage(response)).toBe("");
+  });
+
+  test("cuts a long message to a readable length", () => {
+    const message = extractProviderMessage({
+      error: { message: "x".repeat(500) },
+    });
+
+    expect(message).toHaveLength(PROVIDER_MESSAGE_MAX_LENGTH);
+    expect(message.endsWith("…")).toBe(true);
   });
 });

@@ -59,6 +59,7 @@ jest.mock("./trans", () => ({
 }));
 
 import { apiDict, apiTranslate } from "./index";
+import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "./textFormat";
 import { handleDict, handleTranslate } from "./trans";
 import { fnPolyfill } from "../libs/fetch";
 import { withTimeout } from "../libs/utils";
@@ -594,6 +595,75 @@ describe("apiTranslate without an API key", () => {
     expect(queueKey.startsWith("openai_keyless_")).toBe(true);
     expect(addTask.mock.calls[0][1].apiSetting.apiType).toBe(OPT_TRANS_OPENAI);
   });
+
+  // 整頁翻譯送的是已序列化的 HTML，不能再跳脫一次，也不能把譯文的實體解碼，
+  // 否則網頁上當成文字顯示的 <b> 會變成真的標籤寫進 innerHTML
+  test("passes serialized page HTML through untouched", async () => {
+    const serialized =
+      "Use &lt;b&gt;bold&lt;/b&gt; tags for <i1>emphasis</i1>.";
+    addTask.mockResolvedValueOnce([
+      "使用 &lt;b&gt;粗體&lt;/b&gt; 標籤來<i1>強調</i1>。",
+      "en",
+    ]);
+    const onStreamChunk = jest.fn();
+
+    const result = await apiTranslate({
+      text: serialized,
+      fromLang: "auto",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi(),
+      useCache: false,
+      onStreamChunk,
+      textFormat: TEXT_FORMAT_HTML,
+    });
+
+    const [requestText, args] = addTask.mock.calls[0];
+    expect(requestText).toBe(serialized);
+    expect(args.apiSetting).toBe(DEFAULT_API_SETTING);
+    expect(result.trText).toBe(
+      "使用 &lt;b&gt;粗體&lt;/b&gt; 標籤來<i1>強調</i1>。"
+    );
+
+    args.onStreamChunk({ id: 0, text: "&lt;y", isComplete: false });
+    expect(onStreamChunk).toHaveBeenCalledWith({
+      id: 0,
+      text: "&lt;y",
+      isComplete: false,
+    });
+  });
+
+  test("treats text as plain text unless told otherwise", async () => {
+    addTask.mockResolvedValueOnce(["x&lt;y", "en"]);
+
+    const result = await apiTranslate({
+      text: "x<y",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi(),
+      useCache: false,
+      textFormat: TEXT_FORMAT_TEXT,
+    });
+
+    expect(addTask.mock.calls[0][0]).toBe("x&lt;y");
+    expect(result.trText).toBe("x<y");
+  });
+
+  test.each([["markdown"], [null], [42]])(
+    "rejects an unknown text format (%p)",
+    async (textFormat) => {
+      await expect(
+        apiTranslate({
+          text: "hello",
+          fromLang: "en",
+          toLang: "zh-TW",
+          apiSetting: keylessOpenAi(),
+          useCache: false,
+          textFormat,
+        })
+      ).rejects.toThrow("Unsupported text format");
+      expect(addTask).not.toHaveBeenCalled();
+    }
+  );
 
   test("keeps using a service that has a key", async () => {
     addTask.mockResolvedValueOnce(["譯文", ""]);

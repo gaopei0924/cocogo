@@ -3709,6 +3709,13 @@ export const I18N = {
     ja: `モデル {model} は提供終了したか、存在しません。設定 > API設定 で別のモデルを選択してください。`,
     ko: `모델 {model}은(는) 지원이 종료되었거나 존재하지 않습니다. 설정 > API 설정에서 다른 모델을 선택하세요.`,
   },
+  model_unavailable_detail: {
+    zh: `（服务商返回：{detail}）`,
+    en: ` (Provider message: {detail})`,
+    zh_TW: `（服務商訊息：{detail}）`,
+    ja: `（プロバイダーのメッセージ：{detail}）`,
+    ko: ` (제공업체 메시지: {detail})`,
+  },
 };
 
 export const newI18n = (lang) => (key) => I18N[key]?.[lang] || "";

@@ -41,6 +41,7 @@ import {
   adaptFallbackResult,
   resolveKeyFallbackSetting,
 } from "./keyFallback";
+import { TEXT_FORMAT_TEXT, TEXT_FORMATS } from "./textFormat";
 
 const PROMPT_CACHE_SALT = "prompt-cache";
 const PROMPT_CACHE_SCOPE_BATCH = "batch";
@@ -532,7 +533,7 @@ const apiBuiltinAITranslate = async ({ text, from, to, apiSetting }) => {
 };
 
 /**
- * 實際執行翻譯：快取、批次佇列與串流輸出（參數同 apiTranslate，不含 fallbackOnMissingKey）。
+ * 實際執行翻譯：快取、批次佇列與串流輸出（參數同 apiTranslate，不含 fallbackOnMissingKey 與 textFormat）。
  */
 const translateWithApi = async ({
   text,
@@ -720,12 +721,18 @@ const translateWithApi = async ({
  * @param {boolean} params.usePool 是否应用限制连接池 (默认 true)
  * @param {AbortSignal} params.signal AbortController 传导的取消控制信号
  * @param {boolean} params.fallbackOnMissingKey 選用的服務缺少 API 金鑰時改用免金鑰的預設服務（預設 true；設定頁的測試按鈕應關閉）
+ * @param {string} params.textFormat text 的格式：純文字 "text"（預設）或整頁翻譯序列化後的 "html"，決定改用備援服務時要不要跳脫 HTML
  * @returns {Promise<Object>} 最终解析出的翻译响应数据 (trText, srLang, srCode, isSame)
  */
 export const apiTranslate = async ({
   fallbackOnMissingKey = true,
+  textFormat = TEXT_FORMAT_TEXT,
   ...params
 }) => {
+  if (!TEXT_FORMATS.has(textFormat)) {
+    throw new Error(`Unsupported text format: ${String(textFormat)}`);
+  }
+
   const { apiSetting = DEFAULT_API_SETTING } = params;
   const fallbackSetting = fallbackOnMissingKey
     ? resolveKeyFallbackSetting(apiSetting)
@@ -736,9 +743,9 @@ export const apiTranslate = async ({
 
   // 新安裝還沒填金鑰時改用免金鑰的預設服務，避免懸停翻譯一直跳錯誤（不改動已儲存的設定）
   const result = await translateWithApi(
-    adaptFallbackParams(params, fallbackSetting)
+    adaptFallbackParams(params, fallbackSetting, textFormat)
   );
-  return adaptFallbackResult(result, fallbackSetting);
+  return adaptFallbackResult(result, fallbackSetting, textFormat);
 };
 
 /**

@@ -33,6 +33,7 @@ import { clearFetchPool } from "./pool";
 import { debounce, scheduleIdle, genEventName, parseAITerms } from "./utils";
 import { escapeHTML } from "./html";
 import { apiTranslate } from "../apis";
+import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "../apis/textFormat";
 import { kissLog } from "./log";
 import { clearAllBatchQueue } from "./batchQueue";
 import { genTextClass } from "./style";
@@ -2162,7 +2163,13 @@ export class Translator {
 
       // 2. 发起真实的翻译网络请求
       const { trText: translatedText, isSame: isSameLang } =
-        await this.#translateFetch(processedString, deLang, onStreamChunk);
+        await this.#translateFetch(
+          processedString,
+          deLang,
+          onStreamChunk,
+          // 序列化後是 HTML（文字已跳脫），改用 Google 2 備援時不能再跳脫一次
+          TEXT_FORMAT_HTML
+        );
 
       // 请求完成后，立刻注销多余的 RAF 定时监听器，防止内存泄漏
       if (rafId) {
@@ -2625,7 +2632,12 @@ overflow-wrap: anywhere !important;`;
   }
 
   // 发起翻译请求
-  #translateFetch(text, deLang = "", onStreamChunk = null) {
+  #translateFetch(
+    text,
+    deLang = "",
+    onStreamChunk = null,
+    textFormat = TEXT_FORMAT_TEXT
+  ) {
     const { toLang, transStartHook } = this.#rule;
     const fromLang = deLang || this.#rule.fromLang;
     const rawApiSetting = { ...this.#apiSetting };
@@ -2669,7 +2681,7 @@ overflow-wrap: anywhere !important;`;
       }
     }
 
-    return apiTranslate(args);
+    return apiTranslate({ ...args, textFormat });
   }
 
   // 查找指定节点下所有译文节点
@@ -3187,7 +3199,12 @@ overflow-wrap: anywhere !important;`;
         const safeApiTranslate = (params = {}) => {
           const slug = params?.apiSetting?.apiSlug;
           const apiSetting = (slug && realApisMap.get(slug)) || realApiSetting;
-          return apiTranslate({ ...params, apiSetting });
+          // 不知道腳本會怎麼放譯文，預設當成 HTML、不解碼實體（與直接選 Google 2 相同）；腳本可自行傳 textFormat
+          return apiTranslate({
+            textFormat: TEXT_FORMAT_HTML,
+            ...params,
+            apiSetting,
+          });
         };
         interpreter.import({
           KT: {
