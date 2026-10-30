@@ -222,6 +222,11 @@ export const API_SPE_TYPES = {
   ]),
   // 官方推荐/赞助商的翻译服务
   sponsors: new Set([OPT_TRANS_EPHONEAI]),
+  // 目前無法使用的引擎：不出現在「新增」選單；已存的設定保留，設定頁標示無法使用
+  // - 騰訊 Transmart：憑證 2026-10-11 過期遭瀏覽器擋下，而且 zh-TW 會被轉成簡體
+  // - OpenCodeGo：請求缺 x-opencode-session header，一律回 400；Go 方案是給
+  //   coding agent 用的，拿來翻譯有違反使用條款的疑慮
+  unavailable: new Set([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO]),
   // 暗黑模式下图标反色
   darkIcon: new Set([
     OPT_TRANS_SILICONFLOW,
@@ -236,6 +241,11 @@ export const API_SPE_TYPES = {
     OPT_TRANS_OPENROUTER,
   ]),
 };
+
+// 「新增翻譯服務」選單可選的引擎：排除目前無法使用的引擎，其餘維持原順序
+export const OPT_ADDABLE_TRANS_TYPES = OPT_ALL_TRANS_TYPES.filter(
+  (apiType) => !API_SPE_TYPES.unavailable.has(apiType)
+);
 
 // REVIEW: 思考模式参数映射：定义各 API 的思考开关和强度参数。
 // 这里的设计可以将 AI 推理模型的“思考过程”(Reasoning Effort) 与普通参数解耦，支持可视化调节。
@@ -895,6 +905,12 @@ export const KEYLESS_MODEL_LIST_URLS = {
   },
 };
 
+// 無法使用的引擎在新安裝時預設停用並排到最後，不會出現在各處的服務選單
+const unavailableApiOpts = {
+  isDisabled: true,
+  sortOrder: 999,
+};
+
 // AI 翻译接口默认参数
 const defaultAiApiOpts = {
   useBatchFetch: true, // 是否启用聚合发送请求
@@ -933,6 +949,7 @@ const defaultApiOpts = {
   [OPT_TRANS_TENCENT]: {
     ...defaultApi,
     useBatchFetch: true,
+    ...unavailableApiOpts,
   },
   [OPT_TRANS_VOLCENGINE]: {
     ...defaultApi,
@@ -959,6 +976,7 @@ const defaultApiOpts = {
     modelListUrl: "https://opencode.ai/inference/go/v1/models",
     model: "deepseek-v4-flash",
     ...defaultAiApiOpts,
+    ...unavailableApiOpts,
   },
   [OPT_TRANS_SILICONFLOW]: {
     ...defaultApi,

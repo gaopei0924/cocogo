@@ -195,3 +195,43 @@ describe("THINKING_PARAM_MAP", () => {
   });
 });
 
+
+describe("unavailable engines", () => {
+  test.each([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO])(
+    "%s is marked unavailable and cannot be added",
+    (apiType) => {
+      expect(API_SPE_TYPES.unavailable.has(apiType)).toBe(true);
+      expect(OPT_ADDABLE_TRANS_TYPES).not.toContain(apiType);
+    }
+  );
+
+  test("every other engine can still be added, in the original order", () => {
+    expect(OPT_ADDABLE_TRANS_TYPES).toEqual(
+      OPT_ALL_TRANS_TYPES.filter(
+        (apiType) =>
+          apiType !== OPT_TRANS_TENCENT && apiType !== OPT_TRANS_OPENCODEGO
+      )
+    );
+  });
+
+  test("built-in defaults keep the entries so stored settings still resolve", () => {
+    expect(defaultOf(OPT_TRANS_TENCENT)).toBeDefined();
+    expect(defaultOf(OPT_TRANS_OPENCODEGO).url).toBe(
+      "https://opencode.ai/zen/go/v1/chat/completions"
+    );
+  });
+
+  test.each([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO])(
+    "a new install starts with %s disabled at the bottom",
+    (apiType) => {
+      expect(defaultOf(apiType)).toEqual(
+        expect.objectContaining({ isDisabled: true, sortOrder: 999 })
+      );
+    }
+  );
+
+  test("working engines stay enabled by default", () => {
+    expect(defaultOf(OPT_TRANS_GOOGLE_2).isDisabled).toBe(false);
+    expect(defaultOf(OPT_TRANS_OPENAI).isDisabled).toBe(false);
+  });
+});

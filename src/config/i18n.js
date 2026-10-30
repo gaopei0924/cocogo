@@ -3701,6 +3701,28 @@ export const I18N = {
     ja: `閉じる`,
     ko: `닫기`,
   },
+  // ---- pkg/config ----
+  engine_unavailable: {
+    zh: `目前无法使用`,
+    en: `Unavailable`,
+    zh_TW: `目前無法使用`,
+    ja: `現在利用できません`,
+    ko: `현재 사용할 수 없음`,
+  },
+  engine_unavailable_tencent: {
+    zh: `腾讯翻译君的服务器证书已过期，浏览器会拦截连接，而且繁体中文会被转成简体，因此目前无法使用。已保存的设置不会删除，建议改用其他翻译服务。`,
+    en: `Tencent Transmart is currently unavailable: its server certificate has expired, so the browser blocks the connection, and Traditional Chinese comes back as Simplified. Your saved settings are kept; please switch to another translation service.`,
+    zh_TW: `騰訊翻譯君的伺服器憑證已過期，瀏覽器會擋下連線，而且繁體中文會被轉成簡體，所以目前無法使用。已儲存的設定不會刪除，建議改用其他翻譯服務。`,
+    ja: `Tencent Transmart は現在利用できません。サーバー証明書の期限が切れているためブラウザが接続をブロックし、繁体字中国語も簡体字で返されます。保存済みの設定は削除されません。ほかの翻訳サービスをご利用ください。`,
+    ko: `Tencent Transmart는 현재 사용할 수 없습니다. 서버 인증서가 만료되어 브라우저가 연결을 차단하며, 번체 중국어도 간체로 반환됩니다. 저장된 설정은 삭제되지 않으니 다른 번역 서비스를 사용해 주세요.`,
+  },
+  engine_unavailable_opencodego: {
+    zh: `OpenCode Go 的请求缺少必需的会话请求头，目前每次都会失败。另外，Go 套餐是为编程代理设计的，用来翻译网页或书籍可能违反其使用条款。已保存的设置不会删除，建议改用其他翻译服务。`,
+    en: `OpenCode Go is currently unavailable: requests are missing a required session header and always fail. Its Go plan is also meant for coding agents, so using it to translate pages or books may break its terms of use. Your saved settings are kept; please switch to another translation service.`,
+    zh_TW: `OpenCode Go 的請求少了必要的工作階段標頭，目前每次都會失敗。另外，Go 方案是為程式開發代理設計的，拿來翻譯網頁或書籍可能違反它的使用條款。已儲存的設定不會刪除，建議改用其他翻譯服務。`,
+    ja: `OpenCode Go は現在利用できません。必須のセッションヘッダーがないため、リクエストは毎回失敗します。また Go プランはコーディングエージェント向けのため、ページや書籍の翻訳に使うと利用規約に違反するおそれがあります。保存済みの設定は削除されません。ほかの翻訳サービスをご利用ください。`,
+    ko: `OpenCode Go는 현재 사용할 수 없습니다. 필수 세션 헤더가 없어 요청이 매번 실패합니다. 또한 Go 요금제는 코딩 에이전트용이라 페이지나 책 번역에 사용하면 이용 약관을 위반할 수 있습니다. 저장된 설정은 삭제되지 않으니 다른 번역 서비스를 사용해 주세요.`,
+  },
 };
 
 export const newI18n = (lang) => (key) => I18N[key]?.[lang] || "";

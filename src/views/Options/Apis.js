@@ -25,6 +25,7 @@ import DeleteIcon from "@mui/icons-material/Delete";
 import BlockIcon from "@mui/icons-material/Block";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
 import Alert from "@mui/material/Alert";
+import Chip from "@mui/material/Chip";
 import Menu from "@mui/material/Menu";
 import List from "@mui/material/List";
 import ListItem from "@mui/material/ListItem";
@@ -80,7 +81,7 @@ import {
   DEFAULT_BATCH_SIZE,
   DEFAULT_BATCH_LENGTH,
   DEFAULT_CONTEXT_SIZE,
-  OPT_ALL_TRANS_TYPES,
+  OPT_ADDABLE_TRANS_TYPES,
   OPT_LANGS_LIST,
   API_SPE_TYPES,
   BUILTIN_STONES,
@@ -141,6 +142,14 @@ const API_ICON_FILES = {
   [OPT_TRANS_OLLAMA]: "Ollama.svg",
   [OPT_TRANS_OPENROUTER]: "OpenRouter.svg",
 };
+
+// 無法使用的引擎在詳細設定頂端顯示的原因說明
+const UNAVAILABLE_NOTICE_KEYS = {
+  [OPT_TRANS_TENCENT]: "engine_unavailable_tencent",
+  [OPT_TRANS_OPENCODEGO]: "engine_unavailable_opencodego",
+};
+
+const isUnavailableApi = (apiType) => API_SPE_TYPES.unavailable.has(apiType);
 
 function getApiIconSrc(apiType) {
   const iconFile = API_ICON_FILES[apiType];
@@ -574,6 +583,11 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
 
   return (
     <Stack spacing={3}>
+      {isUnavailableApi(apiType) && (
+        <Alert severity="warning">
+          {i18n(UNAVAILABLE_NOTICE_KEYS[apiType] || "engine_unavailable")}
+        </Alert>
+      )}
       <Box>
         <Grid container spacing={2} columns={12}>
           <Grid item xs={12} sm={12} md={6} lg={3}>
@@ -1322,6 +1336,7 @@ function ApiListItem({
   onDrop,
   onDragEnd,
 }) {
+  const i18n = useI18n();
   const handleContentClick = (event) => {
     if (bulkMode) {
       onCheck(event, api.apiSlug);
@@ -1412,6 +1427,15 @@ function ApiListItem({
         >
           {api.apiName || api.apiType}
         </Typography>
+        {isUnavailableApi(api.apiType) && (
+          <Chip
+            size="small"
+            color="warning"
+            variant="outlined"
+            label={i18n("engine_unavailable")}
+            sx={{ flex: "0 0 auto" }}
+          />
+        )}
       </ListItemButton>
     </ListItem>
   );
@@ -1442,9 +1466,10 @@ export default function Apis() {
   const [dragOverApiSlug, setDragOverApiSlug] = useState("");
   const detailPanelRef = useRef(null);
 
+  // 目前無法使用的引擎不提供新增；已存在的項目仍會出現在清單中
   const apiTypes = useMemo(
     () =>
-      OPT_ALL_TRANS_TYPES.map((type) => ({
+      OPT_ADDABLE_TRANS_TYPES.map((type) => ({
         type,
         label: type,
       })),

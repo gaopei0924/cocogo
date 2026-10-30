@@ -2,7 +2,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { Simulate } from "react-dom/test-utils";
 import Apis from "./Apis";
-import { OPT_TRANS_OLLAMA, OPT_TRANS_OPENAI } from "../../config";
+import {
+  OPT_TRANS_OLLAMA,
+  OPT_TRANS_OPENAI,
+  OPT_TRANS_OPENCODEGO,
+  OPT_TRANS_TENCENT,
+} from "../../config";
 import { fetchModelList } from "../../libs/modelList";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,14 +105,18 @@ async function flushEffects() {
   });
 }
 
-async function renderApis(api = createApi(), update = jest.fn()) {
+async function renderApis(
+  api = createApi(),
+  update = jest.fn(),
+  { transApis = [api], addApi = jest.fn() } = {}
+) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
 
   useApiList.mockReturnValue({
-    transApis: [api],
-    addApi: jest.fn(),
+    transApis,
+    addApi,
     deleteApi: jest.fn(),
     deleteApis: jest.fn(),
     pinApis: jest.fn(),
@@ -131,6 +140,7 @@ async function renderApis(api = createApi(), update = jest.fn()) {
   return {
     container,
     update,
+    addApi,
     unmount: () => {
       act(() => root.unmount());
       container.remove();
@@ -304,6 +314,73 @@ describe("Apis model list", () => {
 
     expect(modelInput.getAttribute("aria-invalid")).toBe("false");
     expect(view.container.textContent).not.toContain("model_list_fetch_failed");
+
+    view.unmount();
+  });
+});
+
+function getButton(container, text) {
+  const button = Array.from(container.querySelectorAll("button")).find(
+    (item) => item.textContent === text
+  );
+  if (!button) {
+    throw new Error(`Unable to find button ${text}`);
+  }
+  return button;
+}
+
+describe("Apis unavailable engines", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  test("the add menu hides engines that cannot work", async () => {
+    const view = await renderApis();
+
+    await act(async () => {
+      Simulate.click(getButton(view.container, "add"));
+    });
+
+    const items = Array.from(
+      document.body.querySelectorAll('[role="menuitem"]')
+    ).map((item) => item.textContent);
+
+    expect(items).toContain(OPT_TRANS_OPENAI);
+    expect(items).toContain(OPT_TRANS_OLLAMA);
+    expect(items).not.toContain(OPT_TRANS_TENCENT);
+    expect(items).not.toContain(OPT_TRANS_OPENCODEGO);
+
+    view.unmount();
+  });
+
+  test.each([
+    [OPT_TRANS_TENCENT, "engine_unavailable_tencent"],
+    [OPT_TRANS_OPENCODEGO, "engine_unavailable_opencodego"],
+  ])(
+    "an existing %s entry stays editable but is labelled unavailable",
+    async (apiType, noticeKey) => {
+      const api = createApi({
+        apiSlug: apiType,
+        apiName: apiType,
+        apiType,
+      });
+      const view = await renderApis(api);
+
+      expect(view.container.textContent).toContain("engine_unavailable");
+      expect(view.container.textContent).toContain(noticeKey);
+      expect(view.container.querySelector('input[name="apiName"]').value).toBe(
+        apiType
+      );
+
+      view.unmount();
+    }
+  );
+
+  test("working engines carry no unavailable label", async () => {
+    const view = await renderApis();
+
+    expect(view.container.textContent).not.toContain("engine_unavailable");
 
     view.unmount();
   });
