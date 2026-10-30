@@ -4488,6 +4488,13 @@ export const I18N = {
     ja: `選んだ翻訳サービス（OpenAI、Claude、DeepL など）に API キーが未設定のとき、翻訳するテキストは Google の無料機械翻訳に送られ、翻訳ポップアップには実際に翻訳したサービスが表示されます。オフにすると、キーのないサービスはエラーを表示し、テキストを Google に送りません。入力ボックス翻訳では Google 翻訳に切り替えません。`,
     ko: `선택한 번역 서비스(예: OpenAI, Claude, DeepL)에 API 키가 없으면 번역할 텍스트를 Google 무료 기계 번역으로 보내고, 번역창에 실제로 번역한 서비스를 표시합니다. 끄면 키가 없는 서비스는 오류를 표시하고 텍스트를 Google로 보내지 않습니다. 입력창 번역은 Google 번역으로 바꾸지 않습니다.`,
   },
+  input_trans_missing_key: {
+    zh: `「{name}」还没设置 API 密钥。为了保护你输入的内容，输入框翻译不会改用其他服务；请到设置页填写密钥，或在“输入框翻译”改选其他服务。`,
+    en: `"{name}" has no API key yet. To protect what you type, input box translation won't switch to another service. Add a key in Settings, or pick another service under Input Box Translation.`,
+    zh_TW: `「{name}」還沒設定 API 金鑰。為了保護你輸入的內容，輸入框翻譯不會改用其他服務；請到設定頁填入金鑰，或在「輸入框翻譯」改選其他服務。`,
+    ja: `「{name}」の API キーが未設定です。入力内容を守るため、入力ボックス翻訳はほかのサービスに切り替えません。設定画面でキーを入力するか、「入力ボックス翻訳」で別のサービスを選んでください。`,
+    ko: `"{name}"의 API 키가 아직 설정되지 않았습니다. 입력한 내용을 보호하기 위해 입력창 번역은 다른 서비스로 바꾸지 않습니다. 설정에서 키를 입력하거나 "입력창 번역"에서 다른 서비스를 선택하세요.`,
+  },
 };
 
 /**

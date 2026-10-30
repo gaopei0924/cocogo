@@ -6,7 +6,11 @@ import {
   OPT_INPUT_DOT_DISABLE,
   OPT_INPUT_DOT_MOBILE,
   OPT_TRANS_GOOGLE_2,
+  BRAND_COLOR,
+  SURFACE_DARK,
+  newI18n,
 } from "../config";
+import { needsKeyFallback } from "../apis/keyFallback";
 import { fromGoogle2Text, toGoogle2Text } from "./google2Text";
 import { resolveApiPromptSettings } from "../config/prompt";
 import { isMobile } from "./mobile";
@@ -230,6 +234,67 @@ function removeLoading(loadingId) {
   if (div) div.remove();
 }
 
+// 輸入框旁的提示（例如選用的服務還沒填金鑰）：同時只顯示一則，幾秒後自動消失
+const INPUT_NOTICE_ID = "kiss-input-notice";
+const INPUT_NOTICE_DURATION = 6000; // 毫秒
+const INPUT_NOTICE_GAP = 6; // 與輸入框的距離 (px)
+const INPUT_NOTICE_ROOM = 80; // 輸入框下方剩不到這個高度時改放上方 (px)
+
+function removeInputNotice() {
+  document.getElementById(INPUT_NOTICE_ID)?.remove();
+}
+
+/**
+ * 在輸入框下方（空間不夠時改放上方）顯示一則提示。
+ * 用 textContent 放文字，服務名稱等內容不會被當成 HTML；不攔截滑鼠，不妨礙使用者繼續打字。
+ *
+ * @param {HTMLElement} node 輸入框
+ * @param {string} message 提示文字
+ */
+function showInputNotice(node, message) {
+  removeInputNotice();
+  const rect = node.getBoundingClientRect();
+  const placeAbove = rect.bottom + INPUT_NOTICE_ROOM > window.innerHeight;
+  const vertical = placeAbove
+    ? `bottom: ${Math.max(0, window.innerHeight - rect.top + INPUT_NOTICE_GAP)}px;`
+    : `top: ${rect.bottom + INPUT_NOTICE_GAP}px;`;
+
+  const div = document.createElement("div");
+  div.id = INPUT_NOTICE_ID;
+  div.setAttribute("role", "status");
+  div.textContent = message;
+  div.style.cssText = `
+        position: fixed;
+        ${vertical}
+        left: ${Math.max(8, rect.left)}px;
+        max-width: min(360px, calc(100vw - 16px));
+        padding: 8px 10px;
+        border-radius: 6px;
+        border-left: 3px solid ${BRAND_COLOR};
+        background: ${SURFACE_DARK};
+        color: #fff;
+        font-size: 13px;
+        line-height: 1.5;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+        z-index: 2147483647;
+        pointer-events: none;
+    `;
+  document.body.appendChild(div);
+}
+
+/**
+ * 選用的服務還沒填金鑰時的提示文字。用函式替換，服務名稱裡的 $& 之類字元不會被當成替換語法。
+ *
+ * @param {string} uiLang 介面語言
+ * @param {Object} apiSetting 選用的翻譯服務設定
+ * @returns {string}
+ */
+const formatMissingKeyNotice = (uiLang, apiSetting) =>
+  newI18n(uiLang)("input_trans_missing_key").replace(
+    "{name}",
+    () => apiSetting.apiName?.trim() || apiSetting.apiSlug
+  );
+
 // ==========================================
 // 主类：InputTranslator
 // ==========================================
@@ -245,6 +310,7 @@ export class InputTranslator {
   #floatBtn = null; // 悬浮按钮 DOM
   #resizeObserver = null; // 监听输入框尺寸变化
   #blurTimer = null; // 存储失焦隐藏的定时器 ID
+  #noticeTimer = null; // 輸入框提示自動消失的計時器
 
   // 绑定的事件处理函数
   #boundFocusIn;
@@ -256,12 +322,14 @@ export class InputTranslator {
     transApis = [],
     prompts = [],
     subtitleSetting = {},
+    uiLang,
   } = {}) {
     this.#config = {
       inputRule,
       prompts,
       subtitleSetting,
       transApis,
+      uiLang, // 提示文字的語言；缺少時由 newI18n 落到繁體中文
     };
 
     const { triggerShortcut: initialTriggerShortcut } = this.#config.inputRule;
@@ -336,6 +404,7 @@ export class InputTranslator {
     // 3. 清理 UI 和 观察器
     // [修复问题2-A]：彻底销毁 DOM，防止僵尸状态
     this.removeFloatButton();
+    this.#hideNotice();
 
     if (this.#resizeObserver) {
       this.#resizeObserver.disconnect();
@@ -583,11 +652,22 @@ export class InputTranslator {
       this.#config.subtitleSetting
     );
 
+    // 輸入框裡可能是私人訊息：選用的服務沒填金鑰時不改用 Google 翻譯，
+    // 也不把文字送出去換一個錯誤，直接在輸入框旁說明
+    if (needsKeyFallback(apiSetting)) {
+      this.#showNotice(
+        node,
+        formatMissingKeyNotice(this.#config.uiLang, apiSetting)
+      );
+      return;
+    }
+
     const loadingId = "kiss-loading-" + genEventName();
 
     try {
       addLoading(node, loadingId);
       this.hideFloatButton(); // 翻译期间隐藏按钮
+      this.#hideNotice();
 
       // 调用翻译 API；Google2 是 HTML 接口，輸入框要的是純文字
       const isGoogle2 = apiSetting.apiType === OPT_TRANS_GOOGLE_2;
@@ -596,6 +676,8 @@ export class InputTranslator {
         fromLang,
         toLang,
         apiSetting,
+        // 不論基本設定怎麼選，輸入框翻譯一律不改送其他服務
+        fallbackOnMissingKey: false,
       });
 
       const newText =
@@ -618,11 +700,30 @@ export class InputTranslator {
     }
   }
 
-  updateConfig({ inputRule, transApis, prompts, subtitleSetting }) {
+  // 顯示輸入框旁的提示，幾秒後自動消失；新的提示會取代舊的
+  #showNotice(node, message) {
+    this.#hideNotice();
+    showInputNotice(node, message);
+    this.#noticeTimer = setTimeout(() => {
+      this.#noticeTimer = null;
+      removeInputNotice();
+    }, INPUT_NOTICE_DURATION);
+  }
+
+  #hideNotice() {
+    if (this.#noticeTimer) {
+      clearTimeout(this.#noticeTimer);
+      this.#noticeTimer = null;
+    }
+    removeInputNotice();
+  }
+
+  updateConfig({ inputRule, transApis, prompts, subtitleSetting, uiLang }) {
     const wasEnabled = this.#isEnabled;
     if (wasEnabled) this.disable();
 
     if (inputRule) this.#config.inputRule = inputRule;
+    if (uiLang) this.#config.uiLang = uiLang;
     if (prompts) this.#config.prompts = prompts;
     if (subtitleSetting) {
       this.#config.subtitleSetting = subtitleSetting;
