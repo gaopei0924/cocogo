@@ -609,32 +609,53 @@ browser.commands?.onCommand?.addListener?.((command) => {
 });
 
 /**
+ * 把右鍵選單的指令送到被點擊的分頁（它不一定是目前作用中的分頁）。
+ * 拿不到分頁時（tab 缺少或為 tabs.TAB_ID_NONE）才退回作用中的分頁。
+ * 分頁裡沒有內容腳本（例如瀏覽器內建頁面）時只記錄，不丟出錯誤。
+ * @param {Object} [tab] contextMenus.onClicked 的 tab
+ * @param {string} action 指令
+ * @param {*} [args] 指令參數
+ */
+const sendToClickedTab = async (tab, action, args) => {
+  const tabId = tab?.id;
+  try {
+    if (Number.isInteger(tabId) && tabId >= 0) {
+      await browser.tabs.sendMessage(tabId, { action, args });
+    } else {
+      await sendTabMsg(action, args);
+    }
+  } catch (err) {
+    kissLog("context menu message", err);
+  }
+};
+
+// 右鍵選單項目 → 送給分頁的指令
+const CONTEXT_MENU_ACTIONS = {
+  [CMD_TOGGLE_TRANSLATE]: MSG_TRANS_TOGGLE,
+  [CMD_TOGGLE_TRANSLATE_ONLY]: MSG_TRANS_TOGGLE_ONLY,
+  [CMD_TOGGLE_STYLE]: MSG_TRANS_TOGGLE_STYLE,
+  [CMD_OPEN_TRANBOX]: MSG_OPEN_TRANBOX,
+  [CMD_TOGGLE_TRANBOX]: MSG_TRANSBOX_TOGGLE,
+};
+
+/**
  * 监听全局右键菜单的点击项。
- * 触发时，通过 Chrome 消息管道将对应指令转发给用户所点击页面的前台 Content Script。
+ * 觸發時把對應指令轉發給使用者點擊的那個分頁的 Content Script。
  */
 browser?.contextMenus?.onClicked?.addListener?.(
-  ({ menuItemId, selectionText }) => {
-    switch (menuItemId) {
-      case CMD_TOGGLE_TRANSLATE:
-        sendTabMsg(MSG_TRANS_TOGGLE);
-        break;
-      case CMD_TOGGLE_TRANSLATE_ONLY:
-        sendTabMsg(MSG_TRANS_TOGGLE_ONLY);
-        break;
-      case CMD_TOGGLE_STYLE:
-        sendTabMsg(MSG_TRANS_TOGGLE_STYLE);
-        break;
-      case CMD_OPEN_TRANBOX:
-        sendTabMsg(MSG_OPEN_TRANBOX, { text: selectionText });
-        break;
-      case CMD_TOGGLE_TRANBOX:
-        sendTabMsg(MSG_TRANSBOX_TOGGLE);
-        break;
-      case CMD_OPEN_OPTIONS:
-        browser.runtime.openOptionsPage();
-        break;
-      default:
+  ({ menuItemId, selectionText }, tab) => {
+    if (menuItemId === CMD_OPEN_OPTIONS) {
+      browser.runtime.openOptionsPage();
+      return;
     }
+    const action = CONTEXT_MENU_ACTIONS[menuItemId];
+    if (!action) {
+      return;
+    }
+    // 只有「翻譯所選文字」需要帶上選取的文字
+    const args =
+      menuItemId === CMD_OPEN_TRANBOX ? { text: selectionText } : undefined;
+    sendToClickedTab(tab, action, args);
   }
 );
 
