@@ -23,8 +23,8 @@ import {
 import { resolveApiPromptSettings } from "../config/prompt";
 import { interpreter } from "./interpreter";
 import {
-  RULE_RUNTIME_LOCKED_KEYS,
   pickHookResult,
+  pickRuntimeRulePatch,
   redactApiSetting,
   redactApisMap,
 } from "./ruleSecurity";
@@ -45,9 +45,6 @@ import { injectInternalCss } from "./injector";
 import { isExt } from "./client";
 import { sendBgMsg } from "./msg";
 import { getDocInfo } from "./docInfo";
-
-// 執行期規則更新可能來自網頁（見 libs/ruleSecurity.js），這些欄位一律不接受
-const RUNTIME_LOCKED_RULE_KEYS = new Set(RULE_RUNTIME_LOCKED_KEYS);
 
 /**
  * @class Translator
@@ -3343,16 +3340,15 @@ overflow-wrap: anywhere !important;`;
     let needsRescan = false;
     const oldTransAllnow = this.#transAllnow;
     const oldRootMargin = this.#rootMargin;
-    for (const key in newRule) {
-      // 🔒 腳本與注入 CSS 只能來自啟動時載入的規則；執行期更新可能由網頁發出
-      if (RUNTIME_LOCKED_RULE_KEYS.has(key)) {
-        continue;
-      }
+    // 🔒 執行期更新可能由網頁發出：只套用白名單內、值合法的欄位（見 libs/ruleSecurity.js）。
+    //    腳本、注入 CSS、選擇器等只能來自啟動時從儲存載入的規則。
+    const patch = pickRuntimeRulePatch(newRule);
+    for (const key in patch) {
       if (
         Object.prototype.hasOwnProperty.call(this.#rule, key) &&
-        this.#rule[key] !== newRule[key]
+        this.#rule[key] !== patch[key]
       ) {
-        this.#rule[key] = newRule[key];
+        this.#rule[key] = patch[key];
         if (
           key === "autoScan" ||
           key === "blockSelector" ||
