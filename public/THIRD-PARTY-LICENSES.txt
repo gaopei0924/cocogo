@@ -29,18 +29,19 @@ Source of data: `pnpm licenses list --prod --json`, plus the prebuilt
 Regenerate with: `pnpm licenses:gen` (src/scripts/gen-third-party-licenses.mjs)
 Distinct license identifiers: 18
 Packages listed: 1239
+Bundled fonts (non-npm): 1 — see PART 4 / 隨附字型見 PART 4
 --------------------------------------------------------------------------------
 
 NOTE / 說明：此清單涵蓋所有 production 相依樹中的套件（含建置期
 工具鏈，例如 react-scripts 所引入的相依），採寧多勿漏的原則列出。
 並非所有列出的套件都會被打包進最終發佈的擴充功能。另有少數套件
-是內嵌在其他套件預先打包好的檔案裡一起出貨，另列於最後一部分。
+是內嵌在其他套件預先打包好的檔案裡一起出貨，另列於 PART 3。
 
 This listing covers the entire production dependency tree (including
 build-time toolchain packages pulled in via react-scripts) and is
 deliberately over-inclusive. Not every package listed here is bundled
 into the shipped extension. A few packages ship embedded inside another
-package's prebuilt file; they are listed separately in the last part.
+package's prebuilt file; they are listed separately in PART 3.
 
 
 ================================================================================
@@ -8859,6 +8860,40 @@ see index.js.LICENSE.txt" comment in the shipped *.js.LICENSE.txt files refers t
 *
 * Copyright (c) 2014-2020 Olivier Scherrer <pode.fr@gmail.com>
 */
+--------------------------------------------------------------------------------
+
+
+================================================================================
+PART 4 — BUNDLED FONTS (NON-NPM) / 隨附字型（非 npm 套件）
+================================================================================
+
+【繁體中文】
+
+以下字型不是透過 npm 安裝，而是直接放在 public/ 隨擴充功能一起發佈。
+依 SIL Open Font License 1.1，授權全文與著作權聲明和字型檔放在同一資料夾。
+這份子集可用 repo 裡的腳本從下列來源檔重建，產物雜湊記錄在腳本的 OUTPUT_SHA256。
+
+【English】
+
+The font below is not an npm dependency; it ships as-is under public/.
+As required by the SIL Open Font License 1.1, the license text and the
+copyright notice sit next to the font file. The subset can be rebuilt from
+the source file listed below with the script in this repository; the
+expected output hash is recorded as OUTPUT_SHA256 in that script.
+
+* Inter 4.001 (variable font, Latin subset)
+    File:       fonts/InterVariable-latin.woff2
+    License:    SIL Open Font License, Version 1.1 (OFL-1.1)
+    License text: fonts/Inter-OFL.txt
+    Copyright:  Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+    Homepage:   https://github.com/rsms/inter
+    Source:     Google Fonts "Inter" family download (https://fonts.google.com/specimen/Inter),
+                file Inter-VariableFont_opsz,wght.ttf, "Version 4.001;git-66647c0bb",
+                SHA-256 0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8
+    Changes:    opsz fixed at 14, wght limited to 400–700, Latin subset only,
+                hinting removed, converted to WOFF2. Font names unchanged
+                (the OFL notice declares no Reserved Font Name).
+    Build:      src/scripts/fonts/make_inter_subset.py
 --------------------------------------------------------------------------------
 
 

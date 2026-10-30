@@ -105,6 +105,7 @@ export default function Selection({
           btnOffsetX={tranboxSetting.btnOffsetX}
           btnOffsetY={tranboxSetting.btnOffsetY}
           btnEvent={btnEvent}
+          uiLang={uiLang}
           onTrigger={(e) => {
             e.stopPropagation();
             handleOpenTranbox();

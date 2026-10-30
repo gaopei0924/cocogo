@@ -14,6 +14,7 @@ import {
   STOKEY_DISABLED_SUB_RULES,
   DEFAULT_SETTING,
   DEFAULT_RULES,
+  INSTALL_DEFAULT_RULES,
   DEFAULT_SYNC,
   BUILTIN_RULES,
   getSettingVersion,
@@ -341,13 +342,33 @@ export const getBdauth = () => getObj(STOKEY_BDAUTH);
 export const setBdauth = (val) => setObj(STOKEY_BDAUTH, val);
 
 /**
+ * 油猴腳本沒有安裝事件，改在第一次執行時補寫新安裝的預設規則。
+ * 只有設定與規則都還沒存過（真正的第一次執行）才寫入；已在用、但從沒存過規則的使用者
+ * 維持程式內的退路（「無」樣式），不會被默默換成閱讀樣式。
+ * @returns {Promise<boolean>} 這次有沒有寫入
+ */
+export const tryInitFirstRunRules = async () => {
+  try {
+    if ((await getSetting()) || (await getRules())) {
+      return false;
+    }
+    await setRules(INSTALL_DEFAULT_RULES);
+    return true;
+  } catch (err) {
+    kissLog("init first-run rules", err);
+    return false;
+  }
+};
+
+/**
  * 首次加载或升级时，尝试向本地写入系统默认初始数据。
  * @param {string} uiLang 系统的默认语言设置
  */
 export const tryInitDefaultData = async (uiLang) => {
   try {
     await trySetObj(STOKEY_SETTING, { ...DEFAULT_SETTING, uiLang });
-    await trySetObj(STOKEY_RULES, DEFAULT_RULES);
+    // 新安裝的規則用「閱讀（推薦）」；已存的規則（含每次更新）都不覆蓋
+    await trySetObj(STOKEY_RULES, INSTALL_DEFAULT_RULES);
     await trySetObj(STOKEY_SYNC, DEFAULT_SYNC);
     await trySetObj(
       `${STOKEY_RULESCACHE_PREFIX}${process.env.REACT_APP_RULESURL}`,

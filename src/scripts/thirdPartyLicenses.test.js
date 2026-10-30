@@ -8,6 +8,7 @@
 import fs from "fs";
 import path from "path";
 import {
+  BUNDLED_FONTS,
   PREBUILT_BUNDLES,
   extractCopyrightLines,
   extractReadmeNotices,
@@ -361,6 +362,19 @@ describe("buildReport", () => {
     );
   });
 
+  test("PART 4 列出隨附字型的授權、著作權與來源", () => {
+    const part4 = report.slice(report.indexOf("PART 4"));
+    expect(report).toContain("Bundled fonts (non-npm): 1 — see PART 4");
+    expect(part4).toContain("* Inter 4.001 (variable font, Latin subset)");
+    expect(part4).toContain("    License text: fonts/Inter-OFL.txt");
+    expect(part4).toContain(
+      "    Copyright:  Copyright 2020 The Inter Project Authors"
+    );
+    expect(part4.indexOf("PART 4")).toBeLessThan(
+      part4.indexOf("End of THIRD-PARTY LICENSES")
+    );
+  });
+
   test("內嵌套件在相依樹裡找不到時直接報錯，避免默默漏列", () => {
     expect(() =>
       buildReport({
@@ -401,4 +415,25 @@ describe("public/THIRD-PARTY-LICENSES.txt 與 pnpm-lock.yaml 同步（過期請�
       expect(missing).toEqual([]);
     }
   );
+});
+
+describe("BUNDLED_FONTS 與 public/fonts 同步", () => {
+  const FONT_FILE = /\.(woff2?|ttf|otf)$/i;
+
+  test("public/fonts 裡的每個字型檔都列在 BUNDLED_FONTS", () => {
+    const shipped = fs
+      .readdirSync(path.join(ROOT_DIR, "public/fonts"))
+      .filter((name) => FONT_FILE.test(name))
+      .map((name) => `fonts/${name}`)
+      .sort();
+    expect(BUNDLED_FONTS.map((font) => font.file).sort()).toEqual(shipped);
+  });
+
+  test("每個字型的授權全文都和字型檔一起出貨", () => {
+    BUNDLED_FONTS.forEach((font) => {
+      expect(fs.existsSync(path.join(ROOT_DIR, "public", font.licenseFile))).toBe(
+        true
+      );
+    });
+  });
 });

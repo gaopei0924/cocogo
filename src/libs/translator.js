@@ -347,6 +347,7 @@ export class Translator {
   #glossary = {}; // AI词典
   #blockSelectorInvalid = false; // 自定义块级选择器是否已确认无效
   #textClass = {}; // 译文样式class
+  #styleBeforeFuzzy = null; // 快捷鍵切到模糊前的樣式，再按一次時切回它
   #textSheet = null; // CSSStyleSheet 实例（Firefox 内容脚本中不可用时为 null）
   #textStylesRaw = ""; // 原始 CSS 文本（Firefox adoptedStyleSheets 回退备用）
   #useSheetFallback = false; // Firefox 跨作用域限制标记：adoptedStyleSheets 不可用时直接走内联 <style>
@@ -3321,13 +3322,14 @@ overflow-wrap: anywhere !important;`;
     }
   }
 
-  // 快速切换模糊样式
+  // 快速切换模糊样式：再按一次回到切換前的樣式（沒有紀錄時退回「無」）
   toggleStyle() {
-    const textStyle =
-      this.#rule.textStyle === OPT_STYLE_FUZZY
-        ? OPT_STYLE_NONE
-        : OPT_STYLE_FUZZY;
-    this.updateRule({ textStyle });
+    if (this.#rule.textStyle !== OPT_STYLE_FUZZY) {
+      this.#styleBeforeFuzzy = this.#rule.textStyle;
+      this.updateRule({ textStyle: OPT_STYLE_FUZZY });
+      return;
+    }
+    this.updateRule({ textStyle: this.#styleBeforeFuzzy ?? OPT_STYLE_NONE });
   }
 
   // 切换划词翻译

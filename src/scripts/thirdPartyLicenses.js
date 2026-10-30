@@ -377,7 +377,7 @@ const collectPackages = (pnpmJson, fsLike) =>
 
 const banner = (title) => [RULE, title, RULE];
 
-const renderHeader = (groups, generatedAt) => {
+const renderHeader = (groups, generatedAt, fonts) => {
   const total = groups.reduce((sum, group) => sum + group.packages.length, 0);
   return [
     ...banner("THIRD-PARTY LICENSES — Cocogo\n第三方相依套件授權摘要"),
@@ -408,18 +408,19 @@ const renderHeader = (groups, generatedAt) => {
     "Regenerate with: `pnpm licenses:gen` (src/scripts/gen-third-party-licenses.mjs)",
     `Distinct license identifiers: ${groups.length}`,
     `Packages listed: ${total}`,
+    `Bundled fonts (non-npm): ${fonts.length} — see PART 4 / 隨附字型見 PART 4`,
     THIN_RULE,
     "",
     "NOTE / 說明：此清單涵蓋所有 production 相依樹中的套件（含建置期",
     "工具鏈，例如 react-scripts 所引入的相依），採寧多勿漏的原則列出。",
     "並非所有列出的套件都會被打包進最終發佈的擴充功能。另有少數套件",
-    "是內嵌在其他套件預先打包好的檔案裡一起出貨，另列於最後一部分。",
+    "是內嵌在其他套件預先打包好的檔案裡一起出貨，另列於 PART 3。",
     "",
     "This listing covers the entire production dependency tree (including",
     "build-time toolchain packages pulled in via react-scripts) and is",
     "deliberately over-inclusive. Not every package listed here is bundled",
     "into the shipped extension. A few packages ship embedded inside another",
-    "package's prebuilt file; they are listed separately in the last part.",
+    "package's prebuilt file; they are listed separately in PART 3.",
     "",
   ];
 };
@@ -630,26 +631,93 @@ const renderPart3 = (groups, bundles) => [
   ...bundles.flatMap((bundle) => renderBundle(groups, bundle)),
 ];
 
+// 不是 npm 套件、直接放在 public/ 隨擴充功能發佈的字型；新增或更換字型時一併更新這裡
+const BUNDLED_FONTS = Object.freeze([
+  Object.freeze({
+    name: "Inter 4.001 (variable font, Latin subset)",
+    file: "fonts/InterVariable-latin.woff2",
+    license: "SIL Open Font License, Version 1.1 (OFL-1.1)",
+    licenseFile: "fonts/Inter-OFL.txt",
+    copyright:
+      "Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)",
+    homepage: "https://github.com/rsms/inter",
+    source: [
+      'Google Fonts "Inter" family download (https://fonts.google.com/specimen/Inter),',
+      'file Inter-VariableFont_opsz,wght.ttf, "Version 4.001;git-66647c0bb",',
+      "SHA-256 0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+    ],
+    changes: [
+      "opsz fixed at 14, wght limited to 400–700, Latin subset only,",
+      "hinting removed, converted to WOFF2. Font names unchanged",
+      "(the OFL notice declares no Reserved Font Name).",
+    ],
+    build: "src/scripts/fonts/make_inter_subset.py",
+  }),
+]);
+
+const FIELD_INDENT = " ".repeat(16);
+
+const renderFont = (font) => [
+  `* ${font.name}`,
+  `    File:       ${font.file}`,
+  `    License:    ${font.license}`,
+  `    License text: ${font.licenseFile}`,
+  `    Copyright:  ${font.copyright}`,
+  `    Homepage:   ${font.homepage}`,
+  ...font.source.map(
+    (line, index) => `${index === 0 ? "    Source:     " : FIELD_INDENT}${line}`
+  ),
+  ...font.changes.map(
+    (line, index) => `${index === 0 ? "    Changes:    " : FIELD_INDENT}${line}`
+  ),
+  `    Build:      ${font.build}`,
+  THIN_RULE,
+  "",
+];
+
+const renderPart4 = (fonts) => [
+  "",
+  ...banner("PART 4 — BUNDLED FONTS (NON-NPM) / 隨附字型（非 npm 套件）"),
+  "",
+  "【繁體中文】",
+  "",
+  "以下字型不是透過 npm 安裝，而是直接放在 public/ 隨擴充功能一起發佈。",
+  "依 SIL Open Font License 1.1，授權全文與著作權聲明和字型檔放在同一資料夾。",
+  "這份子集可用 repo 裡的腳本從下列來源檔重建，產物雜湊記錄在腳本的 OUTPUT_SHA256。",
+  "",
+  "【English】",
+  "",
+  "The font below is not an npm dependency; it ships as-is under public/.",
+  "As required by the SIL Open Font License 1.1, the license text and the",
+  "copyright notice sit next to the font file. The subset can be rebuilt from",
+  "the source file listed below with the script in this repository; the",
+  "expected output hash is recorded as OUTPUT_SHA256 in that script.",
+  "",
+  ...fonts.flatMap(renderFont),
+];
+
 /**
  * 組出完整的 THIRD-PARTY-LICENSES.txt。
  *
- * @param {{groups: object[], bundles: object[], generatedAt: string}} input
+ * @param {{groups: object[], bundles: object[], generatedAt: string, fonts?: object[]}} input
  *   bundles 每一項是 PREBUILT_BUNDLES 的一筆，加上 licenseFileText（預先打包檔自帶的 LICENSE.txt 原文）
  * @returns {string}
  */
-const buildReport = ({ groups, bundles, generatedAt }) =>
+const buildReport = ({ groups, bundles, generatedAt, fonts = BUNDLED_FONTS }) =>
   [
-    ...renderHeader(groups, generatedAt),
+    ...renderHeader(groups, generatedAt, fonts),
     ...renderSummary(groups),
     ...renderPart1(groups),
     ...renderPart2(groups),
     ...renderPart3(groups, bundles),
+    ...renderPart4(fonts),
     "",
     ...banner("End of THIRD-PARTY LICENSES"),
     "",
   ].join("\n");
 
 module.exports = {
+  BUNDLED_FONTS,
   PREBUILT_BUNDLES,
   extractCopyrightLines,
   extractReadmeNotices,
