@@ -45,6 +45,7 @@ describe("findNetworkSettingChanges", () => {
       "orilist",
       "subrulesList",
       "transApis",
+      "customStyles",
     ]);
   });
 

@@ -8,7 +8,9 @@
  * - 含協定的網址（https://dict.youdao.com）只比對這個來源：`|https://dict.youdao.com^`；
  *   有路徑時比對該來源下的路徑開頭：`|https://example.com/api`
  * - 只寫網域（dict.youdao.com）比對這個網域與它的子網域，http 與 https 都算：`||dict.youdao.com^`
- * 萬用字元與 DNR 的特殊符號（* | ^）、其他協定、帳密、查詢字串與錨點、單段主機名一律不接受。
+ * 萬用字元與 DNR 的特殊符號（* | ^）、其他協定、帳密、查詢字串與錨點一律不接受；
+ * 只寫網域時也不接受單段主機名（含協定的 http://nas:5000 只比對這台主機，可以接受）。
+ * 舊版說明允許萬用字元，意思明確的舊寫法會先換成新格式（見 normalizeLegacyEntry）。
  */
 
 // 每份名單最多套用幾個項目，避免灌爆動態規則數量上限
@@ -32,16 +34,29 @@ const ALLOWED_SCHEMES = new Set(["http", "https"]);
 // 只寫網域時：主機名稱、可選的連接埠、可選的路徑
 const BARE_ENTRY = /^[^/:]+(?::\d{1,5})?(?:\/.*)?$/;
 
-const DOMAIN_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+// 主機名稱的一段；底線不合 DNS 規範，但區網主機常用，瀏覽器也接受
+const DOMAIN_LABEL = "[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?";
 const DOMAIN_NAME = new RegExp(`^(?:${DOMAIN_LABEL}\\.)+${DOMAIN_LABEL}$`);
+const SINGLE_LABEL = new RegExp(`^${DOMAIN_LABEL}$`);
 const IPV4_ADDRESS = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 
 // 至少兩段的網域（最後一段不能全是數字）、IPv4 位址或 localhost；
-// 單段名稱（"com"、"http"）在網域錨點下會比對到整個頂級網域，不接受
-const isAllowedHostname = (hostname) =>
+// 單段名稱（"com"、"http"）在網域錨點下會比對到整個頂級網域，只寫網域時不接受。
+// 含協定時規則是 |https://nas^，只比對這台主機，單段名稱也可以
+const isAllowedHostname = (hostname, bare) =>
   hostname === "localhost" ||
   IPV4_ADDRESS.test(hostname) ||
-  (DOMAIN_NAME.test(hostname) && !/^\d+$/.test(hostname.split(".").pop()));
+  (DOMAIN_NAME.test(hostname) && !/^\d+$/.test(hostname.split(".").pop())) ||
+  (!bare && SINGLE_LABEL.test(hostname) && !/^\d+$/.test(hostname));
+
+// 舊版說明允許「*」，只換掉意思明確的兩種寫法，其餘的「*」照樣不接受：
+// - 結尾的「/*」（任何路徑）→ 拿掉
+// - 主機開頭的「*.」（所有子網域）→ 只寫網域（新格式本來就包含子網域），協定一併拿掉
+const LEGACY_ANY_PATH = /\/\*$/;
+const LEGACY_SUBDOMAINS = /^(?:https?:\/\/)?\*\./i;
+
+const normalizeLegacyEntry = (entry) =>
+  entry.replace(LEGACY_ANY_PATH, "").replace(LEGACY_SUBDOMAINS, "");
 
 /**
  * 把儲存的名單（換行或英文逗號分隔的字串，或字串陣列）拆成項目。
@@ -89,12 +104,12 @@ const parseEntry = (entry) => {
  *   格式不符時回傳 null
  */
 export function toNetworkRuleTarget(entry) {
-  const parsed = parseEntry(entry);
+  const parsed = parseEntry(normalizeLegacyEntry(entry));
   const url = parsed?.url;
   if (!url || url.username || url.password || url.search || url.hash) {
     return null;
   }
-  if (!isAllowedHostname(url.hostname)) {
+  if (!isAllowedHostname(url.hostname, parsed.bare)) {
     return null;
   }
   // 沒有路徑時用 "^" 收尾，"example.com" 才不會比對到 "example.com.evil.example"
@@ -142,6 +157,16 @@ const collectTargets = (list) => {
       .map((target) => target.entry),
   };
 };
+
+/**
+ * 名單中不會套用的項目（格式不符，或超過數量上限），供設定頁在欄位下方提醒使用者。
+ * @param {unknown} list 名單（字串或陣列）
+ * @returns {string[]} 依「格式不符、超過上限」的順序
+ */
+export function findIgnoredNetworkEntries(list) {
+  const { invalid, overflow } = collectTargets(list);
+  return [...invalid, ...overflow];
+}
 
 /**
  * 「停用 CSP 名單」→ 移除頁面與 iframe 回應中 CSP 標頭的規則。

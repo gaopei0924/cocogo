@@ -12,6 +12,7 @@ const CHANGE_TITLE_KEYS = Object.freeze({
   orilist: "import_network_orilist",
   subrulesList: "import_network_subrules",
   transApis: "import_network_apis",
+  customStyles: "import_network_custom_styles",
 });
 
 const shorten = (text, max) =>

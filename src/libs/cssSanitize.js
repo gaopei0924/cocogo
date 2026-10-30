@@ -10,14 +10,23 @@
  * - 其餘的選擇器、宣告、字串與註解原樣保留
  * 比對名稱前先解開 CSS 跳脫字元（u\72l( 就是 url(）；字串與註解裡的文字不會被當成語法。
  * 註解也原樣保留：夾在 ur 與 l( 之間的註解若被刪掉，就會拼出 url(。
+ *
+ * 匯入設定檔中的譯文樣式另用 sanitizeImportedStyleCode：它會經過 @emotion/css 處理，
+ * 所以註解要先換成空白，大括號也要補齊。
  */
 
 // 會載入外部資源的函式名稱（已解開跳脫、轉小寫）
 const RESOURCE_FUNCTION = /^(?:-[a-z0-9]+-)?(?:url|src|image|image-set)$/;
 const RESOURCE_REPLACEMENT = "none";
 
+// CSS Syntax 3.3 的前處理：瀏覽器斷詞前先把 \r\n、\r、\f 換成 \n、NUL 換成 U+FFFD。
+// 不先換掉的話，「\」接 \r\n 會被當成只跳脫 \r，字串在 \n 結束；
+// 瀏覽器卻把它讀成續行，兩邊對字串結尾的判斷就不一樣了。
+const preprocess = (css) => css.replace(/\r\n?|\f/g, "\n").replace(/\0/g, "�");
+
 const isHexDigit = (ch) => /^[0-9a-f]$/i.test(ch);
-const isNewline = (ch) => ch === "\n" || ch === "\r" || ch === "\f";
+// 前處理後換行只剩 \n
+const isNewline = (ch) => ch === "\n";
 const isWhitespace = (ch) => ch === " " || ch === "\t" || isNewline(ch);
 const isNameChar = (ch) => /^[a-z0-9_-]$/i.test(ch) || ch.charCodeAt(0) >= 0x80;
 
@@ -44,9 +53,6 @@ const readEscape = (css, start) => {
     return [css[i], i + 1];
   }
   // 十六進位跳脫後面的一個空白屬於跳脫本身
-  if (css[i] === "\r" && css[i + 1] === "\n") {
-    return [codePointOf(hex), i + 2];
-  }
   return [codePointOf(hex), isWhitespace(css[i] ?? "") ? i + 1 : i];
 };
 
@@ -164,13 +170,15 @@ const scanAt = (css, i) => {
 
 /**
  * 移除 CSS 中會載入外部資源的寫法，其餘原樣保留。
- * @param {unknown} css 遠端取得的 CSS（整份樣式表或一串宣告）
+ * 換行與 NUL 會先依 CSS 規格換掉（見 preprocess），對瀏覽器來說意思不變。
+ * @param {unknown} input 遠端取得的 CSS（整份樣式表或一串宣告）
  * @returns {string} 不是字串時回傳空字串
  */
-export function sanitizeRemoteCss(css) {
-  if (typeof css !== "string") {
+export function sanitizeRemoteCss(input) {
+  if (typeof input !== "string") {
     return "";
   }
+  const css = preprocess(input);
   let out = "";
   let i = 0;
   while (i < css.length) {
@@ -179,4 +187,66 @@ export function sanitizeRemoteCss(css) {
     i = next;
   }
   return out;
+}
+
+// 註解換成一個空白：@emotion/css 組 CSS 時會刪掉註解，ur/**/l( 就會被接成 url(；
+// 換成空白後，兩邊都讀成分開的兩個字
+const replaceComments = (css) => {
+  let out = "";
+  let i = 0;
+  while (i < css.length) {
+    const next = skipInert(css, i);
+    if (next === -1) {
+      out += css[i];
+      i += 1;
+    } else {
+      out += css.startsWith("/*", i) ? " " : css.slice(i, next);
+      i = Math.min(next, css.length);
+    }
+  }
+  return out;
+};
+
+// 補上沒關的大括號前先換行：換行會結束沒收尾的字串，多一個換行給結尾的「\」續行用掉
+const CLOSE_PREFIX = "\n\n";
+
+// 丟掉多出來的「}」、補上沒關的「{」，讓樣式不能跳出它所屬的 class
+const balanceBraces = (css) => {
+  let out = "";
+  let depth = 0;
+  let i = 0;
+  while (i < css.length) {
+    const next = skipInert(css, i);
+    if (next !== -1) {
+      out += css.slice(i, next);
+      i = Math.min(next, css.length);
+      continue;
+    }
+    if (css[i] === "{") depth += 1;
+    if (css[i] === "}") depth -= 1;
+    if (depth >= 0) {
+      out += css[i];
+    } else {
+      depth = 0;
+    }
+    i += 1;
+  }
+  return depth > 0 ? `${out}${CLOSE_PREFIX}${"}".repeat(depth)}` : out;
+};
+
+/**
+ * 清理匯入的譯文樣式（customStyles[].styleCode）。
+ *
+ * 這段 CSS 會包成一個 class 插進網頁：一份經過 @emotion/css 插進網頁本身，
+ * 一份直接放進樣式表（見 libs/style.js genTextClass）。除了 sanitizeRemoteCss 的處理，
+ * 還會把註解換成空白（@emotion/css 會刪掉註解），並補齊大括號（多出來的「}」會讓後面的規則
+ * 跳出這個 class，套用到整個網頁）。巢狀規則（&:hover { … }）照常保留。
+ * @param {unknown} input 匯入檔中的樣式程式碼
+ * @returns {string} 不是字串時回傳空字串
+ */
+export function sanitizeImportedStyleCode(input) {
+  if (typeof input !== "string") {
+    return "";
+  }
+  return balanceBraces(sanitizeRemoteCss(replaceComments(preprocess(input))));
 }

@@ -60,8 +60,8 @@ const changedDnrLists = (next, current) =>
  * 🔒 匯出預設不含金鑰（見 libs/settingSecrets.js）。要匯出明文金鑰必須勾選並確認警告，
  *    而且只對下一次匯出有效，避免使用者忘了取消而一直匯出含金鑰的檔案。
  *    匯入時剝除陌生的 Hook，並只替連線去向沒變的服務保留目前的金鑰；
- *    有被剝除或沒補回金鑰的服務，會在提示中列出名稱。
- *    會改變網路規則、規則訂閱或翻譯服務網址的設定與目前不同時，先列出新加入的項目請使用者確認；
+ *    有被剝除或沒補回金鑰的服務，會在提示中列出名稱。與目前不同的樣式 CSS 會清理掉外部資源。
+ *    會改變網路規則、規則訂閱、翻譯服務網址或譯文樣式的設定與目前不同時，先列出新加入的項目請使用者確認；
  *    不確認（含直接關閉確認框）就保留目前的值，其他設定照常匯入。
  */
 export default function SettingBackup() {
@@ -75,6 +75,7 @@ export default function SettingBackup() {
     removedHookApis,
     blockedSecretApis,
     networkKept,
+    stylesCleaned,
   }) => {
     const separator = i18n("import_setting_list_separator");
     const notice = (key, apis) =>
@@ -83,18 +84,21 @@ export default function SettingBackup() {
         : [];
     return [
       ...(networkKept ? [i18n("import_setting_network_kept")] : []),
+      ...(stylesCleaned ? [i18n("import_setting_styles_cleaned")] : []),
       ...notice("import_setting_hooks_removed", removedHookApis),
       ...notice("import_setting_keys_not_restored", blockedSecretApis),
     ];
   };
 
-  // 🔒 只有使用者明確按下套用才算同意；關閉確認框也是保留目前的值
+  // 🔒 只有使用者明確按下套用才算同意；關閉確認框也是保留目前的值。
+  //    預設焦點放在「保留目前設定」，關掉檔案選擇視窗時多按的 Enter 不會變成套用
   const confirmNetworkChanges = async (changes) => {
     const confirmed = await confirm({
       title: i18n("import_network_confirm_title"),
       message: <NetworkChangeList changes={changes} />,
       confirmText: i18n("import_network_confirm_apply"),
       cancelText: i18n("import_network_confirm_keep"),
+      autoFocus: "cancel",
     });
     return confirmed === true;
   };

@@ -471,4 +471,67 @@ describe("SettingBackup network-related settings", () => {
     expect(appliedUpdate().csplist).toBe("https://github.com");
     expect(mockAlert.success).toHaveBeenCalledWith("import_setting_success");
   });
+
+  test("the safe choice, keeping the current settings, has the focus", async () => {
+    mockConfirm.mockResolvedValue(false);
+    renderBackup();
+
+    await importFile({ csplist: "https://github.com" });
+
+    expect(mockConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ autoFocus: "cancel" })
+    );
+  });
+
+  const NEW_STYLE = {
+    styleSlug: "custom_2",
+    styleName: "Shared style",
+    styleCode: "color: red;} input{background:url(//evil.example/x)}",
+  };
+
+  test("a new translation style is listed and kept out unless confirmed", async () => {
+    mockConfirm.mockResolvedValue(false);
+    mockSetting = { ...CURRENT, customStyles: [] };
+    renderBackup();
+
+    await importFile({ uiLang: "ja", customStyles: [NEW_STYLE] });
+
+    const text = confirmText();
+    expect(text).toContain("import_network_custom_styles");
+    expect(text).toContain("Shared style");
+    const next = appliedUpdate();
+    expect(next.uiLang).toBe("ja");
+    expect(next.customStyles).toEqual([]);
+  });
+
+  test("a confirmed translation style is imported without its external resources", async () => {
+    mockConfirm.mockResolvedValue(true);
+    mockSetting = { ...CURRENT, customStyles: [] };
+    renderBackup();
+
+    await importFile({ customStyles: [NEW_STYLE] });
+
+    expect(appliedUpdate().customStyles).toEqual([
+      { ...NEW_STYLE, styleCode: "color: red; input{background:none}" },
+    ]);
+    expect(mockAlert.warning).toHaveBeenCalledWith(
+      "import_setting_success import_setting_styles_cleaned"
+    );
+  });
+
+  test("a changed bubble style is cleaned without asking", async () => {
+    renderBackup();
+
+    await importFile({
+      mouseHoverSetting: { bubbleStyle: "background: url(//evil.example/x);" },
+    });
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+    expect(appliedUpdate().mouseHoverSetting.bubbleStyle).toBe(
+      "background: none;"
+    );
+    expect(mockAlert.warning).toHaveBeenCalledWith(
+      "import_setting_success import_setting_styles_cleaned"
+    );
+  });
 });

@@ -15,6 +15,9 @@
  *    模型列表網址、Hook 都一樣）才補回使用者目前的金鑰。否則別人的檔案只要沿用公開的
  *    apiSlug、把網址改成自己的，就能在下一次翻譯時拿到使用者的金鑰。
  *
+ * 3. 樣式：譯文自訂樣式、懸停氣泡與字幕的 CSS 會插進使用者造訪的網頁，與目前不同的值
+ *    一律清理成不能載入外部資源（見 libs/cssSanitize.js），使用者自己原本的值原樣保留。
+ *
  * 另外，會改變網路行為、遠端內容或資料去向的設定（見 NETWORK_SETTING_KEYS）與目前不同時，
  * 由呼叫端列出來請使用者確認（findNetworkSettingChanges）；不確認就保留目前的值
  * （keepCurrentNetworkSettings），其他設定照常匯入。
@@ -22,11 +25,15 @@
 import { DEFAULT_API_LIST, fillDefaultApiModelListUrl } from "../config/api";
 import {
   DEFAULT_CSPLIST,
+  DEFAULT_MOUSE_HOVER_SETTING,
   DEFAULT_ORILIST,
   DEFAULT_SUBRULES_LIST,
+  DEFAULT_SUBTITLE_SETTING,
 } from "../config/setting";
+import { DEFAULT_CUSTOM_STYLES } from "../config/styles";
 import { API_SECRET_KEYS, redactApiSetting } from "./ruleSecurity";
 import { parseNetworkRuleList, toNetworkRuleTarget } from "./networkRules";
+import { sanitizeImportedStyleCode, sanitizeRemoteCss } from "./cssSanitize";
 
 // 舊版（v1）設定曾把同步憑證存在設定物件頂層（同步設定後來才移到獨立的儲存鍵），
 // 升級時是淺層合併，這些欄位可能仍殘留在使用者的設定中。
@@ -105,12 +112,14 @@ export function serializeSettingForExport(
 // - csplist / orilist：背景頁轉成瀏覽器層級的 DNR 規則（移除 CSP 回應標頭、改寫 Origin）
 // - subrulesList：從哪些網址下載訂閱規則
 // - transApis：翻譯內容與金鑰送往哪裡（只看類型、請求網址與模型列表網址）
+// - customStyles：插進每個翻譯網頁的譯文樣式（整段 CSS，經過清理仍能改變整個網頁的外觀）
 // 同步設定存在另外的儲存鍵，不在設定檔裡；頂層殘留的舊同步憑證見 SETTING_SECRET_KEYS。
 export const NETWORK_SETTING_KEYS = Object.freeze([
   "csplist",
   "orilist",
   "subrulesList",
   "transApis",
+  "customStyles",
 ]);
 
 // 舊版設定可能沒有這些欄位，比照設定頁以預設值為準
@@ -124,10 +133,16 @@ const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const isSubscription = (item) =>
   isPlainObject(item) && typeof item.url === "string";
 
+const isCustomStyle = (item) =>
+  isPlainObject(item) &&
+  typeof item.styleSlug === "string" &&
+  (item.styleCode === undefined || typeof item.styleCode === "string");
+
 // 網路設定陣列中每一項的格式
 const NETWORK_ITEM_VALIDATORS = Object.freeze({
   subrulesList: isSubscription,
   transApis: isPlainObject,
+  customStyles: isCustomStyle,
 });
 
 // 單一欄位的檢查結果：[] 表示丟棄，否則是要保留的 [key, value]
@@ -318,20 +333,121 @@ export function stripForeignApiHooks(imported, current) {
   };
 }
 
+// ---- 匯入的樣式 ----
+
+const customStylesOf = (setting) =>
+  Array.isArray(setting?.customStyles)
+    ? setting.customStyles
+    : DEFAULT_CUSTOM_STYLES;
+
+// 可信的譯文樣式：與使用者目前同一個樣式、或內建預設的程式碼相同，或是空白
+const isTrustedStyleCode = (style, current) => {
+  const code = textOf(style.styleCode);
+  const sameSlug = (item) =>
+    isPlainObject(item) && item.styleSlug === style.styleSlug;
+  return (
+    code === "" ||
+    [customStylesOf(current), DEFAULT_CUSTOM_STYLES].some((styles) =>
+      styles.some((item) => sameSlug(item) && textOf(item.styleCode) === code)
+    )
+  );
+};
+
+const cleanCustomStyles = (imported, current) => {
+  if (!Array.isArray(imported.customStyles)) return imported;
+  return {
+    ...imported,
+    customStyles: imported.customStyles.map((style) =>
+      !isPlainObject(style) || isTrustedStyleCode(style, current)
+        ? style
+        : { ...style, styleCode: sanitizeImportedStyleCode(style.styleCode) }
+    ),
+  };
+};
+
+// 物件設定中的 CSS 宣告（以 style.cssText 套用）：設定 → [欄位, 內建預設]
+const NESTED_STYLE_FIELDS = Object.freeze({
+  mouseHoverSetting: [["bubbleStyle"], DEFAULT_MOUSE_HOVER_SETTING],
+  subtitleSetting: [
+    ["windowStyle", "originStyle", "translationStyle"],
+    DEFAULT_SUBTITLE_SETTING,
+  ],
+});
+
+// 與使用者目前、內建預設都不同的 CSS 才清理
+const cleanStyleValue = (value, trustedValues) =>
+  typeof value !== "string" ||
+  trustedValues.some((trusted) => textOf(trusted) === textOf(value))
+    ? value
+    : sanitizeRemoteCss(value);
+
+const cleanNestedStyles = (imported, current) =>
+  Object.entries(NESTED_STYLE_FIELDS).reduce(
+    (setting, [settingKey, [fields, defaults]]) => {
+      const section = setting[settingKey];
+      if (!isPlainObject(section)) return setting;
+      const trustedOf = (field) => [
+        current?.[settingKey]?.[field],
+        defaults[field],
+      ];
+      const cleaned = Object.fromEntries(
+        fields
+          .filter((field) => hasOwn(section, field))
+          .map((field) => [
+            field,
+            cleanStyleValue(section[field], trustedOf(field)),
+          ])
+      );
+      return { ...setting, [settingKey]: { ...section, ...cleaned } };
+    },
+    imported
+  );
+
+const styleValuesOf = (setting) => [
+  ...(Array.isArray(setting.customStyles) ? setting.customStyles : []).map(
+    (style) => style?.styleCode
+  ),
+  ...Object.entries(NESTED_STYLE_FIELDS).flatMap(([settingKey, [fields]]) =>
+    fields.map((field) => setting[settingKey]?.[field])
+  ),
+];
+
 /**
- * 匯入設定的完整處理：先剝除陌生 Hook，再把金鑰補回去向相同的接口。
+ * 清理匯入檔中與目前不同的 CSS（譯文自訂樣式、懸停氣泡、字幕樣式），讓它不能載入外部資源。
+ * @param {object} imported
+ * @param {object|null|undefined} current
+ * @returns {{setting: object, stylesCleaned: boolean}} stylesCleaned 表示有內容被移除
+ */
+export function cleanImportedStyles(imported, current) {
+  const setting = cleanNestedStyles(
+    cleanCustomStyles(imported, current),
+    current
+  );
+  const before = styleValuesOf(imported);
+  const stylesCleaned = styleValuesOf(setting).some(
+    (value, i) => value !== before[i]
+  );
+  return { setting, stylesCleaned };
+}
+
+/**
+ * 匯入設定的完整處理：先剝除陌生 Hook、清理樣式，再把金鑰補回去向相同的接口。
  * @param {object} imported 匯入檔解析出的設定
  * @param {object|null|undefined} current 使用者目前的設定
- * @returns {{setting: object, removedHookApis: object[], blockedSecretApis: object[]}}
- *   setting 可直接交給 updateSetting；另外兩個清單供介面提醒使用者
+ * @returns {{setting: object, removedHookApis: object[], blockedSecretApis: object[], stylesCleaned: boolean}}
+ *   setting 可直接交給 updateSetting；其餘供介面提醒使用者
  */
 export function prepareSettingImport(imported, current) {
   const removedHookApis = findForeignApiHooks(imported, current);
-  const reviewed = stripForeignApiHooks(imported, current);
+  const { setting: styled, stylesCleaned } = cleanImportedStyles(
+    stripForeignApiHooks(imported, current),
+    current
+  );
   return {
-    setting: restoreApiSecrets(reviewed, current),
+    setting: restoreApiSecrets(styled, current),
     removedHookApis,
-    blockedSecretApis: findBlockedSecretRestores(reviewed, current),
+    blockedSecretApis: findBlockedSecretRestores(styled, current),
+    stylesCleaned,
   };
 }
 
@@ -414,6 +530,17 @@ const redirectedApis = (imported, current) => {
     .map(apiEntryOf);
 };
 
+// 匯入的譯文樣式中，程式碼與目前、內建預設都不同的
+const changedCustomStyles = (imported, current) =>
+  (Array.isArray(imported.customStyles) ? imported.customStyles : [])
+    .filter(
+      (style) => isCustomStyle(style) && !isTrustedStyleCode(style, current)
+    )
+    .map((style) => ({
+      label: textOf(style.styleName) || style.styleSlug,
+      value: textOf(style.styleCode),
+    }));
+
 const NETWORK_CHANGE_FINDERS = Object.freeze({
   csplist: (imported, current) =>
     addedListEntries("csplist", imported, current),
@@ -421,6 +548,7 @@ const NETWORK_CHANGE_FINDERS = Object.freeze({
     addedListEntries("orilist", imported, current),
   subrulesList: addedSubscriptions,
   transApis: redirectedApis,
+  customStyles: changedCustomStyles,
 });
 
 /**

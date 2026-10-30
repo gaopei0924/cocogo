@@ -38,6 +38,7 @@ import { useFab } from "../../hooks/Fab";
 import { sendBgMsg } from "../../libs/msg";
 import { kissLog, LogLevel } from "../../libs/log";
 import SettingBackup from "./SettingBackup";
+import NetworkListField from "./NetworkListField";
 import ValidationInput from "../../hooks/ValidationInput";
 
 /**
@@ -459,17 +460,14 @@ export default function Settings() {
             </TextField>
 
             {/* 跨域安全 CSP 旁路加载白名单与 Ori 白名单 */}
-            <TextField
-              size="small"
+            <NetworkListField
               label={i18n("disabled_orilist")}
               helperText={i18n("network_list_helper")}
               name="orilist"
               value={orilist}
               onChange={handleChange}
-              multiline
             />
-            <TextField
-              size="small"
+            <NetworkListField
               label={i18n("disabled_csplist")}
               helperText={
                 i18n("network_list_helper") +
@@ -479,7 +477,6 @@ export default function Settings() {
               name="csplist"
               value={csplist}
               onChange={handleChange}
-              multiline
             />
 
             <ExtCommands />

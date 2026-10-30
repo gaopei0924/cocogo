@@ -99,8 +99,18 @@ export function ConfirmProvider({ children }) {
               </DialogContentText>
             </DialogContent>
             <DialogActions>
-              <Button onClick={handleClose}>{dialogConfig.cancelText}</Button>
-              <Button onClick={handleConfirm} color="primary" autoFocus>
+              {/* autoFocus: "cancel" 讓取消成為預設焦點（安全確認用），否則聚焦在確認 */}
+              <Button
+                onClick={handleClose}
+                autoFocus={dialogConfig.autoFocus === "cancel"}
+              >
+                {dialogConfig.cancelText}
+              </Button>
+              <Button
+                onClick={handleConfirm}
+                color="primary"
+                autoFocus={dialogConfig.autoFocus !== "cancel"}
+              >
                 {dialogConfig.confirmText}
               </Button>
             </DialogActions>

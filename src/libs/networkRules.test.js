@@ -3,6 +3,7 @@ import {
   MAX_NETWORK_RULE_ENTRIES,
   buildCspRules,
   buildOriginRules,
+  findIgnoredNetworkEntries,
   parseNetworkRuleList,
 } from "./networkRules";
 import { DEFAULT_SETTING } from "../config/setting";
@@ -209,6 +210,58 @@ describe("valid entries become anchored filters", () => {
   });
 });
 
+describe("entries that worked before the update keep working", () => {
+  test.each([
+    ["http://nas:5000", "|http://nas:5000^"],
+    ["https://intranet/", "|https://intranet^"],
+    ["https://my_host.example", "|https://my_host.example^"],
+    ["my_host.example", "||my_host.example^"],
+  ])(
+    "%p (single-label host with a scheme, or underscores) is accepted",
+    (entry, filter) => {
+      expect(filtersOf(buildCspRules([entry], 1))).toEqual([filter]);
+    }
+  );
+
+  test("a single-label host with a scheme matches only that host", () => {
+    const result = buildOriginRules("http://nas:5000", 10000);
+
+    expect(result.rules[0].condition.excludedInitiatorDomains).toEqual(["nas"]);
+    expect(matchesAny(result, "http://nas:5000/api")).toBe(true);
+    expect(matchesAny(result, "http://nas.evil.example:5000/")).toBe(false);
+    expect(matchesAny(result, "http://evil.example/?nas:5000")).toBe(false);
+  });
+
+  test.each([
+    ["*.example.com", "||example.com^"],
+    ["https://*.example.com", "||example.com^"],
+    ["https://*.example.com/*", "||example.com^"],
+    ["example.com/*", "||example.com^"],
+    ["https://example.com/*", "|https://example.com^"],
+    ["*.example.com/api/*", "||example.com/api"],
+  ])("the old wildcard form %p becomes %p", (entry, filter) => {
+    expect(filtersOf(buildCspRules([entry], 1))).toEqual([filter]);
+  });
+});
+
+describe("findIgnoredNetworkEntries (shown under the field in Options)", () => {
+  test("lists invalid entries and entries over the limit", () => {
+    const valid = Array.from(
+      { length: MAX_NETWORK_RULE_ENTRIES + 1 },
+      (_, i) => `site${i}.example`
+    );
+
+    expect(
+      findIgnoredNetworkEntries(["http", ...valid, "*"].join("\n"))
+    ).toEqual(["http", "*", valid.at(-1)]);
+  });
+
+  test("returns nothing for the default lists", () => {
+    expect(findIgnoredNetworkEntries(DEFAULT_SETTING.csplist)).toEqual([]);
+    expect(findIgnoredNetworkEntries(DEFAULT_SETTING.orilist)).toEqual([]);
+  });
+});
+
 describe("hostile or malformed entries are dropped", () => {
   const HOSTILE = [
     "http",
@@ -216,7 +269,11 @@ describe("hostile or malformed entries are dropped", () => {
     "https://",
     "*",
     "*.com",
-    "https://*.example.com",
+    "https://*.com/*",
+    "*example.com",
+    "https://a.*.example.com",
+    "example.*",
+    "nas",
     "|http",
     "||com^",
     "^",

@@ -4460,11 +4460,11 @@ export const I18N = {
   },
   // ---- fix/import ----
   network_list_helper: {
-    zh: `1. 每项填一个网址或域名，例如 https://dict.youdao.com（只作用于该网站）或 youdao.com（也包括子域名）。2. 多项请用换行或英文逗号“,”分隔；不支持通配符，格式不符的项会被忽略。`,
-    en: `1. Enter one URL or domain per item, e.g. https://dict.youdao.com (that site only) or youdao.com (subdomains included). 2. Separate items with new lines or commas ","; wildcards aren't supported and entries in any other format are ignored.`,
-    zh_TW: `1. 每個項目填一個網址或網域，例如 https://dict.youdao.com（只套用到這個網站）或 youdao.com（也包含子網域）。2. 多個項目請以換行或英文逗號「,」分隔；不支援萬用字元，格式不符的項目會被略過。`,
-    ja: `1. 1 項目に 1 つの URL またはドメインを入力します。例：https://dict.youdao.com（このサイトのみ）、youdao.com（サブドメインも含む）。2. 複数の項目は改行または半角カンマ「,」で区切ります。ワイルドカードは使えず、形式が正しくない項目は無視されます。`,
-    ko: `1. 항목마다 URL 또는 도메인을 하나씩 입력하세요. 예: https://dict.youdao.com(해당 사이트만), youdao.com(하위 도메인 포함). 2. 여러 항목은 줄바꿈 또는 쉼표(,)로 구분하세요. 와일드카드는 지원하지 않으며 형식이 맞지 않는 항목은 무시됩니다.`,
+    zh: `1. 每项填一个网址或域名，例如 https://dict.youdao.com（只作用于该网站）或 youdao.com（也包括子域名）。2. 多项请用换行或英文逗号“,”分隔；不支持通配符（旧的 *.youdao.com 写法会当成 youdao.com），格式不符的项会被忽略。`,
+    en: `1. Enter one URL or domain per item, e.g. https://dict.youdao.com (that site only) or youdao.com (subdomains included). 2. Separate items with new lines or commas ","; wildcards aren't supported (the old *.youdao.com form is read as youdao.com) and entries in any other format are ignored.`,
+    zh_TW: `1. 每個項目填一個網址或網域，例如 https://dict.youdao.com（只套用到這個網站）或 youdao.com（也包含子網域）。2. 多個項目請以換行或英文逗號「,」分隔；不支援萬用字元（舊的 *.youdao.com 寫法會當成 youdao.com），格式不符的項目會被略過。`,
+    ja: `1. 1 項目に 1 つの URL またはドメインを入力します。例：https://dict.youdao.com（このサイトのみ）、youdao.com（サブドメインも含む）。2. 複数の項目は改行または半角カンマ「,」で区切ります。ワイルドカードは使えず（以前の *.youdao.com という書き方は youdao.com として扱います）、形式が正しくない項目は無視されます。`,
+    ko: `1. 항목마다 URL 또는 도메인을 하나씩 입력하세요. 예: https://dict.youdao.com(해당 사이트만), youdao.com(하위 도메인 포함). 2. 여러 항목은 줄바꿈 또는 쉼표(,)로 구분하세요. 와일드카드는 지원하지 않으며(예전의 *.youdao.com 형식은 youdao.com으로 처리합니다) 형식이 맞지 않는 항목은 무시됩니다.`,
   },
   import_network_confirm_title: {
     zh: `要应用配置文件中的网络相关设置吗？`,
@@ -4474,11 +4474,11 @@ export const I18N = {
     ko: `이 파일의 네트워크 관련 설정을 적용할까요?`,
   },
   import_network_confirm_message: {
-    zh: `这个配置文件会加入下列项目：它们会改变浏览器的网络规则、从哪里下载网页规则，或把翻译内容和密钥发送到哪里。请确认你信任这个文件的来源。选择“保留当前设置”时，其他设置仍会照常导入。`,
-    en: `This file adds the items below. They change the browser's network rules, where page rules are downloaded from, or where your translations and keys are sent. Only apply them if you trust where this file came from. If you keep your current settings, everything else is still imported.`,
-    zh_TW: `這個設定檔會加入下列項目：它們會改變瀏覽器的網路規則、從哪裡下載網頁規則，或把翻譯內容和金鑰送到哪裡。請確認你信任這個檔案的來源。選「保留目前設定」時，其他設定仍會照常匯入。`,
-    ja: `このファイルは以下の項目を追加します。これらはブラウザーのネットワークルール、ページルールのダウンロード元、翻訳内容とキーの送信先を変更します。ファイルの入手元を信頼できる場合のみ適用してください。「現在の設定を維持」を選んでも、そのほかの設定は通常どおりインポートされます。`,
-    ko: `이 파일은 아래 항목을 추가합니다. 이 항목들은 브라우저의 네트워크 규칙, 페이지 규칙을 내려받는 위치, 번역 내용과 키를 보내는 곳을 바꿉니다. 파일 출처를 신뢰할 때만 적용하세요. '현재 설정 유지'를 선택해도 나머지 설정은 그대로 가져옵니다.`,
+    zh: `这个配置文件会加入下列项目：它们会改变浏览器的网络规则、从哪里下载网页规则、把翻译内容和密钥发送到哪里，或插入网页的样式。请确认你信任这个文件的来源。选择“保留当前设置”时，其他设置仍会照常导入。`,
+    en: `This file adds the items below. They change the browser's network rules, where page rules are downloaded from, where your translations and keys are sent, or the styles added to web pages. Only apply them if you trust where this file came from. If you keep your current settings, everything else is still imported.`,
+    zh_TW: `這個設定檔會加入下列項目：它們會改變瀏覽器的網路規則、從哪裡下載網頁規則、把翻譯內容和金鑰送到哪裡，或插入網頁的樣式。請確認你信任這個檔案的來源。選「保留目前設定」時，其他設定仍會照常匯入。`,
+    ja: `このファイルは以下の項目を追加します。これらはブラウザーのネットワークルール、ページルールのダウンロード元、翻訳内容とキーの送信先、またはページに挿入するスタイルを変更します。ファイルの入手元を信頼できる場合のみ適用してください。「現在の設定を維持」を選んでも、そのほかの設定は通常どおりインポートされます。`,
+    ko: `이 파일은 아래 항목을 추가합니다. 이 항목들은 브라우저의 네트워크 규칙, 페이지 규칙을 내려받는 위치, 번역 내용과 키를 보내는 곳, 또는 웹페이지에 삽입되는 스타일을 바꿉니다. 파일 출처를 신뢰할 때만 적용하세요. '현재 설정 유지'를 선택해도 나머지 설정은 그대로 가져옵니다.`,
   },
   import_network_confirm_apply: {
     zh: `应用文件中的设置`,
@@ -4535,6 +4535,27 @@ export const I18N = {
     zh_TW: `設定檔中的網路相關設定沒有套用，已保留你目前的設定。`,
     ja: `ファイル内のネットワーク関連の設定は適用せず、現在の設定を維持しました。`,
     ko: `파일의 네트워크 관련 설정은 적용하지 않고 현재 설정을 유지했습니다.`,
+  },
+  import_network_custom_styles: {
+    zh: `译文自定义样式（这段 CSS 会插入你翻译的每个网页）`,
+    en: `Custom translation styles (this CSS is added to every page you translate)`,
+    zh_TW: `譯文自訂樣式（這段 CSS 會插入你翻譯的每個網頁）`,
+    ja: `訳文のカスタムスタイル（この CSS は翻訳するすべてのページに挿入されます）`,
+    ko: `번역문 사용자 지정 스타일(이 CSS는 번역하는 모든 페이지에 삽입됩니다)`,
+  },
+  import_setting_styles_cleaned: {
+    zh: `已移除导入样式中会加载外部资源的写法。`,
+    en: `Parts of the imported styles that load external resources were removed.`,
+    zh_TW: `已移除匯入樣式中會載入外部資源的寫法。`,
+    ja: `インポートしたスタイルから、外部リソースを読み込む記述を削除しました。`,
+    ko: `가져온 스타일에서 외부 리소스를 불러오는 부분을 제거했습니다.`,
+  },
+  network_list_ignored: {
+    zh: `下列项目不会生效（格式不符或超出数量上限）：{0}`,
+    en: `These entries are ignored (unsupported format or over the limit): {0}`,
+    zh_TW: `下列項目不會套用（格式不符或超過數量上限）：{0}`,
+    ja: `次の項目は適用されません（形式が正しくないか、上限を超えています）：{0}`,
+    ko: `다음 항목은 적용되지 않습니다(형식이 맞지 않거나 개수 제한 초과): {0}`,
   },
 };
 

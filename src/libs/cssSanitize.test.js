@@ -1,4 +1,4 @@
-import { sanitizeRemoteCss } from "./cssSanitize";
+import { sanitizeImportedStyleCode, sanitizeRemoteCss } from "./cssSanitize";
 
 // 預設訂閱規則（cocogo-rules_v2.json）實際使用的 injectCss：只有版面修正，不可被改動
 const DEFAULT_SUBSCRIPTION_CSS = `.ytLockupMetadataViewModelStandard.ytLockupMetadataViewModelRichGridLegacyTypography .ytLockupMetadataViewModelTitle {
@@ -143,7 +143,84 @@ describe("sanitizeRemoteCss is not fooled by escapes, comments or broken syntax"
     ).toBe(".a { color: red; background: none");
   });
 
+  // 瀏覽器先把 \r\n、\r、\f 都換成 \n（CSS Syntax 3.3）；「\」接換行在字串裡是續行，字串不會結束
+  test.each([
+    ["\r\n", "CRLF"],
+    ["\r", "CR"],
+    ["\n", "LF"],
+    ["\f", "FF"],
+  ])(
+    "a backslash before %#: %s continues the string, so the url() after it is still found",
+    (newline) => {
+      const continued = `p::before{content:"x\\${newline}" url(//evil.example/leak.png)}`;
+      const hidden = `p{font-family:"\\${newline}";background:url(//evil.example/1)}`;
+
+      expect(sanitizeRemoteCss(continued)).not.toContain("evil.example");
+      expect(sanitizeRemoteCss(hidden)).not.toContain("evil.example");
+    }
+  );
+
+  test("line endings are normalised the way the browser reads them", () => {
+    expect(sanitizeRemoteCss(".a {\r\n  color: red;\r}\f")).toBe(
+      ".a {\n  color: red;\n}\n"
+    );
+  });
+
+  test("a NUL character is read as U+FFFD, like the browser does", () => {
+    expect(sanitizeRemoteCss(".a\0b { color: red; }")).toBe(
+      ".a\uFFFDb { color: red; }"
+    );
+  });
+
   test.each([undefined, null, 42, {}])("treats %p as no CSS", (value) => {
     expect(sanitizeRemoteCss(value)).toBe("");
+  });
+});
+
+describe("sanitizeImportedStyleCode (translation styles from an imported settings file)", () => {
+  test.each([
+    "color: red; font-weight: bold;",
+    'font-family: "Noto Sans TC", sans-serif;',
+    "color: #333;\n&:hover {\n  color: #111;\n}",
+    'content: "}";',
+  ])("keeps ordinary style code: %p", (css) => {
+    expect(sanitizeImportedStyleCode(css)).toBe(css);
+  });
+
+  test("removes external resources like sanitizeRemoteCss", () => {
+    const result = sanitizeImportedStyleCode(
+      "color: red; background: url(//evil.example/x.png);"
+    );
+
+    expect(result).toBe("color: red; background: none;");
+  });
+
+  test("comments become a space, so dropping them later cannot join two words", () => {
+    // @emotion/css 組 CSS 時會刪掉註解；先換成空白，ur 與 l( 就不會被接起來
+    expect(sanitizeImportedStyleCode("a: ur/**/l(x); b: 1px/* c */2px;")).toBe(
+      "a: ur l(x); b: 1px 2px;"
+    );
+  });
+
+  test("a comment inside a string is text, not a comment", () => {
+    expect(sanitizeImportedStyleCode('content: "/* x */";')).toBe(
+      'content: "/* x */";'
+    );
+  });
+
+  test("a stray closing brace cannot leave the style's own class", () => {
+    expect(sanitizeImportedStyleCode("color: red;} p { color: blue; }")).toBe(
+      "color: red; p { color: blue; }"
+    );
+  });
+
+  test("an unclosed block is closed at the end", () => {
+    expect(sanitizeImportedStyleCode("&:hover { color: red;")).toBe(
+      "&:hover { color: red;\n\n}"
+    );
+  });
+
+  test.each([undefined, null, 42])("treats %p as no CSS", (value) => {
+    expect(sanitizeImportedStyleCode(value)).toBe("");
   });
 });
