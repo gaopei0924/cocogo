@@ -49,6 +49,7 @@ import ApiActionBar from "./ApiActionBar";
 import { ApiFormAccordion, ApiFormSection } from "./ApiFormSection";
 import UnsavedChangesDialog from "./UnsavedChangesDialog";
 import useInAppLinkGuard from "./useInAppLinkGuard";
+import { FILL_COLUMN_SX, FILL_ITEM_SX } from "./fillViewport";
 import {
   OPT_TRANS_DEEPLX,
   // OPT_TRANS_OLLAMA,
@@ -1696,8 +1697,9 @@ export default function Apis() {
   }, []);
 
   return (
-    <Box>
-      <Stack spacing={3}>
+    // md 以上撐滿 ContentShell 的外框（見 fillViewport.js），md 以下維持整頁捲動
+    <Box sx={FILL_COLUMN_SX}>
+      <Stack spacing={3} sx={FILL_ITEM_SX}>
         <Alert severity="info">
           {i18n("about_api")}
           <br />
@@ -1833,7 +1835,8 @@ export default function Apis() {
             borderColor: "divider",
             borderRadius: 1,
             overflow: "hidden",
-            height: { md: "calc(100vh - 250px)" },
+            // 高度交給 ContentShell 的外框：吃下剩餘高度，左右兩欄各自捲動
+            ...FILL_ITEM_SX,
           }}
         >
           <Box

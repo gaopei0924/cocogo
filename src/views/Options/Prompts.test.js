@@ -1,5 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { expectFillLayout } from "./fillViewport.testUtils";
 import {
   PROMPT_CATEGORY_BATCH_SYSTEM,
   PROMPT_CATEGORY_DICTIONARY,
@@ -99,5 +100,26 @@ describe("Prompts", () => {
       expect(container.textContent).not.toContain("用户提示词");
       unmount();
     }
+  });
+});
+
+describe("Prompts fill layout", () => {
+  afterEach(() => {
+    mockUsePromptList.mockReset();
+    document.body.innerHTML = "";
+  });
+
+  // 與 API 頁面相同：由 ContentShell 的外框決定高度，左右兩欄各自捲動
+  test("fills the shell frame with flex instead of a hard-coded viewport height", () => {
+    const view = renderPrompts("Translate");
+    const root = view.container.firstElementChild;
+    const stack = root.firstElementChild;
+    const masterDetail =
+      view.container.querySelector("ul.MuiList-root").parentElement
+        .parentElement;
+
+    expectFillLayout(root, stack, masterDetail);
+
+    view.unmount();
   });
 });

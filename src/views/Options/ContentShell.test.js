@@ -61,6 +61,7 @@ function render(path) {
           <Route element={<ContentShell />}>
             <Route index element={<Page id="setting-page" />} />
             <Route path="apis" element={<Page id="apis-page" />} />
+            <Route path="prompts" element={<Page id="prompts-page" />} />
             <Route path="rules" element={<Page id="rules-page" />} />
           </Route>
         </Routes>
@@ -105,6 +106,16 @@ describe("Options ContentShell", () => {
       view.byTestId("options-content").getAttribute("data-fill-viewport")
     ).toBe("true");
     expect(view.byTestId("apis-page")).not.toBe(null);
+    view.unmount();
+  });
+
+  test("gives the prompts page the same viewport-height frame", () => {
+    const view = render("/prompts");
+
+    expect(
+      view.byTestId("options-content").getAttribute("data-fill-viewport")
+    ).toBe("true");
+    expect(view.byTestId("prompts-page")).not.toBe(null);
     view.unmount();
   });
 

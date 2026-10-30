@@ -1,6 +1,7 @@
 import { Outlet, useLocation } from "react-router-dom";
 import Box from "@mui/material/Box";
 import ApiKeyNotice from "./ApiKeyNotice";
+import { FILL_VIEWPORT_PATHS } from "./fillViewport";
 
 // 內容區最大寬度：大螢幕上一行字不會拉到 2000px 以上
 export const OPTIONS_CONTENT_MAX_WIDTH = 1200;
@@ -9,14 +10,11 @@ export const OPTIONS_CONTENT_MAX_WIDTH = 1200;
 // 再留 3px 餘裕：主題日後微調頁首邊框時，才不會又冒出 1px 的整頁捲軸
 const FILL_VIEWPORT_OFFSET = 100;
 
-// 主從式面板的頁面：外框撐滿視窗剩餘高度，讓頁面只在面板內部捲動
-const FILL_VIEWPORT_PATHS = new Set(["/apis"]);
-
 /**
  * 撐滿視窗時的外框樣式（只在 md 以上生效，手機版維持一般的整頁捲動）。
  *
- * 契約：路由頁面放在 flex 欄位裡、高度已確定。頁面根元素用
- * `flex: 1; minHeight: 0`（並把內部面板改成 flex 撐滿），就不必再寫死
+ * 契約：路由頁面放在 flex 欄位裡、高度已確定。頁面根元素用 FILL_COLUMN_SX、
+ * 內部的 Stack 與主從面板用 FILL_ITEM_SX 一路撐滿（見 fillViewport.js），就不必再寫死
  * `calc(100vh - Npx)`，也不會出現外層與面板同時捲動的雙捲軸。
  */
 const FILL_VIEWPORT_SX = {
