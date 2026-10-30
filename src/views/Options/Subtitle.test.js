@@ -1,7 +1,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider, createTheme } from "@mui/material/styles";
-import { SubtitleStylePreview, SUBTITLE_PREVIEW_BACKDROP } from "./Subtitle";
+import {
+  SubtitleStylePreview,
+  SUBTITLE_PREVIEW_BACKDROP,
+  cssTextToReactStyle,
+} from "./Subtitle";
 import { DEFAULT_SUBTITLE_SETTING } from "../../config";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,5 +104,51 @@ describe.each(["light", "dark"])("字幕樣式預覽（%s 模式）", (mode) => 
     expect(rules).toContain("linear-gradient");
     expect(rules).not.toMatch(/background-color:\s*(#ffffff|#fff\b|white)/);
     expect(frame.textContent).toContain("This is an example subtitle");
+  });
+
+  test("設定裡的 CSS 樣式套用在預覽字幕上", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <ThemeProvider theme={createTheme({ palette: { mode } })}>
+          <SubtitleStylePreview
+            windowStyle="background-color: rgba(0, 0, 0, 0.72); --kt-gap: 4px;"
+            originStyle="font-size: 18px; line-height: 1.6;"
+            translationStyle="font-size: 14px; text-shadow: 1px 1px 2px #000;"
+            displayOrder="original-first"
+          />
+        </ThemeProvider>
+      );
+    });
+
+    const [origin, translation] = container.querySelectorAll("p");
+
+    expect(origin.style.fontSize).toBe("18px");
+    expect(origin.style.lineHeight).toBe("1.6");
+    expect(translation.style.fontSize).toBe("14px");
+    expect(origin.parentElement.style.getPropertyValue("--kt-gap")).toBe("4px");
+  });
+});
+
+describe("cssTextToReactStyle", () => {
+  test("CSS 屬性名稱轉成 React 的 camelCase，自訂屬性保留原樣", () => {
+    expect(
+      cssTextToReactStyle(
+        "font-size: 18px; line-height: 1.6;\n-webkit-text-stroke: 1px #000; --kt-gap: 4px;"
+      )
+    ).toEqual({
+      fontSize: "18px",
+      lineHeight: "1.6",
+      WebkitTextStroke: "1px #000",
+      "--kt-gap": "4px",
+    });
+  });
+
+  test("空字串與沒有冒號的片段不產生樣式", () => {
+    expect(cssTextToReactStyle("")).toEqual({});
+    expect(cssTextToReactStyle("color red; ;")).toEqual({});
   });
 });

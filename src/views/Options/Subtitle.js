@@ -53,6 +53,29 @@ const parseCssToObject = (cssString) => {
   return result;
 };
 
+// font-size → fontSize、-webkit-text-stroke → WebkitTextStroke；--自訂屬性 React 會原樣處理
+const toReactStyleKey = (key) =>
+  key.startsWith("--")
+    ? key
+    : key
+        .replace(/^-(?=[a-z])/, "")
+        .replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+        .replace(/^(webkit|moz|ms)(?=[A-Z])/, (prefix) =>
+          prefix === "ms" ? prefix : prefix[0].toUpperCase() + prefix.slice(1)
+        );
+
+/**
+ * 把設定裡的 CSS 文字轉成 React 的 style 物件，供預覽使用。
+ * 編輯用的暫存仍維持 CSS 屬性名稱（parseCssToObject），才能原樣寫回設定。
+ */
+export const cssTextToReactStyle = (cssString) =>
+  Object.fromEntries(
+    Object.entries(parseCssToObject(cssString)).map(([key, value]) => [
+      toReactStyleKey(key),
+      value,
+    ])
+  );
+
 /**
  * 将 JavaScript CSS 样式对象转换回标准 CSS 字符串
  */
@@ -223,10 +246,16 @@ export function SubtitleStylePreview({
 }) {
   const i18n = useI18n();
 
-  const windowCss = useMemo(() => parseCssToObject(windowStyle), [windowStyle]);
-  const originCss = useMemo(() => parseCssToObject(originStyle), [originStyle]);
+  const windowCss = useMemo(
+    () => cssTextToReactStyle(windowStyle),
+    [windowStyle]
+  );
+  const originCss = useMemo(
+    () => cssTextToReactStyle(originStyle),
+    [originStyle]
+  );
   const transCss = useMemo(
-    () => parseCssToObject(translationStyle),
+    () => cssTextToReactStyle(translationStyle),
     [translationStyle]
   );
   const originPreview = (
