@@ -1,5 +1,11 @@
 import { useCallback, useMemo, useState } from "react";
+import { alpha } from "@mui/material/styles";
 import { API_SPE_TYPES } from "../config";
+import { BRAND_COLOR } from "../config/brand";
+
+// 選單疊在影片上方的深色底，強調色一律取自品牌色票（取代殘留的舊 KISS 藍）
+const SWITCH_TRACK_ON = alpha(BRAND_COLOR, 0.8);
+const OPTION_SELECTED_BG = alpha(BRAND_COLOR, 0.3);
 
 /**
  * Label 组件 - 单行文本溢出省略包装标签
@@ -84,7 +90,7 @@ function Switch({ label, name, value, onChange, disabled }) {
           width: 40,
           height: 24,
           borderRadius: 12,
-          background: value ? "rgba(32,156,238,.8)" : "rgba(255,255,255,.3)",
+          background: value ? SWITCH_TRACK_ON : "rgba(255,255,255,.3)",
           position: "relative",
         }}
       >
@@ -182,9 +188,7 @@ function Select({ label, name, value, options, onChange, disabled }) {
                 padding: "8px 12px",
                 cursor: "pointer",
                 background:
-                  option.value === value
-                    ? "rgba(32,156,238,.3)"
-                    : "transparent",
+                  option.value === value ? OPTION_SELECTED_BG : "transparent",
                 opacity: option.value === value ? 1 : 0.8,
                 transition: "all 0.2s",
               }}
@@ -193,9 +197,7 @@ function Select({ label, name, value, options, onChange, disabled }) {
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.background =
-                  option.value === value
-                    ? "rgba(32,156,238,.3)"
-                    : "transparent";
+                  option.value === value ? OPTION_SELECTED_BG : "transparent";
               }}
             >
               {option.label}
