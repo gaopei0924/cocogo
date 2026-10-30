@@ -1,6 +1,8 @@
-import { checkRules, matchRule } from "./rules";
-import { getDisabledSubRules, getRulesWithDefault } from "./storage";
+import { checkRules, matchRule, saveRule } from "./rules";
+import { getDisabledSubRules, getRulesWithDefault, setRules } from "./storage";
 import { loadOrFetchSubRules } from "./subRules";
+import { trySyncRules } from "./sync";
+import { trySyncRulesPolyfill } from "./syncPolyfill";
 
 jest.mock("./storage", () => ({
   getRulesWithDefault: jest.fn(),
@@ -14,6 +16,10 @@ jest.mock("./subRules", () => ({
 
 jest.mock("./sync", () => ({
   trySyncRules: jest.fn(),
+}));
+
+jest.mock("./syncPolyfill", () => ({
+  trySyncRulesPolyfill: jest.fn(),
 }));
 
 jest.mock("./log", () => ({
@@ -200,5 +206,43 @@ describe("remote rule sanitisation", () => {
     });
 
     expect(rule.transStartHook).toBe("");
+  });
+});
+
+describe("saveRule cloud sync", () => {
+  beforeEach(() => {
+    getRulesWithDefault.mockResolvedValue([{ pattern: "*", selector: "p" }]);
+    setRules.mockResolvedValue(undefined);
+  });
+
+  // rules.js 會被打包進 content.js，不能直接呼叫 sync.js（會連同 webdav 一起打包），
+  // 預設改走 syncPolyfill：擴充功能前台請背景頁代為同步，油猴則在本地同步
+  test("syncs through the cross-context entry after saving", async () => {
+    await saveRule({ pattern: "example.com", transOpen: "true" });
+
+    expect(setRules).toHaveBeenCalledTimes(1);
+    expect(trySyncRulesPolyfill).toHaveBeenCalledTimes(1);
+    expect(trySyncRules).not.toHaveBeenCalled();
+  });
+
+  test("the background passes its own sync function", async () => {
+    const syncRules = jest.fn();
+
+    await saveRule({ pattern: "example.com", transOpen: "true" }, syncRules);
+
+    expect(syncRules).toHaveBeenCalledTimes(1);
+    expect(trySyncRulesPolyfill).not.toHaveBeenCalled();
+  });
+
+  test("syncs only after the rules are stored", async () => {
+    const order = [];
+    setRules.mockImplementation(async () => {
+      order.push("setRules");
+    });
+    const syncRules = jest.fn(() => order.push("sync"));
+
+    await saveRule({ pattern: "example.com" }, syncRules);
+
+    expect(order).toEqual(["setRules", "sync"]);
   });
 });

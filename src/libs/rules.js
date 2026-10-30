@@ -15,7 +15,7 @@ import {
 } from "../config";
 import { loadOrFetchSubRules } from "./subRules";
 import { getRulesWithDefault, setRules, getDisabledSubRules } from "./storage";
-import { trySyncRules } from "./sync";
+import { trySyncRulesPolyfill } from "./syncPolyfill";
 import { kissLog } from "./log";
 import { stripRuleScripts } from "./ruleSecurity";
 
@@ -399,8 +399,11 @@ export const checkRules = (rules) => {
  * 保存或更新单条用户自定义规则。
  * 检查是否存在冲突并进行属性合并，最后同步更新规则列表。
  * @param {Object} curRule 待保存的规则对象
+ * @param {Function} [syncRules] 存檔後觸發的雲端同步。背景頁直接傳入 sync.js 的 trySyncRules；
+ *   其餘環境經由 syncPolyfill（擴充功能前台請背景頁代為同步，油猴在本地同步）。
+ *   本檔會被打包進 content.js，不能直接 import sync.js，否則會連同 webdav 一起打包。
  */
-export const saveRule = async (curRule) => {
+export const saveRule = async (curRule, syncRules = trySyncRulesPolyfill) => {
   // 获取当前所有的规则列表
   const rules = await getRulesWithDefault();
 
@@ -448,5 +451,5 @@ export const saveRule = async (curRule) => {
   await setRules(rules);
 
   // 触发跨端/多终端规则同步
-  trySyncRules();
+  syncRules();
 };
