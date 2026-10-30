@@ -1,17 +1,22 @@
 /**
  * 背景頁的訊息處理器：
  * - 規則與設定的雲端同步改由背景頁執行，content.js 才不必打包 webdav。
+ * - 注入 CSS 要落在發出訊息的那個分頁與 frame，而不是目前作用中的分頁。
  */
+import browser from "webextension-polyfill";
 import {
   KV_RULES_KEY,
   KV_SETTING_KEY,
   KV_WORDS_KEY,
+  MSG_INJECT_CSS,
   MSG_SAVE_RULE,
   MSG_SYNC_DATA,
   MSG_SYNC_RULES,
 } from "./config";
 import { syncData, trySyncRules } from "./libs/sync";
 import { saveRule } from "./libs/rules";
+import { getCurTabId } from "./libs/msg";
+import { injectInternalCss } from "./libs/injector";
 
 const mockListeners = {};
 
@@ -130,5 +135,47 @@ describe("cloud sync on behalf of content scripts and extension pages", () => {
     await dispatch(MSG_SAVE_RULE, rule);
 
     expect(saveRule).toHaveBeenCalledWith(rule, trySyncRules);
+  });
+});
+
+describe("custom CSS injection", () => {
+  const CSS = ".ad { display: none; }";
+
+  beforeEach(() => {
+    browser.scripting.executeScript.mockResolvedValue([]);
+    getCurTabId.mockResolvedValue(99);
+  });
+
+  const injectedTarget = () =>
+    browser.scripting.executeScript.mock.calls[0][0].target;
+
+  test("lands in the frame that asked, even when its tab is in the background", async () => {
+    await dispatch(MSG_INJECT_CSS, CSS, { tab: { id: 7 }, frameId: 3 });
+
+    expect(browser.scripting.executeScript).toHaveBeenCalledWith({
+      target: { tabId: 7, frameIds: [3] },
+      func: injectInternalCss,
+      args: [CSS],
+      world: "MAIN",
+    });
+    expect(getCurTabId).not.toHaveBeenCalled();
+  });
+
+  test("the top frame (frameId 0) is targeted on its own", async () => {
+    await dispatch(MSG_INJECT_CSS, CSS, { tab: { id: 7 }, frameId: 0 });
+
+    expect(injectedTarget()).toEqual({ tabId: 7, frameIds: [0] });
+  });
+
+  test("without a frame id it covers every frame of the sender's tab", async () => {
+    await dispatch(MSG_INJECT_CSS, CSS, { tab: { id: 7 } });
+
+    expect(injectedTarget()).toEqual({ tabId: 7, allFrames: true });
+  });
+
+  test("a sender outside any tab falls back to the active tab", async () => {
+    await dispatch(MSG_INJECT_CSS, CSS, { id: "extension-id" });
+
+    expect(injectedTarget()).toEqual({ tabId: 99, allFrames: true });
   });
 });
