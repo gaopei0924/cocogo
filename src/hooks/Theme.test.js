@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { act } from "react";
@@ -282,5 +283,43 @@ describe("品牌字型 Inter", () => {
     );
     expect(license).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/);
     expect(license).toMatch(/The Inter Project Authors/);
+  });
+});
+
+describe("Inter 子集的來源可追溯、可重建", () => {
+  const repoRoot = path.resolve(__dirname, "../..");
+  const fontPath = path.join(repoRoot, "public", BRAND_FONT_FILE);
+  const scriptPath = path.join(
+    repoRoot,
+    "src/scripts/fonts/make_inter_subset.py"
+  );
+  const sha256 = (file) =>
+    crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const pinned = (script, name) =>
+    script.match(new RegExp(`^${name} = "([0-9a-f]{64})"$`, "m"))?.[1];
+
+  test("重建腳本放在 repo 裡，記下來源與產物的 SHA-256", () => {
+    expect(fs.existsSync(scriptPath)).toBe(true);
+    const script = fs.readFileSync(scriptPath, "utf8");
+    expect(pinned(script, "SOURCE_SHA256")).toEqual(expect.any(String));
+    // 打包的字型必須就是腳本記錄的那份產物；換字型卻沒更新腳本時這裡會失敗
+    expect(pinned(script, "OUTPUT_SHA256")).toBe(sha256(fontPath));
+    // 子集範圍要跟 @font-face 的 unicode-range 一致
+    expect(script).toContain("U+0000-00FF");
+    expect(script).toContain("U+FFFD");
+  });
+
+  test("第三方授權清單列出 Inter（SIL OFL 1.1）與來源", () => {
+    const notices = fs.readFileSync(
+      path.join(repoRoot, "public/THIRD-PARTY-LICENSES.txt"),
+      "utf8"
+    );
+    const script = fs.readFileSync(scriptPath, "utf8");
+    expect(notices).toContain(BRAND_FONT_FILE);
+    expect(notices).toMatch(/SIL Open Font License, Version 1\.1/);
+    expect(notices).toContain("The Inter Project Authors");
+    expect(notices).toContain("https://github.com/rsms/inter");
+    expect(notices).toContain("src/scripts/fonts/make_inter_subset.py");
+    expect(notices).toContain(pinned(script, "SOURCE_SHA256"));
   });
 });

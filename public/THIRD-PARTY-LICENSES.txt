@@ -27,6 +27,7 @@ Generated: 2026-07-30
 Source of data: `pnpm licenses list --prod --json`
 Distinct license identifiers: 17
 Packages listed: 1233
+Bundled fonts (non-npm): 1 — see PART 3 / 隨附字型見 PART 3
 --------------------------------------------------------------------------------
 
 NOTE / 說明：此清單涵蓋所有 production 相依樹中的套件（含建置期
@@ -8886,6 +8887,40 @@ FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+--------------------------------------------------------------------------------
+
+
+================================================================================
+PART 3 — BUNDLED FONTS (NON-NPM) / 隨附字型（非 npm 套件）
+================================================================================
+
+【繁體中文】
+
+以下字型不是透過 npm 安裝，而是直接放在 public/ 隨擴充功能一起發佈。
+依 SIL Open Font License 1.1，授權全文與著作權聲明和字型檔放在同一資料夾。
+這份子集可用 repo 裡的腳本從下列來源檔重建，產物雜湊記錄在腳本的 OUTPUT_SHA256。
+
+【English】
+
+The font below is not an npm dependency; it ships as-is under public/.
+As required by the SIL Open Font License 1.1, the license text and the
+copyright notice sit next to the font file. The subset can be rebuilt from
+the source file listed below with the script in this repository; the
+expected output hash is recorded as OUTPUT_SHA256 in that script.
+
+* Inter 4.001 (variable font, Latin subset)
+    File:       fonts/InterVariable-latin.woff2
+    License:    SIL Open Font License, Version 1.1 (OFL-1.1)
+    License text: fonts/Inter-OFL.txt
+    Copyright:  Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+    Homepage:   https://github.com/rsms/inter
+    Source:     Google Fonts "Inter" family download (https://fonts.google.com/specimen/Inter),
+                file Inter-VariableFont_opsz,wght.ttf, "Version 4.001;git-66647c0bb",
+                SHA-256 0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8
+    Changes:    opsz fixed at 14, wght limited to 400–700, Latin subset only,
+                hinting removed, converted to WOFF2. Font names unchanged
+                (the OFL notice declares no Reserved Font Name).
+    Build:      src/scripts/fonts/make_inter_subset.py
 --------------------------------------------------------------------------------
 
 
