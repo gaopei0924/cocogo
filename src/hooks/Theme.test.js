@@ -1,0 +1,194 @@
+import fs from "fs";
+import path from "path";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import Button from "@mui/material/Button";
+import { createTheme, getContrastRatio } from "@mui/material/styles";
+import ThemeProvider, {
+  BRAND_FONT_FAMILY,
+  BRAND_FONT_FILE,
+  DARK_PALETTE,
+  LIGHT_PALETTE,
+  buildBrandFontFaces,
+  buildThemeOptions,
+} from "./Theme";
+import { BRAND_COLOR, BRAND_COLOR_STRONG } from "../config/brand";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+// 只測主題本身，不牽動設定儲存（webextension-polyfill 在 jsdom 無法載入）
+jest.mock("./ColorMode", () => ({
+  useDarkMode: () => ({ darkMode: "light", toggleDarkMode: jest.fn() }),
+}));
+
+// WCAG AA：一般文字 4.5:1；非文字元件（焦點環、圖示）3:1
+const AA_TEXT = 4.5;
+const AA_NON_TEXT = 3;
+const STATUS_COLORS = [
+  "primary",
+  "secondary",
+  "info",
+  "success",
+  "warning",
+  "error",
+];
+
+describe("亮色色板對比", () => {
+  test("primary 文字色改用 BRAND_COLOR_STRONG，品牌主色退為 light", () => {
+    expect(LIGHT_PALETTE.primary.main).toBe(BRAND_COLOR_STRONG);
+    expect(LIGHT_PALETTE.primary.light).toBe(BRAND_COLOR);
+  });
+
+  test.each(STATUS_COLORS)("%s.main 當文字在白底與頁面底色都達 AA", (key) => {
+    const { main } = LIGHT_PALETTE[key];
+    expect(getContrastRatio(main, LIGHT_PALETTE.background.paper)).toBeGreaterThanOrEqual(AA_TEXT);
+    expect(getContrastRatio(main, LIGHT_PALETTE.background.default)).toBeGreaterThanOrEqual(AA_TEXT);
+  });
+
+  test("contained 按鈕的白字在 primary 底達 AA", () => {
+    const { main, contrastText } = LIGHT_PALETTE.primary;
+    expect(getContrastRatio(contrastText, main)).toBeGreaterThanOrEqual(AA_TEXT);
+  });
+});
+
+describe("暗色色板對比", () => {
+  test.each(STATUS_COLORS)("%s.main 當文字在 paper 與 default 底都達 AA", (key) => {
+    const { main } = DARK_PALETTE[key];
+    expect(getContrastRatio(main, DARK_PALETTE.background.paper)).toBeGreaterThanOrEqual(AA_TEXT);
+    expect(getContrastRatio(main, DARK_PALETTE.background.default)).toBeGreaterThanOrEqual(AA_TEXT);
+  });
+
+  test("primary 上的 contrastText 達 AA", () => {
+    const { main, contrastText } = DARK_PALETTE.primary;
+    expect(getContrastRatio(contrastText, main)).toBeGreaterThanOrEqual(AA_TEXT);
+  });
+});
+
+describe("鍵盤焦點環", () => {
+  test.each([
+    ["亮色", LIGHT_PALETTE],
+    ["暗色", DARK_PALETTE],
+  ])("%s主題的 MuiButtonBase 在 Mui-focusVisible 時畫出主色外框", (_, palette) => {
+    const theme = createTheme(buildThemeOptions(palette, 16));
+    const root = theme.components.MuiButtonBase.styleOverrides.root;
+    expect(root["&.Mui-focusVisible"]).toEqual(
+      expect.objectContaining({
+        outline: `2px solid ${palette.primary.main}`,
+        outlineOffset: 2,
+      })
+    );
+    // 焦點環屬於非文字元件，對背景需 3:1
+    expect(
+      getContrastRatio(palette.primary.main, palette.background.paper)
+    ).toBeGreaterThanOrEqual(AA_NON_TEXT);
+  });
+
+  test.each(["MuiTab", "MuiMenuItem", "MuiListItemButton", "MuiAccordionSummary"])(
+    "%s 佔滿整列，焦點環改畫在內側以免被 overflow 裁掉",
+    (name) => {
+      const theme = createTheme(buildThemeOptions(LIGHT_PALETTE, 16));
+      const root = theme.components[name].styleOverrides.root;
+      expect(root["&.Mui-focusVisible"]).toEqual({ outlineOffset: -2 });
+    }
+  );
+
+  test("實際渲染：鍵盤聚焦的按鈕會套上外框，不被 ButtonBase 的 outline:0 蓋掉", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <Button>focus me</Button>
+        </ThemeProvider>
+      );
+    });
+
+    const button = container.querySelector("button");
+    act(() => {
+      button.focus();
+    });
+
+    expect(button.classList.contains("Mui-focusVisible")).toBe(true);
+    const style = window.getComputedStyle(button);
+    expect(style.outlineStyle || style.outline).toMatch(/solid/);
+    expect(style.outlineColor || style.outline).toMatch(
+      /rgb\(14, 116, 144\)|#0e7490/i
+    );
+
+    act(() => root.unmount());
+    container.remove();
+  });
+});
+
+describe("懸浮球", () => {
+  const fab = createTheme(buildThemeOptions(LIGHT_PALETTE, 16)).components
+    .MuiFab.styleOverrides.primary;
+
+  test("漸層改為品牌色 #0891B2 → #0E7490", () => {
+    expect(fab.backgroundImage).toBe(
+      `linear-gradient(135deg, ${BRAND_COLOR} 0%, ${BRAND_COLOR_STRONG} 100%)`
+    );
+  });
+
+  test("白色圖示在漸層兩端都達非文字 3:1", () => {
+    expect(getContrastRatio("#FFFFFF", BRAND_COLOR)).toBeGreaterThanOrEqual(AA_NON_TEXT);
+    expect(getContrastRatio("#FFFFFF", BRAND_COLOR_STRONG)).toBeGreaterThanOrEqual(AA_NON_TEXT);
+  });
+
+  test("hover 不再提亮（提亮會讓白色圖示對比下降）", () => {
+    expect(fab["&:hover"].filter).not.toMatch(/brightness\(1\.\d+\)/);
+  });
+});
+
+describe("品牌字型 Inter", () => {
+  test("字型堆疊：Inter 在前，繁中字型在通用字族之前，拿掉不含中文的 Roboto/Arial", () => {
+    const fonts = BRAND_FONT_FAMILY.split(",");
+    expect(fonts[0]).toBe("Inter");
+    expect(fonts).toEqual(
+      expect.arrayContaining(['"PingFang TC"', '"Noto Sans TC"', '"Microsoft JhengHei"'])
+    );
+    expect(fonts[fonts.length - 1]).toBe("sans-serif");
+    expect(fonts).not.toContain("Roboto");
+    expect(fonts).not.toContain("Arial");
+  });
+
+  test.each(["chrome-extension:", "moz-extension:", "safari-web-extension:"])(
+    "擴充功能頁 (%s) 宣告打包的 Inter @font-face",
+    (protocol) => {
+      const styles = buildBrandFontFaces(protocol);
+      expect(styles["@font-face"]).toEqual(
+        expect.objectContaining({
+          fontFamily: "Inter",
+          fontDisplay: "swap",
+          fontWeight: "400 700",
+        })
+      );
+      expect(styles["@font-face"].src).toContain(`/${BRAND_FONT_FILE}`);
+      expect(styles["@font-face"].src).toContain('format("woff2")');
+      // 不能指向任何遠端字型 CDN
+      expect(styles["@font-face"].src).not.toMatch(/https?:/);
+    }
+  );
+
+  test.each(["https:", "http:", "file:", undefined])(
+    "一般網頁 (%s) 不宣告 @font-face，避免向宿主網站發出字型請求",
+    (protocol) => {
+      expect(buildBrandFontFaces(protocol)).toEqual({});
+    }
+  );
+
+  test("字型檔與 OFL 授權一起打包在 public/", () => {
+    const publicDir = path.resolve(__dirname, "../../public");
+    const fontPath = path.join(publicDir, BRAND_FONT_FILE);
+    expect(fs.existsSync(fontPath)).toBe(true);
+    // woff2 檔頭魔術字 "wOF2"
+    expect(fs.readFileSync(fontPath).subarray(0, 4).toString("latin1")).toBe("wOF2");
+    const license = fs.readFileSync(
+      path.join(path.dirname(fontPath), "Inter-OFL.txt"),
+      "utf8"
+    );
+    expect(license).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/);
+    expect(license).toMatch(/The Inter Project Authors/);
+  });
+});
