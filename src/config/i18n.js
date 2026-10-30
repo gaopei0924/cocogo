@@ -2980,27 +2980,6 @@ export const I18N = {
     ja: `単語をインポートするには、1行に1単語ずつ記述したtxtファイルを使用してください。`,
     ko: `단어를 가져오려면 한 줄에 한 단어씩 .txt 파일을 사용하세요.`,
   },
-  btn_tip_click_away: {
-    zh: `失焦隐藏/显示`,
-    en: `Loss of focus hide/show`,
-    zh_TW: `失焦隱藏/顯示`,
-    ja: `フォーカスを失った時に非表示/表示`,
-    ko: `포커스 잃을 시 숨기기/표시`,
-  },
-  btn_tip_follow_selection: {
-    zh: `跟随/固定模式`,
-    en: `Follow/Fixed Mode`,
-    zh_TW: `跟隨/固定模式`,
-    ja: `追従/固定モード`,
-    ko: `따라가기/고정 모드`,
-  },
-  btn_tip_simple_style: {
-    zh: `迷你/常规模式`,
-    en: `Mini/Regular Mode`,
-    zh_TW: `迷你/常規模式`,
-    ja: `ミニ/通常モード`,
-    ko: `미니/일반 모드`,
-  },
   btn_tip_dark_mode: {
     zh: `亮色/暗色/跟随系统`,
     en: `Light/Dark/Auto`,
