@@ -364,11 +364,12 @@ const addedSubscriptions = (imported, current) => {
       .filter(isSubscription)
       .map((item) => normalizeUrl(item.url))
   );
+  const incoming = Array.isArray(imported.subrulesList)
+    ? imported.subrulesList
+    : [];
   return [
     ...new Set(
-      imported.subrulesList
-        .filter(isSubscription)
-        .map((item) => normalizeUrl(item.url))
+      incoming.filter(isSubscription).map((item) => normalizeUrl(item.url))
     ),
   ]
     .filter((url) => url && !known.has(url))
@@ -408,7 +409,7 @@ const apiEntryOf = (api) => {
 
 const redirectedApis = (imported, current) => {
   const currentBySlug = indexApisBySlug(current);
-  return imported.transApis
+  return apisOf(imported)
     .filter((api) => isRedirectedApi(api, currentBySlug))
     .map(apiEntryOf);
 };
@@ -442,7 +443,7 @@ export function findNetworkSettingChanges(imported, current) {
 // 把指向別處的接口換回使用者目前的接口，新加入的接口不匯入
 const keepCurrentApis = (imported, current) => {
   const currentBySlug = indexApisBySlug(current);
-  return imported.transApis.flatMap((api) => {
+  return apisOf(imported).flatMap((api) => {
     if (!isRedirectedApi(api, currentBySlug)) return [api];
     const currentApi = currentBySlug.get(api.apiSlug);
     return isPlainObject(currentApi) ? [currentApi] : [];

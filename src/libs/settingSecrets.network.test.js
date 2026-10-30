@@ -52,6 +52,15 @@ describe("findNetworkSettingChanges", () => {
     expect(findNetworkSettingChanges({ ...current }, current)).toEqual([]);
   });
 
+  test("malformed values passed in directly are ignored, not thrown on", () => {
+    expect(
+      findNetworkSettingChanges(
+        { csplist: 1, subrulesList: "x", transApis: { a: 1 } },
+        null
+      )
+    ).toEqual([]);
+  });
+
   test("files that do not carry these settings need no confirmation", () => {
     expect(findNetworkSettingChanges({ uiLang: "en" }, current)).toEqual([]);
   });
