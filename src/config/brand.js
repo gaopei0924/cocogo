@@ -14,7 +14,13 @@ export const BRAND_NAME = process.env.REACT_APP_NAME; // "Cocogo"
 // 中文顯示名。目前沿用英文品牌名 —— 若日後決定中文品牌名，只改 .env 的
 // REACT_APP_NAME_CN 即可，不會動到任何契約層常量。
 export const BRAND_NAME_CN = process.env.REACT_APP_NAME_CN;
-export const BRAND_COLOR = "#0891B2"; // 品牌主色（與 hooks/Theme.js 的 palette.primary 一致）
+export const BRAND_COLOR = "#0891B2"; // 品牌主色：漸層、圖示、大面積色塊
+// 當文字或細線使用時改用深一階：#0891B2 在白底只有 3.68:1，#0E7490 為 5.36:1（WCAG AA）
+export const BRAND_COLOR_STRONG = "#0E7490";
+export const BRAND_TINT = "#ECFEFF"; // 淺色底（選取、提示區塊）
+export const SURFACE_DARK = "#1E293B"; // 網頁內浮層的深色底（懸停氣泡、字幕）
+// 商店評價頁。尚未上架時留空，介面上就不顯示「好評支持」按鈕
+export const BRAND_STORE_REVIEW_URL = process.env.REACT_APP_STORE_REVIEW_URL || "";
 
 // ---- 契約層（改動 = 破壞性變更）----
 
