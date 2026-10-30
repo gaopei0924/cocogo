@@ -1,0 +1,248 @@
+jest.mock("../libs/log", () => ({
+  ...jest.requireActual("../libs/log"),
+  kissLog: jest.fn(),
+}));
+
+import {
+  API_TYPES_REQUIRING_KEY,
+  adaptFallbackParams,
+  adaptFallbackResult,
+  needsKeyFallback,
+  resolveKeyFallbackSetting,
+} from "./keyFallback";
+import { kissLog } from "../libs/log";
+import {
+  DEFAULT_API_LIST,
+  DEFAULT_API_SETTING,
+  OPT_TRANS_ALIYUNBAILIAN,
+  OPT_TRANS_AZUREAI,
+  OPT_TRANS_BUILTINAI,
+  OPT_TRANS_CEREBRAS,
+  OPT_TRANS_CLAUDE,
+  OPT_TRANS_CLOUDFLAREAI,
+  OPT_TRANS_CUSTOMIZE,
+  OPT_TRANS_DEEPL,
+  OPT_TRANS_DEEPLFREE,
+  OPT_TRANS_DEEPLX,
+  OPT_TRANS_DEEPSEEK,
+  OPT_TRANS_EPHONEAI,
+  OPT_TRANS_GEMINI,
+  OPT_TRANS_GEMINI_2,
+  OPT_TRANS_GOOGLE,
+  OPT_TRANS_GOOGLE_2,
+  OPT_TRANS_MICROSOFT,
+  OPT_TRANS_OLLAMA,
+  OPT_TRANS_OPENAI,
+  OPT_TRANS_OPENCODEGO,
+  OPT_TRANS_OPENROUTER,
+  OPT_TRANS_SILICONFLOW,
+  OPT_TRANS_TENCENT,
+  OPT_TRANS_VOLCENGINE,
+  OPT_TRANS_XIAOMIMIMO,
+  OPT_TRANS_ZAI,
+} from "../config";
+
+const builtin = (apiType, update = {}) => ({
+  ...DEFAULT_API_LIST.find((api) => api.apiType === apiType),
+  ...update,
+});
+
+describe("API_TYPES_REQUIRING_KEY", () => {
+  test("covers the AI services except local ones, plus paid engines", () => {
+    expect(new Set(API_TYPES_REQUIRING_KEY)).toEqual(
+      new Set([
+        OPT_TRANS_EPHONEAI,
+        OPT_TRANS_OPENAI,
+        OPT_TRANS_DEEPSEEK,
+        OPT_TRANS_OPENCODEGO,
+        OPT_TRANS_SILICONFLOW,
+        OPT_TRANS_XIAOMIMIMO,
+        OPT_TRANS_ALIYUNBAILIAN,
+        OPT_TRANS_CEREBRAS,
+        OPT_TRANS_ZAI,
+        OPT_TRANS_GEMINI,
+        OPT_TRANS_GEMINI_2,
+        OPT_TRANS_CLAUDE,
+        OPT_TRANS_OPENROUTER,
+        OPT_TRANS_DEEPL,
+        OPT_TRANS_AZUREAI,
+        OPT_TRANS_CLOUDFLAREAI,
+      ])
+    );
+  });
+});
+
+describe("needsKeyFallback", () => {
+  test.each([
+    OPT_TRANS_OPENAI,
+    OPT_TRANS_CLAUDE,
+    OPT_TRANS_GEMINI,
+    OPT_TRANS_DEEPSEEK,
+    OPT_TRANS_DEEPL,
+    OPT_TRANS_AZUREAI,
+  ])("is needed for %s without a key", (apiType) => {
+    expect(needsKeyFallback(builtin(apiType, { key: "" }))).toBe(true);
+  });
+
+  test("treats separators and whitespace as an empty key", () => {
+    expect(
+      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: " ,\n , " }))
+    ).toBe(true);
+  });
+
+  test("treats a missing key field as empty", () => {
+    expect(
+      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: undefined }))
+    ).toBe(true);
+  });
+
+  test("is not needed once a key is filled in", () => {
+    expect(
+      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: "sk-test" }))
+    ).toBe(false);
+  });
+
+  test.each([
+    OPT_TRANS_GOOGLE,
+    OPT_TRANS_GOOGLE_2,
+    OPT_TRANS_VOLCENGINE,
+    OPT_TRANS_OLLAMA,
+    OPT_TRANS_BUILTINAI,
+    OPT_TRANS_CUSTOMIZE,
+    OPT_TRANS_MICROSOFT,
+    OPT_TRANS_DEEPLFREE,
+    OPT_TRANS_DEEPLX,
+    OPT_TRANS_TENCENT,
+  ])("is never needed for %s", (apiType) => {
+    expect(needsKeyFallback(builtin(apiType, { key: "" }))).toBe(false);
+  });
+
+  // 改過網址代表是自架或代理服務，可能本來就不需要金鑰
+  test("respects a custom endpoint without a key", () => {
+    expect(
+      needsKeyFallback(
+        builtin(OPT_TRANS_OPENAI, {
+          key: "",
+          url: "http://localhost:1234/v1/chat/completions",
+        })
+      )
+    ).toBe(false);
+  });
+
+  test("still applies when the URL is left empty", () => {
+    expect(
+      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: "", url: "" }))
+    ).toBe(true);
+  });
+
+  test.each([
+    ["a custom header", { customHeader: '{"x-api-key":"abc"}' }],
+    ["a request hook", { reqHook: "async (args) => args.req" }],
+  ])("respects %s that may carry credentials", (_, update) => {
+    expect(
+      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: "", ...update }))
+    ).toBe(false);
+  });
+
+  test("ignores a missing setting", () => {
+    expect(needsKeyFallback(undefined)).toBe(false);
+    expect(needsKeyFallback(null)).toBe(false);
+  });
+});
+
+describe("resolveKeyFallbackSetting", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("swaps a key-less service for the default free service", () => {
+    const apiSetting = Object.freeze(
+      builtin(OPT_TRANS_OPENAI, { apiSlug: "openai_nokey_a", key: "" })
+    );
+
+    expect(resolveKeyFallbackSetting(apiSetting)).toBe(DEFAULT_API_SETTING);
+    expect(DEFAULT_API_SETTING.apiType).toBe(OPT_TRANS_GOOGLE_2);
+  });
+
+  test("returns the same setting when no fallback is needed", () => {
+    const apiSetting = builtin(OPT_TRANS_OPENAI, { key: "sk-test" });
+
+    expect(resolveKeyFallbackSetting(apiSetting)).toBe(apiSetting);
+    expect(kissLog).not.toHaveBeenCalled();
+  });
+
+  test("logs only once per service", () => {
+    const apiSetting = builtin(OPT_TRANS_CLAUDE, {
+      apiSlug: "claude_nokey_once",
+      key: "",
+    });
+
+    resolveKeyFallbackSetting(apiSetting);
+    resolveKeyFallbackSetting(apiSetting);
+    resolveKeyFallbackSetting({ ...apiSetting });
+
+    expect(kissLog).toHaveBeenCalledTimes(1);
+    expect(kissLog.mock.calls[0][0]).toContain("claude_nokey_once");
+  });
+});
+
+describe("Google 2 plain-text adaptation", () => {
+  test("escapes markup and keeps line breaks in the request", () => {
+    const onStreamChunk = jest.fn();
+    const params = adaptFallbackParams(
+      { text: "a < b & c\nnext", toLang: "zh-TW", onStreamChunk },
+      DEFAULT_API_SETTING
+    );
+
+    expect(params.text).toBe("a &lt; b &amp; c<br>next");
+    expect(params.apiSetting).toBe(DEFAULT_API_SETTING);
+    expect(params.toLang).toBe("zh-TW");
+  });
+
+  test("decodes stream chunks before handing them to the caller", () => {
+    const onStreamChunk = jest.fn();
+    const params = adaptFallbackParams(
+      { text: "hi", onStreamChunk },
+      DEFAULT_API_SETTING
+    );
+
+    params.onStreamChunk({
+      id: 0,
+      text: ["它&#39;s<br>好", "en"],
+      isComplete: true,
+    });
+    params.onStreamChunk({ id: 0, text: "部分&amp;", isComplete: false });
+
+    expect(onStreamChunk).toHaveBeenNthCalledWith(1, {
+      id: 0,
+      text: ["它's\n好", "en"],
+      isComplete: true,
+    });
+    expect(onStreamChunk).toHaveBeenNthCalledWith(2, {
+      id: 0,
+      text: "部分&",
+      isComplete: false,
+    });
+  });
+
+  test("leaves a missing stream callback missing", () => {
+    expect(
+      adaptFallbackParams({ text: "hi" }, DEFAULT_API_SETTING).onStreamChunk
+    ).toBeUndefined();
+  });
+
+  test("leaves empty text for the translator to reject", () => {
+    expect(adaptFallbackParams({ text: "" }, DEFAULT_API_SETTING).text).toBe(
+      ""
+    );
+  });
+
+  test("decodes the translated text in the result", () => {
+    expect(
+      adaptFallbackResult(
+        { trText: "&quot;你好&quot;<br>世界", srLang: "en", isSame: false },
+        DEFAULT_API_SETTING
+      )
+    ).toEqual({ trText: '"你好"\n世界', srLang: "en", isSame: false });
+  });
+});

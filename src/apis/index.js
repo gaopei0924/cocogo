@@ -36,6 +36,11 @@ import { normalizeHttpTimeout } from "../libs/request";
 import { getFetchPool } from "../libs/pool";
 import { trustedTypesHelper } from "../libs/trustedTypes";
 import { getDocInfo } from "../libs/docInfo";
+import {
+  adaptFallbackParams,
+  adaptFallbackResult,
+  resolveKeyFallbackSetting,
+} from "./keyFallback";
 
 const PROMPT_CACHE_SALT = "prompt-cache";
 const PROMPT_CACHE_SCOPE_BATCH = "batch";
@@ -527,22 +532,9 @@ const apiBuiltinAITranslate = async ({ text, from, to, apiSetting }) => {
 };
 
 /**
- * 全局统一翻译分发控制网关。
- * 承载了翻译缓存命中判断、并发批量队列合并、流式文本输出处理等最核心的工程化细节。
- * @param {Object} params
- * @param {string} params.text 待翻译的原文字符串 (如果是网页翻译，为被分割出的 DOM 文本块)
- * @param {string} params.fromLang 源语言，默认为 "auto"
- * @param {string} params.toLang 目标翻译语言
- * @param {Object} params.apiSetting 翻译接口的配置参数项
- * @param {string} params.glossary 自定义词汇术语替换表
- * @param {Function} params.onStreamChunk 流式响应增量回调函数 (用于 SSE/LLM 翻译)
- * @param {Object} params.docInfo 视频/文档摘要等额外上下文环境数据
- * @param {boolean} params.useCache 是否应用本地请求缓存 (默认 true)
- * @param {boolean} params.usePool 是否应用限制连接池 (默认 true)
- * @param {AbortSignal} params.signal AbortController 传导的取消控制信号
- * @returns {Promise<Object>} 最终解析出的翻译响应数据 (trText, srLang, srCode, isSame)
+ * 實際執行翻譯：快取、批次佇列與串流輸出（參數同 apiTranslate，不含 fallbackOnMissingKey）。
  */
-export const apiTranslate = async ({
+const translateWithApi = async ({
   text,
   fromLang = "auto",
   toLang,
@@ -711,6 +703,42 @@ export const apiTranslate = async ({
   }
 
   return { trText, srLang, srCode, isSame };
+};
+
+/**
+ * 全局统一翻译分发控制网关。
+ * 承载了翻译缓存命中判断、并发批量队列合并、流式文本输出处理等最核心的工程化细节。
+ * @param {Object} params
+ * @param {string} params.text 待翻译的原文字符串 (如果是网页翻译，为被分割出的 DOM 文本块)
+ * @param {string} params.fromLang 源语言，默认为 "auto"
+ * @param {string} params.toLang 目标翻译语言
+ * @param {Object} params.apiSetting 翻译接口的配置参数项
+ * @param {string} params.glossary 自定义词汇术语替换表
+ * @param {Function} params.onStreamChunk 流式响应增量回调函数 (用于 SSE/LLM 翻译)
+ * @param {Object} params.docInfo 视频/文档摘要等额外上下文环境数据
+ * @param {boolean} params.useCache 是否应用本地请求缓存 (默认 true)
+ * @param {boolean} params.usePool 是否应用限制连接池 (默认 true)
+ * @param {AbortSignal} params.signal AbortController 传导的取消控制信号
+ * @param {boolean} params.fallbackOnMissingKey 選用的服務缺少 API 金鑰時改用免金鑰的預設服務（預設 true；設定頁的測試按鈕應關閉）
+ * @returns {Promise<Object>} 最终解析出的翻译响应数据 (trText, srLang, srCode, isSame)
+ */
+export const apiTranslate = async ({
+  fallbackOnMissingKey = true,
+  ...params
+}) => {
+  const { apiSetting = DEFAULT_API_SETTING } = params;
+  const fallbackSetting = fallbackOnMissingKey
+    ? resolveKeyFallbackSetting(apiSetting)
+    : apiSetting;
+  if (fallbackSetting === apiSetting) {
+    return translateWithApi({ ...params, apiSetting });
+  }
+
+  // 新安裝還沒填金鑰時改用免金鑰的預設服務，避免懸停翻譯一直跳錯誤（不改動已儲存的設定）
+  const result = await translateWithApi(
+    adaptFallbackParams(params, fallbackSetting)
+  );
+  return adaptFallbackResult(result, fallbackSetting);
 };
 
 /**
