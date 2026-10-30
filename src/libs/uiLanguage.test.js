@@ -1,4 +1,9 @@
-import { DEFAULT_UI_LANG, mapBrowserLangToUiLang } from "./uiLanguage";
+import {
+  DEFAULT_UI_LANG,
+  applyDocumentLang,
+  mapBrowserLangToUiLang,
+  toDocumentLang,
+} from "./uiLanguage";
 
 describe("uiLanguage", () => {
   test("defaults to Traditional Chinese for a Taiwan-first product", () => {
@@ -6,22 +11,30 @@ describe("uiLanguage", () => {
   });
 
   test.each([
+    // 只寫「zh」沒有地區時，以台灣使用者為主，一律用繁體
+    ["zh", "zh_TW"],
     ["zh-TW", "zh_TW"],
     ["zh-HK", "zh_TW"],
     ["zh-MO", "zh_TW"],
+    ["zh-US", "zh_TW"],
     ["zh-Hant", "zh_TW"],
     ["zh-Hant-TW", "zh_TW"],
     ["zh-Hant-HK", "zh_TW"],
+    // 明確寫出繁體字（Hant）時，以文字變體為準，不看地區
+    ["zh-Hant-CN", "zh_TW"],
   ])("maps Traditional Chinese locale %s to %s", (lang, expected) => {
     expect(mapBrowserLangToUiLang(lang)).toBe(expected);
   });
 
   test.each([
-    ["zh", "zh"],
     ["zh-CN", "zh"],
     ["zh-SG", "zh"],
     ["zh-Hans", "zh"],
     ["zh-Hans-CN", "zh"],
+    ["zh-Hans-SG", "zh"],
+    // 明確寫出簡體字（Hans）時，以文字變體為準，不看地區
+    ["zh-Hans-TW", "zh"],
+    ["zh-cmn-Hans-CN", "zh"],
   ])("maps Simplified Chinese locale %s to %s", (lang, expected) => {
     expect(mapBrowserLangToUiLang(lang)).toBe(expected);
   });
@@ -30,6 +43,7 @@ describe("uiLanguage", () => {
     expect(mapBrowserLangToUiLang("ZH-tw")).toBe("zh_TW");
     expect(mapBrowserLangToUiLang("zh_HK")).toBe("zh_TW");
     expect(mapBrowserLangToUiLang("zh_cn")).toBe("zh");
+    expect(mapBrowserLangToUiLang(" ZH ")).toBe("zh_TW");
   });
 
   test.each([
@@ -53,5 +67,43 @@ describe("uiLanguage", () => {
     expect(mapBrowserLangToUiLang("")).toBe(DEFAULT_UI_LANG);
     expect(mapBrowserLangToUiLang("   ")).toBe(DEFAULT_UI_LANG);
     expect(mapBrowserLangToUiLang(42)).toBe(DEFAULT_UI_LANG);
+  });
+});
+
+describe("toDocumentLang", () => {
+  test.each([
+    ["zh_TW", "zh-Hant-TW"],
+    ["zh", "zh-Hans"],
+    ["en", "en"],
+    ["ja", "ja"],
+    ["ko", "ko"],
+  ])("maps UI language %s to BCP 47 tag %s", (uiLang, expected) => {
+    expect(toDocumentLang(uiLang)).toBe(expected);
+  });
+
+  test("falls back to Traditional Chinese for unknown UI languages", () => {
+    expect(toDocumentLang(undefined)).toBe("zh-Hant-TW");
+    expect(toDocumentLang("fr")).toBe("zh-Hant-TW");
+  });
+});
+
+describe("applyDocumentLang", () => {
+  const originalLang = document.documentElement.lang;
+
+  afterEach(() => {
+    document.documentElement.lang = originalLang;
+  });
+
+  test("writes the BCP 47 tag to <html lang>", () => {
+    applyDocumentLang("en");
+    expect(document.documentElement.lang).toBe("en");
+
+    applyDocumentLang("zh_TW");
+    expect(document.documentElement.lang).toBe("zh-Hant-TW");
+  });
+
+  test("ignores a missing document instead of throwing", () => {
+    expect(() => applyDocumentLang("en", undefined)).not.toThrow();
+    expect(() => applyDocumentLang("en", {})).not.toThrow();
   });
 });
