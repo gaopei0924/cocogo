@@ -702,7 +702,7 @@ export default class TranslatorManager {
   /**
    * 產生轉發給子 iframe 的參數。
    *
-   * 子 iframe 的來源有時無法確定，只能以 "*" 發送（見 libs/iframe.js），因此轉發內容
+   * 跨源的子 iframe 讀不到實際來源，只能以 "*" 發送（見 libs/iframe.js），因此轉發內容
    * 只保留規則白名單欄位，其餘動作不帶參數，確保不含任何敏感資料。
    */
   #frameRelayArgs(action, args) {

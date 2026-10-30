@@ -1,6 +1,7 @@
 /**
- * iframe 轉發訊息的 targetOrigin：能確定子 iframe 來源時一律指定具體來源，
- * 只有無法確定時才退回 "*"（此時轉發內容已由 TranslatorManager 去除敏感資料）。
+ * iframe 轉發訊息的 targetOrigin：只有讀得到子 iframe 的實際來源（同源）時才指定具體來源，
+ * 跨源一律用 "*"（轉發內容已由 TranslatorManager 去除敏感資料）。
+ * 不能用 src 推測：src 只是初始網址，iframe 轉址或在框內導覽後，瀏覽器會靜默丟棄訊息。
  */
 jest.mock("./log", () => ({ kissLog: jest.fn() }));
 
@@ -46,39 +47,25 @@ describe("resolveFrameTargetOrigin", () => {
     ).toBe(PAGE_ORIGIN);
   });
 
-  test("uses the src origin for a cross-origin frame", () => {
+  // 回歸：src 屬性停在初始網址，實際文件可能已轉址（http→https、裸網域→www、語系或 SSO 轉址）
+  //       或在框內導覽到別的網站。若拿 src 的來源當 targetOrigin，瀏覽器會比對失敗、靜默丟棄訊息。
+  test("does not guess from src when a cross-origin frame may have redirected", () => {
+    const redirected = crossOriginFrame({ src: "http://example.com/embed" });
+    // 實際文件位於 https://www.example.com，跨源讀不到；唯一能送達的寫法是 "*"
+    expect(resolveFrameTargetOrigin(redirected)).toBe("*");
     expect(
       resolveFrameTargetOrigin(
         crossOriginFrame({ src: "https://ads.example/frame?id=1#x" })
       )
-    ).toBe("https://ads.example");
-    expect(
-      resolveFrameTargetOrigin(
-        crossOriginFrame({ src: "http://localhost:8080/embed" })
-      )
-    ).toBe("http://localhost:8080");
-  });
-
-  test("uses the creator origin for a blob: frame", () => {
+    ).toBe("*");
     expect(
       resolveFrameTargetOrigin(
         crossOriginFrame({ src: "blob:https://reader.example/1234-5678" })
       )
-    ).toBe("https://reader.example");
+    ).toBe("*");
   });
 
-  test("keeps the src origin for a sandbox that allows same-origin", () => {
-    expect(
-      resolveFrameTargetOrigin(
-        crossOriginFrame({
-          src: "https://embed.example/",
-          sandbox: "allow-scripts allow-same-origin",
-        })
-      )
-    ).toBe("https://embed.example");
-  });
-
-  test("falls back to * for an opaque-origin sandboxed frame", () => {
+  test("uses * for sandboxed frames that cannot be read", () => {
     expect(
       resolveFrameTargetOrigin(
         crossOriginFrame({
@@ -89,7 +76,10 @@ describe("resolveFrameTargetOrigin", () => {
     ).toBe("*");
     expect(
       resolveFrameTargetOrigin(
-        crossOriginFrame({ src: "https://embed.example/", sandbox: "" })
+        crossOriginFrame({
+          src: "https://embed.example/",
+          sandbox: "allow-scripts allow-same-origin",
+        })
       )
     ).toBe("*");
   });
@@ -121,7 +111,7 @@ describe("sendIframeMsg", () => {
     document.body.innerHTML = "";
   });
 
-  test("posts to every iframe with a specific targetOrigin", () => {
+  test("posts to every iframe: exact origin when readable, * for cross-origin", () => {
     const sameOrigin = readableFrame(PAGE_ORIGIN);
     const crossOrigin = crossOriginFrame({ src: "https://cdn.example/x" });
     jest
@@ -137,7 +127,7 @@ describe("sendIframeMsg", () => {
     );
     expect(crossOrigin.contentWindow.postMessage).toHaveBeenCalledWith(
       message,
-      "https://cdn.example"
+      "*"
     );
   });
 
@@ -152,18 +142,9 @@ describe("sendIframeMsg", () => {
     sendIframeMsg("toggle_translate");
 
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0][1]).not.toBe("*");
-  });
-
-  test("never uses * for a cross-origin frame whose src is known", () => {
-    const frame = crossOriginFrame({ src: "https://ads.example/frame" });
-    jest.spyOn(document, "querySelectorAll").mockReturnValue([frame]);
-
-    sendIframeMsg("toggle_translate");
-
-    expect(frame.contentWindow.postMessage).toHaveBeenCalledWith(
+    expect(spy).toHaveBeenCalledWith(
       { action: "toggle_translate", args: undefined },
-      "https://ads.example"
+      resolveFrameTargetOrigin(frame)
     );
   });
 

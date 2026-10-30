@@ -5,7 +5,7 @@ import { kissLog } from "./log";
  */
 export const isIframe = window.self !== window.top;
 
-// 無法確定子 iframe 來源時的 targetOrigin。只能用於不含敏感資料的訊息：
+// 讀不到子 iframe 實際來源時的 targetOrigin。只能用於不含敏感資料的訊息：
 // TranslatorManager 轉發時只送動作名稱與規則白名單欄位（見 #frameRelayArgs）。
 const ANY_ORIGIN = "*";
 
@@ -23,47 +23,24 @@ const readFrameOrigin = (iframe) => {
   }
 };
 
-// sandbox 屬性沒有 allow-same-origin 時，iframe 文件是 opaque origin（"null"）
-const hasOpaqueSandbox = (iframe) => {
-  const sandbox = iframe.getAttribute?.("sandbox");
-  if (sandbox === null || sandbox === undefined) return false;
-  return !sandbox.split(/\s+/).includes("allow-same-origin");
-};
-
-// 從 src 屬性推算預期來源；blob: 網址的 origin 是建立它的頁面來源
-const parseSrcOrigin = (src) => {
-  if (!src) return null;
-  try {
-    const { origin } = new URL(src);
-    return isSpecificOrigin(origin) ? origin : null;
-  } catch {
-    return null;
-  }
-};
-
 /**
- * 推算子 iframe 的來源，作為 postMessage 的 targetOrigin。
+ * 決定送往子 iframe 的 postMessage targetOrigin。
  *
- * 1. 讀得到 contentWindow.location（同源，含 about:blank、srcdoc）：使用實際來源。
- * 2. 跨源：改用 src 屬性解析出的來源。若 iframe 之後被導向其他網域（例如廣告跳轉），
- *    瀏覽器會比對 targetOrigin 後直接丟棄訊息，不會送到第三方。
- * 3. 以下情況無法得知，退回 "*"：
- *    - 沒有 allow-same-origin 的沙盒 iframe：來源是 opaque origin（"null"），postMessage
- *      無法指定這種來源，只能用 "*"；
- *    - data: 網址（同樣是 opaque origin）；
- *    - 先建立成 about:blank、再被網頁腳本導向跨源頁面的 iframe：src 屬性不會跟著更新，
- *      而跨源的 location 又讀不到。
- *    因此轉發內容必須不含敏感資料（由 TranslatorManager 保證）。
+ * - 讀得到 contentWindow.location（同源，含 about:blank、srcdoc）：使用實際來源。
+ * - 其他情況（跨源、沒有 allow-same-origin 的沙盒、data: 網址）一律用 "*"。
+ *
+ * 刻意不從 src 屬性推測來源：src 只是初始網址，iframe 轉址（http→https、裸網域→www、
+ * 語系或 SSO 轉址）或在框內導覽後，實際來源就和 src 不同，瀏覽器會比對失敗並靜默丟棄訊息，
+ * 頁面內懸浮球、快捷鍵與油猴選單的指令就再也到不了這些 iframe。
+ * 也不做「子 frame 回報來源」的交握：那需要每個子 frame 主動對上層網頁發訊息，網頁腳本都看得到，
+ * 可能干擾網頁自己的 message 處理，而且有載入時序的競態。
+ * 轉發內容本身不含敏感資料（由 TranslatorManager 保證），用 "*" 送出的風險可以接受。
  *
  * @param {HTMLIFrameElement} iframe
  * @returns {string} targetOrigin
  */
-export const resolveFrameTargetOrigin = (iframe) => {
-  const realOrigin = readFrameOrigin(iframe);
-  if (realOrigin) return realOrigin;
-  if (hasOpaqueSandbox(iframe)) return ANY_ORIGIN;
-  return parseSrcOrigin(iframe.src) || ANY_ORIGIN;
-};
+export const resolveFrameTargetOrigin = (iframe) =>
+  readFrameOrigin(iframe) || ANY_ORIGIN;
 
 /**
  * 從目前頁面向頁面內所有 iframe 子元素廣播 postMessage 訊息。
