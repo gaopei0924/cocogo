@@ -16,6 +16,7 @@ const {
   decodeShareString,
   detectShareStringFormat,
   encodeShareString,
+  getSharePassphraseProblem,
   normalizeSharePassphrase,
 } = require("./shareString");
 
@@ -231,16 +232,24 @@ describe("share string encryption", () => {
   });
 
   test("the minimum length is counted after normalization", async () => {
-    // "ﬃ"（U+FB03）正規化後是 "ffi" 三個字元：6 個 → 18 個字元，可以通過
-    await expect(
-      encodeShareString(CONFIG, "\ufb03".repeat(6))
-    ).resolves.toMatch(/^cg2_/);
+    // 連字（U+FB01～U+FB04）正規化後會展開：原本 7 個字元 → "fiflffifflox" 加一個空白共 13 個
+    const ligatures = "\ufb01\ufb02\ufb03\ufb04 ox";
+    expect([...ligatures].length).toBeLessThan(SHARE_PASSPHRASE_MIN_LENGTH);
+
+    await expect(encodeShareString(CONFIG, ligatures)).resolves.toMatch(
+      /^cg2_/
+    );
   });
 
   test("refuses a passphrase shorter than the minimum", async () => {
-    expect(SHARE_PASSPHRASE_MIN_LENGTH).toBeGreaterThanOrEqual(8);
+    expect(SHARE_PASSPHRASE_MIN_LENGTH).toBeGreaterThanOrEqual(12);
     await expectCode(
       encodeShareString(CONFIG, "x".repeat(SHARE_PASSPHRASE_MIN_LENGTH - 1)),
+      "passphrase_too_short"
+    );
+    // 舊版的 8 字元下限已經不夠：分享字串會被貼進聊天室，拿到的人可以離線慢慢猜
+    await expectCode(
+      encodeShareString(CONFIG, "Tr0ub4dor&3"),
       "passphrase_too_short"
     );
   });
@@ -260,6 +269,119 @@ describe("share string encryption", () => {
         value: webcrypto,
         configurable: true,
       });
+    }
+  });
+});
+
+// 以舊版規則（當時只要求 8 個字元）手動產生 cg2_ 字串：格式與 encodeShareString 相同，
+// 但不經過現在的密碼強度檢查，用來確認舊字串仍能匯入
+const encryptLikeOlderVersion = async (config, passphrase) => {
+  const subtle = globalThis.crypto.subtle;
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const material = await subtle.importKey(
+    "raw",
+    new TextEncoder().encode(passphrase.normalize("NFKC")),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  const key = await subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 600000, hash: "SHA-256" },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"]
+  );
+  const ciphertext = new Uint8Array(
+    await subtle.encrypt(
+      {
+        name: "AES-GCM",
+        iv,
+        additionalData: new TextEncoder().encode(SHARE_STRING_PREFIX),
+      },
+      key,
+      new TextEncoder().encode(JSON.stringify(config))
+    )
+  );
+  const payload = Buffer.concat([salt, iv, ciphertext]).toString("base64");
+  return `${SHARE_STRING_PREFIX}${payload
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "")}`;
+};
+
+describe("share passphrase strength", () => {
+  // 長度夠但一猜就中的密碼：單一字元重複、連續字元、鍵盤排列、常見密碼與它們的組合
+  const WEAK_PASSPHRASES = [
+    "aaaaaaaaaaaa",
+    "111111111111",
+    " ".repeat(16),
+    "ＡＡＡＡＡＡＡＡＡＡＡＡ",
+    "123456789012",
+    "1234 5678 9012",
+    "0987654321098",
+    "abcdefghijkl",
+    "ZYXWVUTSRQPO",
+    "qwertyuiopasdf",
+    "asdfghjkl;'zxcvbnm",
+    "abcabcabcabc",
+    "121212121212",
+    "passwordpassword",
+    "password1234",
+    "Password123!",
+    "P@ssw0rd2024!",
+    "iloveyou1234",
+    "qwerty123456",
+    "1q2w3e4r5t6y",
+    "1qaz2wsx3edc",
+    "woaini1314520",
+    "cocogo123456",
+  ];
+
+  const ACCEPTABLE_PASSPHRASES = [
+    PASSPHRASE,
+    "a long share passphrase",
+    "我今天在 Kobo 讀了三章",
+    "Tr0ub4dor&3 kobo",
+    "taipei rain coffee",
+    "crème brûlée café",
+  ];
+
+  test.each(WEAK_PASSPHRASES)("refuses the weak passphrase %p", async (weak) => {
+    expect(getSharePassphraseProblem(weak)).toBe("passphrase_too_weak");
+    await expectCode(encodeShareString(CONFIG, weak), "passphrase_too_weak");
+  });
+
+  test.each(ACCEPTABLE_PASSPHRASES)("accepts %p", (passphrase) => {
+    expect(getSharePassphraseProblem(passphrase)).toBeNull();
+  });
+
+  test("a very long passphrase is checked without hanging", () => {
+    // 2,000 個不連續的漢字：切段比對只做在 64 個字元以內，整串檢查是線性的
+    const long = Array.from({ length: 2000 }, (_, i) =>
+      String.fromCodePoint(0x4e00 + ((i * 7919) % 20000))
+    ).join("");
+
+    expect(getSharePassphraseProblem(long)).toBeNull();
+    expect(getSharePassphraseProblem("ab".repeat(5000))).toBe(
+      "passphrase_too_weak"
+    );
+  });
+
+  test("reports the length problem before the strength problem", () => {
+    expect(getSharePassphraseProblem("aaaa")).toBe("passphrase_too_short");
+    expect(getSharePassphraseProblem("")).toBe("passphrase_too_short");
+    expect(getSharePassphraseProblem(undefined)).toBe("passphrase_too_short");
+  });
+
+  test("strings created under the old 8-character minimum still import", async () => {
+    for (const oldPassphrase of ["12345678", "password", "aaaaaaaaaaaa"]) {
+      const shareString = await encryptLikeOlderVersion(CONFIG, oldPassphrase);
+
+      await expect(
+        decodeShareString(shareString, oldPassphrase)
+      ).resolves.toEqual({ config: CONFIG, format: SHARE_FORMAT_ENCRYPTED });
     }
   });
 });

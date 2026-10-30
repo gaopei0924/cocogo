@@ -4465,6 +4465,21 @@ export const I18N = {
     ja: `置き換える`,
     ko: `바꾸기`,
   },
+  // ---- fix/channels ----
+  share_passphrase_requirements: {
+    zh: `至少 {0} 个字符，不能是同一个字符重复、连续字符（例如 123456、abcdef、qwerty）或常见密码。建议用几个互不相关的词组成一句话。`,
+    en: `At least {0} characters. Repeated or sequential characters (like 123456, abcdef or qwerty) and common passwords aren't allowed. A few unrelated words strung together work well.`,
+    zh_TW: `至少 {0} 個字元，不能是同一個字元重複、連續字元（例如 123456、abcdef、qwerty）或常見密碼。建議用幾個彼此無關的詞串成一句話。`,
+    ja: `{0} 文字以上。同じ文字の繰り返し、連続した文字（123456、abcdef、qwerty など）、よく使われるパスワードは使えません。関係のない単語をいくつか並べるのがおすすめです。`,
+    ko: `{0}자 이상이어야 합니다. 같은 문자 반복, 연속된 문자(123456, abcdef, qwerty 등), 흔한 비밀번호는 쓸 수 없습니다. 서로 관련 없는 단어 몇 개를 이어 붙이는 방법을 추천합니다.`,
+  },
+  share_passphrase_too_weak: {
+    zh: `这组分享口令太容易被猜到（同一个字符重复、连续字符或常见密码）。分享字符串拿到手的人可以离线反复猜，请改用几个互不相关的词组成一句话。`,
+    en: `This share passphrase is too easy to guess (repeated or sequential characters, or a common password). Anyone who gets the share string can keep guessing offline, so use a few unrelated words strung together instead.`,
+    zh_TW: `這組分享密碼太容易被猜到（同一個字元重複、連續字元或常見密碼）。拿到分享字串的人可以離線反覆猜，請改用幾個彼此無關的詞串成一句話。`,
+    ja: `この共有パスワードは推測されやすすぎます（同じ文字の繰り返し、連続した文字、よく使われるパスワード）。共有文字列を手に入れた人はオフラインで何度でも試せるので、関係のない単語をいくつか並べたものにしてください。`,
+    ko: `이 공유 암호는 너무 쉽게 추측됩니다(같은 문자 반복, 연속된 문자, 흔한 비밀번호). 공유 문자열을 손에 넣은 사람은 오프라인에서 계속 추측해 볼 수 있으니, 서로 관련 없는 단어 몇 개를 이어 붙여 주세요.`,
+  },
 };
 
 /**

@@ -14,6 +14,9 @@
  * - 加密：AES-GCM-256，每次隨機 12 位元組 IV；前綴當作附加驗證資料（AAD），
  *   字串任何一處被改動（含前綴）都無法解開。
  * - 前綴 "cg2_" 與舊版 "cg_" 不會互相混淆（第三個字元不同）。
+ * - 產生字串時，分享密碼至少 12 個字元，且不能是明顯的弱密碼（見 sharePassphraseStrength.js）：
+ *   字串常被貼到聊天室，拿到的人可以離線反覆猜。解開字串時不檢查，舊版（只要求 8 個字元）
+ *   產生的字串照樣能匯入。
  *
  * 舊版格式 cg_<base64(JSON)> 只是編碼、沒有加密。為了相容仍可匯入，但呼叫端必須提醒
  * 使用者它是明文。
@@ -23,6 +26,7 @@ import {
   OPT_SYNCTYPE_ALL,
   OPT_SYNCTYPE_GIST,
 } from "../config";
+import { isObviouslyWeakPassphrase } from "./sharePassphraseStrength";
 
 export const SHARE_STRING_PREFIX = "cg2_";
 const LEGACY_PREFIX = OPT_SYNCTOKEN_PERFIX;
@@ -30,7 +34,7 @@ const LEGACY_PREFIX = OPT_SYNCTOKEN_PERFIX;
 export const SHARE_FORMAT_ENCRYPTED = "encrypted";
 export const SHARE_FORMAT_LEGACY = "legacy";
 
-export const SHARE_PASSPHRASE_MIN_LENGTH = 8;
+export const SHARE_PASSPHRASE_MIN_LENGTH = 12;
 
 const PBKDF2_ITERATIONS = 600000;
 const SALT_LENGTH = 16;
@@ -50,7 +54,7 @@ const SHARE_FIELDS = Object.freeze([
 /**
  * 分享字串錯誤；code 供介面挑選提示文字：
  * invalid（不是分享字串或內容不合法）、decrypt_failed（密碼錯誤或遭竄改）、
- * passphrase_too_short、crypto_unavailable。
+ * passphrase_too_short、passphrase_too_weak、crypto_unavailable。
  */
 export class ShareStringError extends Error {
   constructor(code) {
@@ -128,6 +132,19 @@ export const isSharePassphraseLongEnough = (passphrase) =>
   [...normalizeSharePassphrase(passphrase)].length >=
   SHARE_PASSPHRASE_MIN_LENGTH;
 
+/**
+ * 檢查要用來「產生」分享字串的密碼，先看長度再看強度。
+ * 解開既有字串時不要呼叫：舊版只要求 8 個字元，那些字串仍要能匯入。
+ * @param {unknown} passphrase
+ * @returns {"passphrase_too_short"|"passphrase_too_weak"|null} 沒有問題時回傳 null
+ */
+export const getSharePassphraseProblem = (passphrase) => {
+  if (!isSharePassphraseLongEnough(passphrase)) return "passphrase_too_short";
+  return isObviouslyWeakPassphrase(normalizeSharePassphrase(passphrase))
+    ? "passphrase_too_weak"
+    : null;
+};
+
 const bytesToBase64Url = (bytes) => {
   let binary = "";
   bytes.forEach((byte) => {
@@ -188,12 +205,13 @@ export function detectShareStringFormat(text) {
 /**
  * 以分享密碼加密同步設定，產生新版分享字串。
  * @param {object} config 同步設定（只會取用連線欄位）
- * @param {string} passphrase 分享密碼，NFKC 正規化後至少 SHARE_PASSPHRASE_MIN_LENGTH 個字元
+ * @param {string} passphrase 分享密碼，須通過 getSharePassphraseProblem 的檢查
  * @returns {Promise<string>}
  */
 export async function encodeShareString(config, passphrase) {
-  if (!isSharePassphraseLongEnough(passphrase)) {
-    throw new ShareStringError("passphrase_too_short");
+  const problem = getSharePassphraseProblem(passphrase);
+  if (problem) {
+    throw new ShareStringError(problem);
   }
   const plaintext = encodeText(JSON.stringify(pickShareConfig(config)));
   const subtle = getSubtle();
