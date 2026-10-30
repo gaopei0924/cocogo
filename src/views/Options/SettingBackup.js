@@ -12,18 +12,36 @@ import { useConfirm } from "../../hooks/Confirm";
 import { kissLog } from "../../libs/log";
 import {
   parseSettingImport,
-  restoreApiSecrets,
+  prepareSettingImport,
   serializeSettingForExport,
 } from "../../libs/settingSecrets";
 import UploadButton from "./UploadButton";
 import DownloadButton from "./DownloadButton";
+
+// 提醒訊息中最多列出幾個翻譯服務、每個名稱最長幾個字元（名稱來自匯入檔，不可信）
+const MAX_LISTED_APIS = 5;
+const MAX_API_NAME_LENGTH = 40;
+
+const apiLabel = (api) => {
+  const name = String(api?.apiName || api?.apiSlug || "");
+  return name.length > MAX_API_NAME_LENGTH
+    ? `${name.slice(0, MAX_API_NAME_LENGTH)}…`
+    : name;
+};
+
+const listApiNames = (apis, separator) => {
+  const names = [...new Set(apis.map(apiLabel).filter(Boolean))];
+  const listed = names.slice(0, MAX_LISTED_APIS).join(separator);
+  return names.length > MAX_LISTED_APIS ? `${listed}…` : listed;
+};
 
 /**
  * 設定的匯入／匯出列。
  *
  * 🔒 匯出預設不含金鑰（見 libs/settingSecrets.js）。要匯出明文金鑰必須勾選並確認警告，
  *    而且只對下一次匯出有效，避免使用者忘了取消而一直匯出含金鑰的檔案。
- *    匯入不含金鑰的檔案時，依 apiSlug 保留使用者目前的金鑰。
+ *    匯入時剝除陌生的 Hook，並只替連線去向沒變的服務保留目前的金鑰；
+ *    有被剝除或沒補回金鑰的服務，會在提示中列出名稱。
  */
 export default function SettingBackup() {
   const i18n = useI18n();
@@ -32,15 +50,38 @@ export default function SettingBackup() {
   const { setting, updateSetting } = useSetting();
   const [includeSecrets, setIncludeSecrets] = useState(false);
 
+  const importNotices = ({ removedHookApis, blockedSecretApis }) => {
+    const separator = i18n("import_setting_list_separator");
+    const notice = (key, apis) =>
+      apis.length > 0
+        ? [i18n(key).replace("{0}", listApiNames(apis, separator))]
+        : [];
+    return [
+      ...notice("import_setting_hooks_removed", removedHookApis),
+      ...notice("import_setting_keys_not_restored", blockedSecretApis),
+    ];
+  };
+
   const handleImport = (data) => {
+    let result;
     try {
-      const imported = parseSettingImport(data);
-      updateSetting((prev) => restoreApiSecrets(imported, prev));
-      alert.success(i18n("import_setting_success"));
+      result = prepareSettingImport(parseSettingImport(data), setting);
     } catch (err) {
       kissLog("import setting", err);
       alert.error(i18n("import_setting_invalid"));
+      return;
     }
+    updateSetting(result.setting);
+    const notices = importNotices(result);
+    if (notices.length === 0) {
+      alert.success(i18n("import_setting_success"));
+      return;
+    }
+    alert.warning(
+      [i18n("import_setting_success"), ...notices].join(
+        i18n("import_setting_sentence_separator")
+      )
+    );
   };
 
   const handleExportData = () => {

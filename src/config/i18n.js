@@ -3710,11 +3710,11 @@ export const I18N = {
     ko: `API 키 포함(평문)`,
   },
   export_keys_excluded_hint: {
-    zh: `导出的文件不含 API 密钥、自定义请求头和请求体；导入时会保留你当前的密钥。`,
-    en: `Exported files leave out API keys and custom headers and bodies. Importing keeps the keys you already have.`,
-    zh_TW: `匯出的檔案不含 API 金鑰、自訂標頭和請求內容；匯入時會保留你目前的金鑰。`,
-    ja: `エクスポートしたファイルには API キー、カスタムヘッダー、カスタムボディは含まれません。インポートしても現在のキーはそのまま残ります。`,
-    ko: `내보낸 파일에는 API 키, 사용자 지정 헤더와 본문이 포함되지 않습니다. 가져오기를 해도 현재 키는 그대로 유지됩니다.`,
+    zh: `导出的文件不含 API 密钥、自定义请求头和请求体；导入时，类型和网址都没变的翻译服务会保留你当前的密钥。`,
+    en: `Exported files leave out API keys and custom headers and bodies. When you import, services whose type and URL are unchanged keep the keys you already have.`,
+    zh_TW: `匯出的檔案不含 API 金鑰、自訂標頭和請求內容；匯入時，類型和網址都沒變的翻譯服務會保留你目前的金鑰。`,
+    ja: `エクスポートしたファイルには API キー、カスタムヘッダー、カスタムボディは含まれません。インポート時、種類と URL が変わっていない翻訳サービスは現在のキーをそのまま使います。`,
+    ko: `내보낸 파일에는 API 키, 사용자 지정 헤더와 본문이 포함되지 않습니다. 가져올 때 유형과 URL이 바뀌지 않은 번역 서비스는 현재 키를 그대로 유지합니다.`,
   },
   export_include_keys_confirm_title: {
     zh: `导出时包含密钥？`,
@@ -3883,6 +3883,34 @@ export const I18N = {
     zh_TW: `已匯入同步設定。注意：這是舊版未加密的分享字串，看到它的人都能取得你的同步密碼；建議刪除含有這個字串的訊息，之後改用加密的分享字串。`,
     ja: `同期設定をインポートしました。注意：これは暗号化されていない旧形式の共有文字列で、見た人は誰でも同期パスワードを取得できます。この文字列を含むメッセージを削除し、今後は暗号化された共有文字列を使ってください。`,
     ko: `동기화 설정을 가져왔습니다. 주의: 암호화되지 않은 이전 형식의 공유 문자열이라 이를 본 사람은 누구나 동기화 비밀번호를 알 수 있습니다. 이 문자열이 담긴 메시지를 삭제하고 앞으로는 암호화된 공유 문자열을 사용하세요.`,
+  },
+  import_setting_hooks_removed: {
+    zh: `为了安全，已移除 {0} 附带的请求／响应 Hook；如确需使用，请在该翻译服务的设置中手动重新填写。`,
+    en: `For safety, request/response hooks were removed from {0}. If you trust them, re-enter them manually in that translation service's settings.`,
+    zh_TW: `為了安全，已移除 {0} 附帶的請求／回應 Hook；若確定需要，請到該翻譯服務的設定手動重新填寫。`,
+    ja: `安全のため、{0} に含まれていたリクエスト／レスポンスフックを削除しました。必要な場合は、その翻訳サービスの設定で手動で再入力してください。`,
+    ko: `안전을 위해 {0}에 포함된 요청/응답 훅을 제거했습니다. 필요하면 해당 번역 서비스 설정에서 직접 다시 입력하세요.`,
+  },
+  import_setting_keys_not_restored: {
+    zh: `{0} 的类型、网址或 Hook 与你当前的设置不同，为了安全没有沿用原来的密钥、自定义请求头和请求体，请重新填写。`,
+    en: `The type, URL or hooks of {0} differ from your current settings, so for safety your existing key, custom headers and body were not carried over. Please enter them again.`,
+    zh_TW: `{0} 的類型、網址或 Hook 跟你目前的設定不同，為了安全沒有沿用原本的金鑰、自訂標頭和請求內容，請重新填寫。`,
+    ja: `{0} の種類、URL、またはフックが現在の設定と異なるため、安全のため既存のキー、カスタムヘッダー、カスタムボディは引き継いでいません。もう一度入力してください。`,
+    ko: `{0}의 유형, URL 또는 훅이 현재 설정과 달라 안전을 위해 기존 키와 사용자 지정 헤더·본문을 가져오지 않았습니다. 다시 입력하세요.`,
+  },
+  import_setting_list_separator: {
+    zh: `、`,
+    en: `, `,
+    zh_TW: `、`,
+    ja: `、`,
+    ko: `, `,
+  },
+  import_setting_sentence_separator: {
+    zh: ``,
+    en: ` `,
+    zh_TW: ``,
+    ja: ``,
+    ko: ` `,
   },
 };
 

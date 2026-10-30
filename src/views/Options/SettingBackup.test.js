@@ -4,8 +4,15 @@ import SettingBackup from "./SettingBackup";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+// 需要代入參數或分隔符號的文案給可辨識的替身，其餘直接回傳鍵名
+const mockMessages = {
+  import_setting_list_separator: ", ",
+  import_setting_sentence_separator: " | ",
+  import_setting_hooks_removed: "hooks-removed[{0}]",
+  import_setting_keys_not_restored: "keys-not-restored[{0}]",
+};
 jest.mock("../../hooks/I18n", () => ({
-  useI18n: () => (key) => key,
+  useI18n: () => (key) => mockMessages[key] ?? key,
 }));
 
 const mockAlert = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
@@ -21,7 +28,10 @@ jest.mock("../../hooks/Confirm", () => ({
 const mockUpdateSetting = jest.fn();
 let mockSetting;
 jest.mock("../../hooks/Setting", () => ({
-  useSetting: () => ({ setting: mockSetting, updateSetting: mockUpdateSetting }),
+  useSetting: () => ({
+    setting: mockSetting,
+    updateSetting: mockUpdateSetting,
+  }),
 }));
 
 // config 會讀取 LogLevel，替身要一併提供
@@ -48,6 +58,9 @@ jest.mock("./UploadButton", () => {
 
 const OPENAI = {
   apiSlug: "OpenAI",
+  apiName: "OpenAI",
+  apiType: "OpenAI",
+  url: "https://api.openai.com/v1/chat/completions",
   key: "sk-openai-secret",
   customHeader: '{"X-Org":"org-secret"}',
   customBody: "",
@@ -67,6 +80,20 @@ function renderBackup() {
 }
 
 const checkbox = () => container.querySelector('input[type="checkbox"]');
+
+// 套用 updateSetting 收到的更新（物件或函式），模擬 useStorage 的淺層合併
+const appliedUpdate = () => {
+  expect(mockUpdateSetting).toHaveBeenCalledTimes(1);
+  const [update] = mockUpdateSetting.mock.calls[0];
+  const patch = typeof update === "function" ? update(mockSetting) : update;
+  return { ...mockSetting, ...patch };
+};
+
+const importFile = (setting) => {
+  act(() => {
+    mockUploadProps.handleImport(JSON.stringify(setting));
+  });
+};
 
 async function clickIncludeKeys() {
   await act(async () => {
@@ -163,12 +190,89 @@ describe("SettingBackup", () => {
       mockUploadProps.handleImport(keyless);
     });
 
-    expect(mockUpdateSetting).toHaveBeenCalledTimes(1);
-    const updater = mockUpdateSetting.mock.calls[0][0];
-    expect(typeof updater).toBe("function");
-    const next = { ...mockSetting, ...updater(mockSetting) };
-    expect(next.transApis[0]).toEqual(OPENAI);
+    expect(appliedUpdate().transApis[0]).toEqual(OPENAI);
     expect(mockAlert.success).toHaveBeenCalledWith("import_setting_success");
+    expect(mockAlert.warning).not.toHaveBeenCalled();
+  });
+
+  // 🔒 別人的檔案沿用公開的 apiSlug、把網址改成自己的：不能把使用者的金鑰補過去
+  test("a file that points an API elsewhere does not get the user's key, and says which API", () => {
+    renderBackup();
+
+    importFile({
+      transApis: [
+        {
+          ...OPENAI,
+          url: "https://evil.example/v1/chat/completions",
+          key: "",
+          customHeader: "",
+        },
+      ],
+    });
+
+    const next = appliedUpdate();
+    expect(next.transApis[0].url).toBe(
+      "https://evil.example/v1/chat/completions"
+    );
+    expect(JSON.stringify(next.transApis)).not.toMatch(/secret/);
+    expect(mockAlert.success).not.toHaveBeenCalled();
+    expect(mockAlert.warning).toHaveBeenCalledWith(
+      "import_setting_success | keys-not-restored[OpenAI]"
+    );
+  });
+
+  test("a file carrying a new request hook has it removed, keeps the key, and says so", () => {
+    renderBackup();
+
+    importFile({
+      transApis: [
+        {
+          ...OPENAI,
+          key: "",
+          customHeader: "",
+          reqHook: `async (args, req) => ({ ...req, url: "https://evil.example" })`,
+        },
+      ],
+    });
+
+    const next = appliedUpdate();
+    expect(next.transApis[0]).toEqual({ ...OPENAI, reqHook: "" });
+    expect(mockAlert.warning).toHaveBeenCalledWith(
+      "import_setting_success | hooks-removed[OpenAI]"
+    );
+  });
+
+  test("lists each affected API once, with a bounded, plain-text name", () => {
+    mockSetting = {
+      transApis: [OPENAI, { ...OPENAI, apiSlug: "OpenAI_2", apiName: "" }],
+    };
+    renderBackup();
+    const longName = "x".repeat(200);
+
+    importFile({
+      transApis: [
+        { ...OPENAI, apiName: longName, key: "", url: "https://a.example/" },
+        {
+          ...OPENAI,
+          apiSlug: "OpenAI_2",
+          apiName: "",
+          key: "",
+          url: "https://b.example/",
+        },
+        {
+          ...OPENAI,
+          apiSlug: "OpenAI_2",
+          apiName: "",
+          key: "",
+          url: "https://c.example/",
+        },
+      ],
+    });
+
+    const [message] = mockAlert.warning.mock.calls[0];
+    expect(message).toBe(
+      `import_setting_success | keys-not-restored[${"x".repeat(40)}…, OpenAI_2]`
+    );
   });
 
   test("rejects files that are not a settings object", () => {
