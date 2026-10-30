@@ -66,13 +66,13 @@ export const resolveFrameTargetOrigin = (iframe) => {
 };
 
 /**
- * 从当前页面向所有页面内的 iframe 子元素广播 HTML5 postMessage 消息。
+ * 從目前頁面向頁面內所有 iframe 子元素廣播 postMessage 訊息。
  *
  * 每個 iframe 各自指定 targetOrigin（見 resolveFrameTargetOrigin）。單一 iframe 失敗
  * （尚未載入、資料無法複製等）只記錄下來，不中斷對其他 iframe 的廣播。
  *
- * @param {string} action 指令动作名称
- * @param {Object} [args] 指令参数（呼叫端須確保不含敏感資料）
+ * @param {string} action 指令動作名稱
+ * @param {Object} [args] 指令參數（呼叫端須確保不含敏感資料）
  */
 export const sendIframeMsg = (action, args) => {
   const message = { action, args };

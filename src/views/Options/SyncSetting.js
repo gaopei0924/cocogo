@@ -154,7 +154,7 @@ export default function SyncSetting() {
     }
   };
 
-  // 从系统剪贴板中读取分享字串：加密格式先詢問分享密碼，舊版格式直接匯入並警告
+  // 從剪貼簿讀取分享字串：加密格式先詢問分享密碼，舊版格式直接匯入並警告
   const handleImportFromClipboard = async () => {
     let text;
     try {
