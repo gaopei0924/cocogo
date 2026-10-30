@@ -14,9 +14,19 @@
  * 2. 金鑰：不含金鑰的檔案匯入後，只有「連線去向」與目前完全相同的接口（類型、請求網址、
  *    模型列表網址、Hook 都一樣）才補回使用者目前的金鑰。否則別人的檔案只要沿用公開的
  *    apiSlug、把網址改成自己的，就能在下一次翻譯時拿到使用者的金鑰。
+ *
+ * 另外，會改變網路行為、遠端內容或資料去向的設定（見 NETWORK_SETTING_KEYS）與目前不同時，
+ * 由呼叫端列出來請使用者確認（findNetworkSettingChanges）；不確認就保留目前的值
+ * （keepCurrentNetworkSettings），其他設定照常匯入。
  */
 import { DEFAULT_API_LIST, fillDefaultApiModelListUrl } from "../config/api";
+import {
+  DEFAULT_CSPLIST,
+  DEFAULT_ORILIST,
+  DEFAULT_SUBRULES_LIST,
+} from "../config/setting";
 import { API_SECRET_KEYS, redactApiSetting } from "./ruleSecurity";
+import { parseNetworkRuleList, toNetworkRuleTarget } from "./networkRules";
 
 // 舊版（v1）設定曾把同步憑證存在設定物件頂層（同步設定後來才移到獨立的儲存鍵），
 // 升級時是淺層合併，這些欄位可能仍殘留在使用者的設定中。
@@ -91,8 +101,55 @@ export function serializeSettingForExport(
   return JSON.stringify(data, null, 2);
 }
 
+// 會改變網路行為、遠端內容或資料去向的設定：
+// - csplist / orilist：背景頁轉成瀏覽器層級的 DNR 規則（移除 CSP 回應標頭、改寫 Origin）
+// - subrulesList：從哪些網址下載訂閱規則
+// - transApis：翻譯內容與金鑰送往哪裡（只看類型、請求網址與模型列表網址）
+// 同步設定存在另外的儲存鍵，不在設定檔裡；頂層殘留的舊同步憑證見 SETTING_SECRET_KEYS。
+export const NETWORK_SETTING_KEYS = Object.freeze([
+  "csplist",
+  "orilist",
+  "subrulesList",
+  "transApis",
+]);
+
+// 舊版設定可能沒有這些欄位，比照設定頁以預設值為準
+const NETWORK_LIST_DEFAULTS = Object.freeze({
+  csplist: DEFAULT_CSPLIST.join(",\n"),
+  orilist: DEFAULT_ORILIST.join(",\n"),
+});
+
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+const isSubscription = (item) =>
+  isPlainObject(item) && typeof item.url === "string";
+
+// 網路設定陣列中每一項的格式
+const NETWORK_ITEM_VALIDATORS = Object.freeze({
+  subrulesList: isSubscription,
+  transApis: isPlainObject,
+});
+
+// 單一欄位的檢查結果：[] 表示丟棄，否則是要保留的 [key, value]
+const reviewNetworkEntry = ([key, value]) => {
+  if (hasOwn(NETWORK_LIST_DEFAULTS, key)) {
+    return typeof value === "string" ? [[key, value]] : [];
+  }
+  const isValidItem = NETWORK_ITEM_VALIDATORS[key];
+  if (!isValidItem) {
+    return [[key, value]];
+  }
+  return Array.isArray(value) ? [[key, value.filter(isValidItem)]] : [];
+};
+
+// 格式不符的網路設定直接丟棄（保留目前的值）：介面與背景頁都假設名單是字串、
+// 訂閱與接口是物件陣列，型別不對會讓設定頁或翻譯直接出錯
+const dropMalformedNetworkSettings = (setting) =>
+  Object.fromEntries(Object.entries(setting).flatMap(reviewNetworkEntry));
+
 /**
  * 解析匯入的設定檔；不是 JSON 物件時丟出錯誤。
+ * 格式不符的網路設定（見 NETWORK_SETTING_KEYS）會被丟棄。
  * @param {string} text
  * @returns {object}
  */
@@ -101,25 +158,34 @@ export function parseSettingImport(text) {
   if (!isPlainObject(parsed)) {
     throw new TypeError("Setting file must contain a JSON object");
   }
-  return parsed;
+  return dropMalformedNetworkSettings(parsed);
 }
 
-// 金鑰的去向：介面類型、請求網址、模型列表網址（取模型列表時也會帶金鑰），
-// 以及能改寫請求或竄改共用執行環境的 Hook。舊版匯出檔沒有 modelListUrl，比照讀取時補上預設值。
-const destinationOf = (api) => {
+// 連線目標：介面類型、請求網址、模型列表網址（取模型列表時也會帶金鑰）。
+// 舊版匯出檔沒有 modelListUrl，比照讀取時補上預設值。
+const networkTargetOf = (api) => {
   const filled = fillDefaultApiModelListUrl(api);
   return [
     textOf(filled.apiType),
     normalizeUrl(filled.url),
     normalizeUrl(filled.modelListUrl),
-    ...API_HOOK_KEYS.map((key) => textOf(filled[key])),
   ];
 };
 
-const sameDestination = (importedApi, currentApi) => {
-  const target = destinationOf(currentApi);
-  return destinationOf(importedApi).every((value, i) => value === target[i]);
-};
+const sameValues = (a, b) =>
+  a.length === b.length && a.every((value, i) => value === b[i]);
+
+const sameNetworkTarget = (importedApi, currentApi) =>
+  sameValues(networkTargetOf(importedApi), networkTargetOf(currentApi));
+
+// 金鑰的去向：連線目標，加上能改寫請求或竄改共用執行環境的 Hook
+const destinationOf = (api) => [
+  ...networkTargetOf(api),
+  ...API_HOOK_KEYS.map((key) => textOf(api[key])),
+];
+
+const sameDestination = (importedApi, currentApi) =>
+  sameValues(destinationOf(importedApi), destinationOf(currentApi));
 
 // 匯入檔中空白、但使用者目前有值的機密欄位
 const missingSecretKeys = (importedApi, currentApi) =>
@@ -267,4 +333,142 @@ export function prepareSettingImport(imported, current) {
     removedHookApis,
     blockedSecretApis: findBlockedSecretRestores(reviewed, current),
   };
+}
+
+// ---- 網路相關設定的匯入確認 ----
+
+// 名單項目的比對鍵：能轉成 DNR 規則的用規則條件（https://a.example 與 https://a.example/ 相同），
+// 否則用原字串
+const listEntryKey = (entry) => toNetworkRuleTarget(entry)?.urlFilter ?? entry;
+
+// 匯入的名單中目前沒有的項目；只移除項目會讓規則更嚴格，不需要確認
+const addedListEntries = (key, imported, current) => {
+  const currentValue = hasOwn(current || {}, key)
+    ? current[key]
+    : NETWORK_LIST_DEFAULTS[key];
+  const known = new Set(parseNetworkRuleList(currentValue).map(listEntryKey));
+  return parseNetworkRuleList(imported[key])
+    .filter((entry) => !known.has(listEntryKey(entry)))
+    .map((value) => ({ value }));
+};
+
+const subscriptionsOf = (setting) =>
+  Array.isArray(setting?.subrulesList)
+    ? setting.subrulesList
+    : DEFAULT_SUBRULES_LIST;
+
+// 匯入的訂閱中目前沒有的網址；在使用者已有的訂閱之間切換不需要確認
+const addedSubscriptions = (imported, current) => {
+  const known = new Set(
+    subscriptionsOf(current)
+      .filter(isSubscription)
+      .map((item) => normalizeUrl(item.url))
+  );
+  return [
+    ...new Set(
+      imported.subrulesList
+        .filter(isSubscription)
+        .map((item) => normalizeUrl(item.url))
+    ),
+  ]
+    .filter((url) => url && !known.has(url))
+    .map((value) => ({ value }));
+};
+
+const defaultApiBySlug = (apiSlug) =>
+  DEFAULT_API_LIST.find((api) => api.apiSlug === apiSlug);
+
+const hasNetworkTarget = (api) =>
+  networkTargetOf(api)
+    .slice(1)
+    .some((url) => url !== "");
+
+// 匯入的接口是否會把翻譯內容送到使用者沒設定過的地方：
+// 已有的接口比對使用者目前的網址；新的接口除非是內建接口的預設網址，否則都算
+const isRedirectedApi = (api, currentBySlug) => {
+  if (!isPlainObject(api)) return false;
+  const currentApi = currentBySlug.get(api.apiSlug);
+  if (isPlainObject(currentApi)) {
+    return !sameNetworkTarget(api, currentApi);
+  }
+  const builtin = defaultApiBySlug(api.apiSlug);
+  if (builtin && sameNetworkTarget(api, builtin)) {
+    return false;
+  }
+  return hasNetworkTarget(api);
+};
+
+const apiEntryOf = (api) => {
+  const [, url, modelListUrl] = networkTargetOf(api);
+  return {
+    label: textOf(api.apiName) || textOf(api.apiSlug),
+    value: url || modelListUrl,
+  };
+};
+
+const redirectedApis = (imported, current) => {
+  const currentBySlug = indexApisBySlug(current);
+  return imported.transApis
+    .filter((api) => isRedirectedApi(api, currentBySlug))
+    .map(apiEntryOf);
+};
+
+const NETWORK_CHANGE_FINDERS = Object.freeze({
+  csplist: (imported, current) =>
+    addedListEntries("csplist", imported, current),
+  orilist: (imported, current) =>
+    addedListEntries("orilist", imported, current),
+  subrulesList: addedSubscriptions,
+  transApis: redirectedApis,
+});
+
+/**
+ * 找出匯入檔中與目前不同、會改變網路行為或資料去向的設定。
+ *
+ * @param {object} imported parseSettingImport 解析出的設定
+ * @param {object|null|undefined} current 使用者目前的設定
+ * @returns {{key: string, entries: {label?: string, value: string}[]}[]}
+ *   依 NETWORK_SETTING_KEYS 順序列出有變動的欄位，entries 是新加入的項目（值來自匯入檔，不可信）
+ */
+export function findNetworkSettingChanges(imported, current) {
+  return NETWORK_SETTING_KEYS.filter((key) => hasOwn(imported || {}, key))
+    .map((key) => ({
+      key,
+      entries: NETWORK_CHANGE_FINDERS[key](imported, current),
+    }))
+    .filter((change) => change.entries.length > 0);
+}
+
+// 把指向別處的接口換回使用者目前的接口，新加入的接口不匯入
+const keepCurrentApis = (imported, current) => {
+  const currentBySlug = indexApisBySlug(current);
+  return imported.transApis.flatMap((api) => {
+    if (!isRedirectedApi(api, currentBySlug)) return [api];
+    const currentApi = currentBySlug.get(api.apiSlug);
+    return isPlainObject(currentApi) ? [currentApi] : [];
+  });
+};
+
+/**
+ * 使用者不確認時：保留目前的網路相關設定，其他設定照常匯入。
+ *
+ * 名單與訂閱整個欄位不匯入（交給 updateSetting 淺層合併後就是目前的值）；
+ * 接口只把指向別處的換回使用者目前的、新加入的不匯入，同一個接口的其他修改照常匯入。
+ *
+ * @param {object} imported parseSettingImport 解析出的設定
+ * @param {object|null|undefined} current 使用者目前的設定
+ * @returns {object} 新物件
+ */
+export function keepCurrentNetworkSettings(imported, current) {
+  const changedKeys = new Set(
+    findNetworkSettingChanges(imported, current).map((change) => change.key)
+  );
+  const kept = Object.fromEntries(
+    Object.entries(imported).filter(
+      ([key]) => key === "transApis" || !changedKeys.has(key)
+    )
+  );
+  return changedKeys.has("transApis")
+    ? { ...kept, transApis: keepCurrentApis(imported, current) }
+    : kept;
 }

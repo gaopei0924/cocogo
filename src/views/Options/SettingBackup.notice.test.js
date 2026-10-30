@@ -56,16 +56,18 @@ const OPENAI = {
 let container;
 let root;
 
-// 匯入一份把 OpenAI 改連到別處的檔案，會出現「已匯入」加「沒有沿用金鑰」兩句
-function importRedirectedApi(uiLang) {
+// 匯入一份把 OpenAI 改連到別處的檔案並確認套用，
+// 會出現「已匯入」加「沒有沿用金鑰」兩句
+async function importRedirectedApi(uiLang) {
   mockSetting = { uiLang, transApis: [OPENAI] };
+  mockConfirm.mockResolvedValue(true);
   container = document.createElement("div");
   root = createRoot(container);
   act(() => {
     root.render(<SettingBackup />);
   });
-  act(() => {
-    mockUploadProps.handleImport(
+  await act(async () => {
+    await mockUploadProps.handleImport(
       JSON.stringify({
         transApis: [{ ...OPENAI, key: "", url: "https://other.example/v1" }],
       })
@@ -92,8 +94,8 @@ describe("SettingBackup import notice wording", () => {
 
   test.each(["zh_TW", "zh", "ja"])(
     "%s sentences are joined without an ASCII space",
-    (uiLang) => {
-      const message = importRedirectedApi(uiLang);
+    async (uiLang) => {
+      const message = await importRedirectedApi(uiLang);
 
       expect(message).toBe(sentences(uiLang).join(""));
       expect(message).not.toMatch(/[。．] /);
@@ -102,8 +104,8 @@ describe("SettingBackup import notice wording", () => {
 
   test.each(["en", "ko"])(
     "%s sentences are joined with one space",
-    (uiLang) => {
-      const message = importRedirectedApi(uiLang);
+    async (uiLang) => {
+      const message = await importRedirectedApi(uiLang);
 
       expect(message).toBe(sentences(uiLang).join(" "));
     }

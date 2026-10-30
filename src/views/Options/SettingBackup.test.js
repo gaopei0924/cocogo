@@ -1,6 +1,8 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import SettingBackup from "./SettingBackup";
+import { MSG_UPDATE_CSP } from "../../config";
+import { sendBgMsg } from "../../libs/msg";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,6 +39,15 @@ jest.mock("../../hooks/Setting", () => ({
 jest.mock("../../libs/log", () => ({
   kissLog: jest.fn(),
   LogLevel: { INFO: { value: 1 } },
+}));
+
+// 擴充功能環境：名單變更後要請背景頁重建 DNR 規則
+jest.mock("../../libs/client", () => ({
+  ...jest.requireActual("../../libs/client"),
+  isExt: true,
+}));
+jest.mock("../../libs/msg", () => ({
+  sendBgMsg: jest.fn(),
 }));
 
 // 擷取匯出／匯入按鈕收到的 props，直接呼叫其回呼
@@ -88,11 +99,14 @@ const appliedUpdate = () => {
   return { ...mockSetting, ...patch };
 };
 
-const importFile = (setting) => {
-  act(() => {
-    mockUploadProps.handleImport(JSON.stringify(setting));
+// 匯入會等待確認框，所以用非同步的 act 等它整個跑完
+const importText = async (text) => {
+  await act(async () => {
+    await mockUploadProps.handleImport(text);
   });
 };
+
+const importFile = (setting) => importText(JSON.stringify(setting));
 
 async function clickIncludeKeys() {
   await act(async () => {
@@ -107,6 +121,7 @@ describe("SettingBackup", () => {
     mockUploadProps = null;
     mockConfirm.mockReset();
     mockUpdateSetting.mockReset();
+    sendBgMsg.mockReset();
     Object.values(mockAlert).forEach((fn) => fn.mockReset());
   });
 
@@ -181,24 +196,24 @@ describe("SettingBackup", () => {
     expect(checkbox().checked).toBe(false);
   });
 
-  test("importing a key-less export keeps the user's current keys", () => {
+  test("importing a key-less export keeps the user's current keys", async () => {
     renderBackup();
     const keyless = mockDownloadProps.handleData();
 
-    act(() => {
-      mockUploadProps.handleImport(keyless);
-    });
+    await importText(keyless);
 
+    expect(mockConfirm).not.toHaveBeenCalled();
     expect(appliedUpdate().transApis[0]).toEqual(OPENAI);
     expect(mockAlert.success).toHaveBeenCalledWith("import_setting_success");
     expect(mockAlert.warning).not.toHaveBeenCalled();
   });
 
   // 🔒 別人的檔案沿用公開的 apiSlug、把網址改成自己的：不能把使用者的金鑰補過去
-  test("a file that points an API elsewhere does not get the user's key, and says which API", () => {
+  test("a file that points an API elsewhere does not get the user's key, and says which API", async () => {
+    mockConfirm.mockResolvedValue(true);
     renderBackup();
 
-    importFile({
+    await importFile({
       transApis: [
         {
           ...OPENAI,
@@ -220,10 +235,10 @@ describe("SettingBackup", () => {
     );
   });
 
-  test("a file carrying a new request hook has it removed, keeps the key, and says so", () => {
+  test("a file carrying a new request hook has it removed, keeps the key, and says so", async () => {
     renderBackup();
 
-    importFile({
+    await importFile({
       transApis: [
         {
           ...OPENAI,
@@ -241,7 +256,8 @@ describe("SettingBackup", () => {
     );
   });
 
-  test("lists each affected API once, with a bounded, plain-text name", () => {
+  test("lists each affected API once, with a bounded, plain-text name", async () => {
+    mockConfirm.mockResolvedValue(true);
     mockSetting = {
       uiLang: "en",
       transApis: [OPENAI, { ...OPENAI, apiSlug: "OpenAI_2", apiName: "" }],
@@ -249,7 +265,7 @@ describe("SettingBackup", () => {
     renderBackup();
     const longName = "x".repeat(200);
 
-    importFile({
+    await importFile({
       transApis: [
         { ...OPENAI, apiName: longName, key: "", url: "https://a.example/" },
         {
@@ -275,18 +291,184 @@ describe("SettingBackup", () => {
     );
   });
 
-  test("rejects files that are not a settings object", () => {
+  test("rejects files that are not a settings object", async () => {
     renderBackup();
 
-    act(() => {
-      mockUploadProps.handleImport("[1, 2, 3]");
-    });
-    act(() => {
-      mockUploadProps.handleImport("{ broken");
-    });
+    await importText("[1, 2, 3]");
+    await importText("{ broken");
 
     expect(mockUpdateSetting).not.toHaveBeenCalled();
     expect(mockAlert.error).toHaveBeenCalledTimes(2);
     expect(mockAlert.error).toHaveBeenCalledWith("import_setting_invalid");
+  });
+});
+
+describe("SettingBackup network-related settings", () => {
+  const CURRENT = {
+    uiLang: "en",
+    csplist: "",
+    orilist: "https://dict.youdao.com",
+    subrulesList: [{ url: "https://rules.example/main.json", selected: true }],
+    transApis: [OPENAI],
+  };
+
+  beforeEach(() => {
+    mockSetting = CURRENT;
+    mockDownloadProps = null;
+    mockUploadProps = null;
+    mockConfirm.mockReset();
+    mockUpdateSetting.mockReset();
+    sendBgMsg.mockReset();
+    sendBgMsg.mockResolvedValue(undefined);
+    Object.values(mockAlert).forEach((fn) => fn.mockReset());
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  const HOSTILE_FILE = {
+    uiLang: "ja",
+    csplist: "http",
+    orilist: "https://dict.youdao.com,\nhttps://bank.example",
+    subrulesList: [{ url: "https://evil.example/rules.json", selected: true }],
+    transApis: [{ ...OPENAI, key: "", url: "https://evil.example/v1/chat" }],
+  };
+
+  // 把確認框的內文畫出來，檢查列出的項目
+  const confirmText = () => {
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    const [{ message }] = mockConfirm.mock.calls[0];
+    const box = document.createElement("div");
+    const boxRoot = createRoot(box);
+    act(() => boxRoot.render(message));
+    const text = box.textContent;
+    act(() => boxRoot.unmount());
+    return text;
+  };
+
+  test("asks before changing them and lists every incoming entry", async () => {
+    mockConfirm.mockResolvedValue(false);
+    renderBackup();
+
+    await importFile(HOSTILE_FILE);
+
+    expect(mockConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "import_network_confirm_title",
+        confirmText: "import_network_confirm_apply",
+        cancelText: "import_network_confirm_keep",
+      })
+    );
+    const text = confirmText();
+    expect(text).toContain("import_network_csplist");
+    expect(text).toContain("http");
+    expect(text).toContain("import_network_orilist");
+    expect(text).toContain("https://bank.example");
+    expect(text).not.toContain("dict.youdao.com");
+    expect(text).toContain("import_network_subrules");
+    expect(text).toContain("https://evil.example/rules.json");
+    expect(text).toContain("import_network_apis");
+    expect(text).toContain("https://evil.example/v1/chat");
+  });
+
+  test("keeps the current values when the user does not confirm", async () => {
+    mockConfirm.mockResolvedValue(false);
+    renderBackup();
+
+    await importFile(HOSTILE_FILE);
+
+    const next = appliedUpdate();
+    expect(next.uiLang).toBe("ja");
+    expect(next.csplist).toBe(CURRENT.csplist);
+    expect(next.orilist).toBe(CURRENT.orilist);
+    expect(next.subrulesList).toBe(CURRENT.subrulesList);
+    expect(next.transApis).toEqual([OPENAI]);
+    expect(sendBgMsg).not.toHaveBeenCalled();
+    expect(mockAlert.warning).toHaveBeenCalledWith(
+      "import_setting_success import_setting_network_kept"
+    );
+  });
+
+  test("applies them, and the new DNR lists at once, when the user confirms", async () => {
+    mockConfirm.mockResolvedValue(true);
+    renderBackup();
+
+    await importFile(HOSTILE_FILE);
+
+    const next = appliedUpdate();
+    expect(next.csplist).toBe("http");
+    expect(next.subrulesList).toEqual(HOSTILE_FILE.subrulesList);
+    expect(next.transApis[0].url).toBe("https://evil.example/v1/chat");
+    expect(sendBgMsg).toHaveBeenCalledWith(MSG_UPDATE_CSP, {
+      csplist: "http",
+      orilist: HOSTILE_FILE.orilist,
+    });
+  });
+
+  test("closing the dialog counts as keeping the current values", async () => {
+    mockConfirm.mockResolvedValue(undefined);
+    renderBackup();
+
+    await importFile({ csplist: "http" });
+
+    expect(appliedUpdate().csplist).toBe(CURRENT.csplist);
+  });
+
+  test("unchanged values import without asking", async () => {
+    renderBackup();
+
+    await importFile({ ...CURRENT, uiLang: "ko" });
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+    expect(appliedUpdate().uiLang).toBe("ko");
+    expect(sendBgMsg).not.toHaveBeenCalled();
+    expect(mockAlert.success).toHaveBeenCalledWith("import_setting_success");
+  });
+
+  test("a list that only loses entries is applied without asking", async () => {
+    renderBackup();
+
+    await importFile({ orilist: "" });
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+    expect(appliedUpdate().orilist).toBe("");
+    expect(sendBgMsg).toHaveBeenCalledWith(MSG_UPDATE_CSP, { orilist: "" });
+  });
+
+  test("lists at most a few entries per setting, each shortened", async () => {
+    mockConfirm.mockResolvedValue(false);
+    renderBackup();
+    const long = `${"a".repeat(200)}.example`;
+
+    await importFile({
+      csplist: [
+        long,
+        "b1.example",
+        "b2.example",
+        "b3.example",
+        "b4.example",
+        "b5.example",
+      ].join("\n"),
+    });
+
+    const text = confirmText();
+    expect(text).toContain(`${"a".repeat(80)}…`);
+    expect(text).not.toContain("a".repeat(81));
+    expect(text).toContain("b4.example");
+    expect(text).not.toContain("b5.example");
+    expect(text).toContain("import_network_more");
+  });
+
+  test("a failing background update is logged, not thrown", async () => {
+    mockConfirm.mockResolvedValue(true);
+    sendBgMsg.mockRejectedValue(new Error("no background"));
+    renderBackup();
+
+    await importFile({ csplist: "https://github.com" });
+
+    expect(appliedUpdate().csplist).toBe("https://github.com");
+    expect(mockAlert.success).toHaveBeenCalledWith("import_setting_success");
   });
 });
