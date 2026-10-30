@@ -50,7 +50,6 @@ import { sendTabMsg } from "./libs/msg";
 import { trySyncAllSubRules } from "./libs/subRules";
 import { saveRule } from "./libs/rules";
 import { getCurTabId } from "./libs/msg";
-import { injectInternalCss } from "./libs/injector";
 import { kissLog, logger } from "./libs/log";
 import { chromeDetect, chromeTranslate } from "./libs/builtinAI";
 import { sha256 } from "./libs/utils";
@@ -473,7 +472,7 @@ browser.runtime.onStartup.addListener(async () => {
  * 所以只注入發送的那個 frame；沒有 frameId 才涵蓋該分頁所有 frame。
  * 不是從分頁送來的（例如擴充功能頁面）才退回目前作用中的分頁。
  * @param {Object} [sender] runtime.onMessage 的 sender
- * @returns {Promise<Object>} scripting.executeScript 的 target
+ * @returns {Promise<Object>} scripting.insertCSS 的 target
  */
 const getSenderTarget = async (sender) => {
   const tabId = sender?.tab?.id;
@@ -488,18 +487,40 @@ const getSenderTarget = async (sender) => {
 };
 
 /**
- * 輔助函式：在發出訊息的分頁（與 frame）中注入指定的 JS 函式或樣式邏輯。
- * @param {Function} func 待注入的函数
- * @param {*} args 传递给注入函数的入参
+ * 沒有 scripting API 的 MV2 環境（舊版 Firefox／Thunderbird）改用 tabs.insertCSS。
+ * tabs.insertCSS 一次只能指定一個 frame，所以 frameIds 逐一注入。
+ * @param {Object} target getSenderTarget 的結果
+ * @param {string} css
+ */
+const insertCssWithTabs = ({ tabId, frameIds, allFrames }, css) =>
+  Array.isArray(frameIds)
+    ? Promise.all(
+        frameIds.map((frameId) =>
+          browser.tabs.insertCSS(tabId, { code: css, frameId })
+        )
+      )
+    : browser.tabs.insertCSS(tabId, { code: css, allFrames });
+
+/**
+ * 把規則的自訂 CSS 注入發出訊息的分頁與 frame。
+ *
+ * 用擴充功能的樣式表注入（scripting.insertCSS），不在網頁主環境執行任何程式，
+ * 也不受網頁 CSP 的 style-src 限制；沒有 scripting API 時退回 tabs.insertCSS。
+ * 注入失敗（例如沒有該頁的權限）時錯誤原樣交回發送端。
+ * @param {unknown} css 規則的 injectCss
  * @param {Object} [sender] runtime.onMessage 的 sender
  */
-const injectToSender = async (func, args, sender) =>
-  browser.scripting.executeScript({
-    target: await getSenderTarget(sender),
-    func,
-    args: [args],
-    world: "MAIN", // 运行在前台页面的真实主环境 (MAIN world)，而非隔离环境 (ISOLATED)
-  });
+const insertCssToSender = async (css, sender) => {
+  if (typeof css !== "string" || css.trim() === "") {
+    return;
+  }
+  const target = await getSenderTarget(sender);
+  if (typeof browser.scripting?.insertCSS === "function") {
+    await browser.scripting.insertCSS({ target, css });
+    return;
+  }
+  await insertCssWithTabs(target, css);
+};
 
 // 前台可以請背景頁同步的設定檔：hooks/Setting、FavWords、Rules 傳給 useStorage 的 syncKey
 const PAGE_SYNC_KEYS = new Set([KV_SETTING_KEY, KV_RULES_KEY, KV_WORDS_KEY]);
@@ -529,8 +550,7 @@ const messageHandlers = {
   [MSG_SAVE_RULE]: (args) => saveRule(args, trySyncRules), // 写入/保存规则，並由背景頁直接同步
   [MSG_SYNC_RULES]: () => trySyncRules(), // 代前台同步個人規則
   [MSG_SYNC_DATA]: (args) => syncDataForPage(args), // 代設定頁同步單一設定檔
-  [MSG_INJECT_CSS]: (args, sender) =>
-    injectToSender(injectInternalCss, args, sender), // 注入 CSS 样式到发送消息的 frame
+  [MSG_INJECT_CSS]: (args, sender) => insertCssToSender(args, sender), // 注入 CSS 样式到发送消息的 frame
   [MSG_UPDATE_CSP]: (args) => updateCspRules(args), // 触发 CSP 重写规则变更
   [MSG_CONTEXT_MENUS]: (args) => addContextMenus(args), // 切换右键菜单样式
   [MSG_COMMAND_SHORTCUTS]: () => browser.commands.getAll(), // 获取 manifest 注册的所有快捷键

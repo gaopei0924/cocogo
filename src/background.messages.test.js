@@ -1,7 +1,8 @@
 /**
  * 背景頁的訊息處理器：
  * - 規則與設定的雲端同步改由背景頁執行，content.js 才不必打包 webdav。
- * - 注入 CSS 要落在發出訊息的那個分頁與 frame，而不是目前作用中的分頁。
+ * - 注入 CSS 要落在發出訊息的那個分頁與 frame，而不是目前作用中的分頁；
+ *   用 scripting.insertCSS（不在網頁主環境執行程式），沒有 scripting 的 MV2 退回 tabs.insertCSS。
  */
 import browser from "webextension-polyfill";
 import {
@@ -16,7 +17,6 @@ import {
 import { syncData, trySyncRules } from "./libs/sync";
 import { saveRule } from "./libs/rules";
 import { getCurTabId } from "./libs/msg";
-import { injectInternalCss } from "./libs/injector";
 
 const mockListeners = {};
 
@@ -35,6 +35,10 @@ jest.mock("webextension-polyfill", () => {
     },
     scripting: {
       executeScript: jest.fn(),
+      insertCSS: jest.fn(),
+    },
+    tabs: {
+      insertCSS: jest.fn(),
     },
   };
 });
@@ -140,25 +144,35 @@ describe("cloud sync on behalf of content scripts and extension pages", () => {
 
 describe("custom CSS injection", () => {
   const CSS = ".ad { display: none; }";
+  const { insertCSS } = browser.scripting;
 
   beforeEach(() => {
-    browser.scripting.executeScript.mockResolvedValue([]);
+    browser.scripting.insertCSS = insertCSS;
+    insertCSS.mockResolvedValue(undefined);
+    browser.tabs.insertCSS.mockResolvedValue(undefined);
     getCurTabId.mockResolvedValue(99);
   });
 
-  const injectedTarget = () =>
-    browser.scripting.executeScript.mock.calls[0][0].target;
+  afterEach(() => {
+    browser.scripting.insertCSS = insertCSS;
+  });
+
+  const injectedTarget = () => insertCSS.mock.calls[0][0].target;
 
   test("lands in the frame that asked, even when its tab is in the background", async () => {
     await dispatch(MSG_INJECT_CSS, CSS, { tab: { id: 7 }, frameId: 3 });
 
-    expect(browser.scripting.executeScript).toHaveBeenCalledWith({
+    expect(insertCSS).toHaveBeenCalledWith({
       target: { tabId: 7, frameIds: [3] },
-      func: injectInternalCss,
-      args: [CSS],
-      world: "MAIN",
+      css: CSS,
     });
     expect(getCurTabId).not.toHaveBeenCalled();
+  });
+
+  test("does not run any code in the page's main world", async () => {
+    await dispatch(MSG_INJECT_CSS, CSS, { tab: { id: 7 }, frameId: 3 });
+
+    expect(browser.scripting.executeScript).not.toHaveBeenCalled();
   });
 
   test("the top frame (frameId 0) is targeted on its own", async () => {
@@ -177,5 +191,58 @@ describe("custom CSS injection", () => {
     await dispatch(MSG_INJECT_CSS, CSS, { id: "extension-id" });
 
     expect(injectedTarget()).toEqual({ tabId: 99, allFrames: true });
+  });
+
+  test.each([undefined, "", "   ", 42, { css: CSS }])(
+    "injects nothing for %p",
+    async (args) => {
+      await dispatch(MSG_INJECT_CSS, args, { tab: { id: 7 }, frameId: 3 });
+
+      expect(insertCSS).not.toHaveBeenCalled();
+      expect(browser.tabs.insertCSS).not.toHaveBeenCalled();
+    }
+  );
+
+  test("an injection failure is passed back to the sender", async () => {
+    insertCSS.mockRejectedValue(
+      new Error("Cannot access contents of the page")
+    );
+
+    await expect(
+      dispatch(MSG_INJECT_CSS, CSS, { tab: { id: 7 }, frameId: 3 })
+    ).rejects.toThrow("Cannot access contents of the page");
+  });
+
+  describe("MV2 builds without the scripting API", () => {
+    beforeEach(() => {
+      browser.scripting.insertCSS = undefined;
+    });
+
+    test("insert into the sender's frame with tabs.insertCSS", async () => {
+      await dispatch(MSG_INJECT_CSS, CSS, { tab: { id: 7 }, frameId: 3 });
+
+      expect(browser.tabs.insertCSS).toHaveBeenCalledWith(7, {
+        code: CSS,
+        frameId: 3,
+      });
+    });
+
+    test("the top frame is frame 0, not all frames", async () => {
+      await dispatch(MSG_INJECT_CSS, CSS, { tab: { id: 7 }, frameId: 0 });
+
+      expect(browser.tabs.insertCSS).toHaveBeenCalledWith(7, {
+        code: CSS,
+        frameId: 0,
+      });
+    });
+
+    test("without a frame id every frame of the tab gets the CSS", async () => {
+      await dispatch(MSG_INJECT_CSS, CSS, { tab: { id: 7 } });
+
+      expect(browser.tabs.insertCSS).toHaveBeenCalledWith(7, {
+        code: CSS,
+        allFrames: true,
+      });
+    });
   });
 });
