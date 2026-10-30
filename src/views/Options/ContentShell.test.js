@@ -2,7 +2,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import ContentShell from "./ContentShell";
-import { APIKEY_NOTICE_STORAGE_KEY } from "./apiKeyOnboarding";
+import {
+  APIKEY_NOTICE_STATE,
+  APIKEY_NOTICE_STORAGE_KEY,
+} from "./apiKeyOnboarding";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -19,6 +22,32 @@ jest.mock("../../hooks/Setting", () => ({
 
 function Page({ id }) {
   return <div data-testid={id} />;
+}
+
+// 擴充功能的本機儲存：用記憶體模擬（真的 libs/storage 會載入只能在擴充功能裡跑的 polyfill）
+const mockStore = new Map();
+let mockRules;
+
+jest.mock("../../libs/storage", () => ({
+  storage: {
+    get: (key) => Promise.resolve(mockStore.get(key)),
+    set: (key, val) => {
+      mockStore.set(key, val);
+      return Promise.resolve();
+    },
+  },
+  getRulesWithDefault: () => Promise.resolve(mockRules),
+}));
+
+const markFreshInstall = () =>
+  mockStore.set(APIKEY_NOTICE_STORAGE_KEY, APIKEY_NOTICE_STATE.PENDING);
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
 }
 
 function render(path) {
@@ -54,8 +83,9 @@ function render(path) {
 
 describe("Options ContentShell", () => {
   beforeEach(() => {
-    window.localStorage.clear();
+    mockStore.clear();
     mockSetting = { transApis: [] };
+    mockRules = [{ pattern: "*", apiSlug: "OpenAI" }];
   });
 
   test("renders the page inside a width-capped container", () => {
@@ -78,8 +108,10 @@ describe("Options ContentShell", () => {
     view.unmount();
   });
 
-  test("guides a user without any API key to the API page", () => {
+  test("guides a new user without any API key to the API page", async () => {
+    markFreshInstall();
     const view = render("/");
+    await flush();
 
     const notice = view.byTestId("apikey-notice");
     expect(notice).not.toBe(null);
@@ -94,28 +126,57 @@ describe("Options ContentShell", () => {
     view.unmount();
   });
 
-  test("can be dismissed and stays dismissed", () => {
+  test("can be dismissed and stays dismissed", async () => {
+    markFreshInstall();
     const view = render("/");
+    await flush();
 
     const close = view.byTestId("apikey-notice").querySelector(
       "[aria-label='options_dismiss_notice']"
     );
     act(() => close.click());
+    await flush();
 
     expect(view.byTestId("apikey-notice")).toBe(null);
-    expect(window.localStorage.getItem(APIKEY_NOTICE_STORAGE_KEY)).toBe("1");
+    expect(mockStore.get(APIKEY_NOTICE_STORAGE_KEY)).toBe(
+      APIKEY_NOTICE_STATE.DISMISSED
+    );
     view.unmount();
 
     const again = render("/");
+    await flush();
     expect(again.byTestId("apikey-notice")).toBe(null);
     again.unmount();
   });
 
-  test("stays hidden once a key is configured", () => {
+  test("stays hidden once a key is configured", async () => {
+    markFreshInstall();
     mockSetting = {
       transApis: [{ apiType: "OpenAI", apiSlug: "OpenAI", key: "sk-test" }],
     };
     const view = render("/");
+    await flush();
+
+    expect(view.byTestId("apikey-notice")).toBe(null);
+    view.unmount();
+  });
+
+  test("stays hidden when the active translator needs no key (Chrome built-in AI)", async () => {
+    markFreshInstall();
+    mockSetting = {
+      transApis: [{ apiType: "BuiltinAI", apiSlug: "BuiltinAI" }],
+    };
+    mockRules = [{ pattern: "*", apiSlug: "BuiltinAI" }];
+    const view = render("/");
+    await flush();
+
+    expect(view.byTestId("apikey-notice")).toBe(null);
+    view.unmount();
+  });
+
+  test("never shows for existing users who updated (no install record)", async () => {
+    const view = render("/");
+    await flush();
 
     expect(view.byTestId("apikey-notice")).toBe(null);
     view.unmount();

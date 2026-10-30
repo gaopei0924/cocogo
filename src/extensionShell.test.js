@@ -1,16 +1,18 @@
 /**
- * 擴充功能頁面外殼：Popup 與設定頁要用專屬的 extension.html（繁中 lang、品牌標題、
+ * 擴充功能頁面外殼：Popup 與設定頁要用專屬的 src/extension.html（繁中 lang、品牌標題、
  * 不載入任何遠端資源），public/index.html 留給 web 版首頁。
+ *
+ * 範本放在 src/ 而不是 public/：public/ 會被原封不動複製到每一個建置輸出，
+ * 未經替換的 %REACT_APP_NAME% 範本就會跟著上架。
  */
 const fs = require("fs");
 const path = require("path");
 
 const ROOT = path.resolve(__dirname, "..");
-const readPublic = (name) =>
-  fs.readFileSync(path.join(ROOT, "public", name), "utf8");
+const TEMPLATE_PATH = path.join(ROOT, "src", "extension.html");
 
-describe("public/extension.html", () => {
-  const html = readPublic("extension.html");
+describe("src/extension.html", () => {
+  const html = fs.readFileSync(TEMPLATE_PATH, "utf8");
 
   test("declares Traditional Chinese (Taiwan) as the page language", () => {
     expect(html).toMatch(/<html lang="zh-Hant-TW">/);
@@ -28,6 +30,12 @@ describe("public/extension.html", () => {
 
   test("provides the React mount point", () => {
     expect(html).toContain('<div id="root"></div>');
+  });
+
+  test("is not kept in public/, which is copied verbatim into every build", () => {
+    expect(fs.existsSync(path.join(ROOT, "public", "extension.html"))).toBe(
+      false
+    );
   });
 });
 
@@ -95,8 +103,8 @@ describe("config-overrides (extension build)", () => {
     );
 
     expect(templates).toEqual({
-      "options.html": "/app/public/extension.html",
-      "popup.html": "/app/public/extension.html",
+      "options.html": "/app/src/extension.html",
+      "popup.html": "/app/src/extension.html",
     });
   });
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link as RouterLink, useLocation } from "react-router-dom";
 import Alert from "@mui/material/Alert";
 import AlertTitle from "@mui/material/AlertTitle";
@@ -6,17 +6,39 @@ import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import { useI18n } from "../../hooks/I18n";
 import { useSetting } from "../../hooks/Setting";
+import { getRulesWithDefault } from "../../libs/storage";
+import { kissLog } from "../../libs/log";
 import {
-  hasUserApiKey,
-  readNoticeDismissed,
-  writeNoticeDismissed,
+  APIKEY_NOTICE_STATE,
+  dismissApiKeyNotice,
+  getActiveApiSlug,
+  readApiKeyNoticeState,
+  shouldShowApiKeyNotice,
 } from "./apiKeyOnboarding";
 
-// 已經在 API 設定頁時不再提示（那一頁本身就有說明）
 const API_PAGE_PATH = "/apis";
 
+// 讀取完成前什麼都不顯示，避免提示閃一下又消失
+const INITIAL_STATE = { noticeState: null, activeApiSlug: "" };
+
 /**
- * 首次使用引導：還沒有填任何 API 金鑰時，提示使用者到 API 設定頁。
+ * 讀取提示狀態與全域規則目前使用的服務；任何一項失敗都視為「不提示」。
+ */
+async function loadNoticeContext() {
+  const noticeState = await readApiKeyNoticeState();
+  if (noticeState !== APIKEY_NOTICE_STATE.PENDING) {
+    return { noticeState, activeApiSlug: "" };
+  }
+  try {
+    return { noticeState, activeApiSlug: getActiveApiSlug(await getRulesWithDefault()) };
+  } catch (err) {
+    kissLog("read active api", err);
+    return { noticeState, activeApiSlug: "" };
+  }
+}
+
+/**
+ * 首次使用引導：全新安裝、還沒設定任何 AI 翻譯服務時，提示使用者到 API 設定頁。
  *
  * 可以關閉；關閉後記在本機，不會再出現。
  */
@@ -24,19 +46,34 @@ export default function ApiKeyNotice() {
   const i18n = useI18n();
   const { setting } = useSetting();
   const { pathname } = useLocation();
-  const [dismissed, setDismissed] = useState(() => readNoticeDismissed());
+  const [context, setContext] = useState(INITIAL_STATE);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadNoticeContext().then((next) => {
+      if (!cancelled) {
+        setContext(next);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   if (
-    dismissed ||
-    pathname === API_PAGE_PATH ||
-    hasUserApiKey(setting?.transApis)
+    !shouldShowApiKeyNotice({
+      noticeState: context.noticeState,
+      pathname,
+      transApis: setting?.transApis,
+      activeApiSlug: context.activeApiSlug,
+    })
   ) {
     return null;
   }
 
   const handleDismiss = () => {
-    writeNoticeDismissed();
-    setDismissed(true);
+    setContext((pre) => ({ ...pre, noticeState: APIKEY_NOTICE_STATE.DISMISSED }));
+    dismissApiKeyNotice();
   };
 
   return (

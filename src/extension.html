@@ -13,7 +13,8 @@
       擴充功能 Popup 與設定頁專用的範本（見 config-overrides.js）。
       lang 是預設值，載入後會依介面語言改寫 document.documentElement.lang；
       不放任何遠端資源（favicon 用打包內的 favicon.ico）。
-      public/index.html 留給 web 版首頁使用。
+      放在 src/ 而不是 public/：public/ 會原封不動複製到建置輸出，
+      未替換的範本就會跟著上架。public/index.html 留給 web 版首頁使用。
     -->
   </body>
 </html>

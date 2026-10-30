@@ -1,9 +1,12 @@
 import {
   UNAVAILABLE_REASON,
+  canCheckFileAccess,
   getUnavailableReason,
   isRestrictedPageUrl,
   isRuleResponse,
-  removeMatchingBlacklistEntries,
+  looksLikeNonHtmlDocument,
+  needsFileAccessHint,
+  shouldProbeDocument,
 } from "./popupStatus";
 
 describe("isRestrictedPageUrl", () => {
@@ -69,6 +72,136 @@ describe("getUnavailableReason", () => {
       UNAVAILABLE_REASON.NOT_READY
     );
   });
+
+  test("an HTML page confirmed by the probe still needs a reload", () => {
+    expect(
+      getUnavailableReason({
+        url: "https://example.com/data.json",
+        contentType: "text/html",
+      })
+    ).toBe(UNAVAILABLE_REASON.NOT_READY);
+  });
+
+  test.each(["application/json", "application/xml", "image/png", "video/mp4"])(
+    "a %s document is unsupported (reloading never helps)",
+    (contentType) => {
+      expect(
+        getUnavailableReason({
+          url: "https://api.example.com/v1/users",
+          contentType,
+        })
+      ).toBe(UNAVAILABLE_REASON.UNSUPPORTED_DOCUMENT);
+    }
+  );
+
+  test("falls back to the file extension when the probe is unavailable", () => {
+    expect(
+      getUnavailableReason({ url: "https://cdn.example.com/photo.JPG?w=800" })
+    ).toBe(UNAVAILABLE_REASON.UNSUPPORTED_DOCUMENT);
+    expect(
+      getUnavailableReason({ url: "https://example.com/report.pdf" })
+    ).toBe(UNAVAILABLE_REASON.NOT_READY);
+  });
+
+  test("a local file with file access off asks for the permission", () => {
+    expect(
+      getUnavailableReason({
+        url: "file:///Users/me/book.html",
+        fileAccessAllowed: false,
+      })
+    ).toBe(UNAVAILABLE_REASON.FILE_ACCESS);
+  });
+
+  test("a local file with file access on behaves like any page", () => {
+    expect(
+      getUnavailableReason({
+        url: "file:///Users/me/book.html",
+        fileAccessAllowed: true,
+      })
+    ).toBe(UNAVAILABLE_REASON.NOT_READY);
+    // 不知道權限狀態（例如 Firefox、Safari）時不亂猜
+    expect(getUnavailableReason({ url: "file:///Users/me/book.html" })).toBe(
+      UNAVAILABLE_REASON.NOT_READY
+    );
+  });
+
+  test("the blacklist wins over the document type", () => {
+    expect(
+      getUnavailableReason({
+        url: "https://example.com/data.json",
+        blacklist: "example.com",
+        contentType: "application/json",
+      })
+    ).toBe(UNAVAILABLE_REASON.BLACKLISTED);
+  });
+});
+
+describe("looksLikeNonHtmlDocument", () => {
+  test.each([
+    "https://example.com/data.json",
+    "https://example.com/a/b/photo.webp",
+    "https://example.com/clip.MP4",
+    "https://example.com/song.mp3",
+    "https://example.com/archive.zip",
+    "https://example.com/icon.svg#frag",
+  ])("%s looks like a file", (url) => {
+    expect(looksLikeNonHtmlDocument(url)).toBe(true);
+  });
+
+  test.each([
+    "https://example.com/",
+    "https://example.com/article.html",
+    "https://example.com/book.pdf",
+    "https://example.com/notes.txt",
+    "https://example.com/feed.xml",
+    "https://example.com/json-guide",
+    "not a url",
+    undefined,
+  ])("%p does not", (url) => {
+    expect(looksLikeNonHtmlDocument(url)).toBe(false);
+  });
+});
+
+describe("shouldProbeDocument", () => {
+  test("only probes ordinary web pages and local files", () => {
+    expect(shouldProbeDocument("https://example.com/")).toBe(true);
+    expect(shouldProbeDocument("http://localhost:3000/")).toBe(true);
+    expect(shouldProbeDocument("file:///Users/me/a.html")).toBe(true);
+    expect(shouldProbeDocument("chrome://newtab/")).toBe(false);
+    expect(
+      shouldProbeDocument("https://chromewebstore.google.com/detail/x")
+    ).toBe(false);
+    expect(shouldProbeDocument(undefined)).toBe(false);
+  });
+});
+
+describe("needsFileAccessHint", () => {
+  test("hints at file access when Chrome hides the url and access is off", () => {
+    expect(needsFileAccessHint({ url: undefined, fileAccessAllowed: false })).toBe(
+      true
+    );
+  });
+
+  test("stays quiet otherwise", () => {
+    expect(needsFileAccessHint({ url: undefined, fileAccessAllowed: true })).toBe(
+      false
+    );
+    expect(needsFileAccessHint({ url: undefined })).toBe(false);
+    expect(
+      needsFileAccessHint({ url: "chrome://newtab/", fileAccessAllowed: false })
+    ).toBe(false);
+  });
+});
+
+describe("canCheckFileAccess", () => {
+  test("trusts the file-access API only on Chromium builds", () => {
+    expect(canCheckFileAccess("chrome")).toBe(true);
+    expect(canCheckFileAccess("edge")).toBe(true);
+    // Firefox 153 以前與 Safari 一律回傳 false，不能拿來判斷
+    expect(canCheckFileAccess("firefox")).toBe(false);
+    expect(canCheckFileAccess("safari")).toBe(false);
+    expect(canCheckFileAccess(undefined)).toBe(false);
+  });
 });
 
 describe("isRuleResponse", () => {
@@ -86,31 +219,5 @@ describe("isRuleResponse", () => {
     { rule: null },
   ])("rejects %p", (res) => {
     expect(isRuleResponse(res)).toBe(false);
-  });
-});
-
-describe("removeMatchingBlacklistEntries", () => {
-  test("drops every entry that matches the page and keeps the rest", () => {
-    const blacklist =
-      "https://translate.google.com,\nhttps://www.deepl.com/translator,\nexample.com";
-    expect(
-      removeMatchingBlacklistEntries(
-        blacklist,
-        "https://www.example.com/news/1"
-      )
-    ).toBe("https://translate.google.com,\nhttps://www.deepl.com/translator");
-  });
-
-  test("cleans empty entries left by mixed separators", () => {
-    expect(
-      removeMatchingBlacklistEntries("a.com,\n\n,b.com\nc.com", "https://b.com/")
-    ).toBe("a.com,\nc.com");
-  });
-
-  test("tolerates an empty blacklist", () => {
-    expect(removeMatchingBlacklistEntries("", "https://a.com/")).toBe("");
-    expect(removeMatchingBlacklistEntries(undefined, "https://a.com/")).toBe(
-      ""
-    );
   });
 });

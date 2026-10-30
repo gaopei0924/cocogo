@@ -53,6 +53,24 @@ describe("Options Navigator", () => {
     view.unmount();
   });
 
+  test("keeps valid list markup: every child of a <ul> is an <li>", () => {
+    const view = render();
+
+    const lists = [...view.container.querySelectorAll("nav ul")];
+    expect(lists).toHaveLength(NAV_GROUPS.length);
+    lists.forEach((list) => {
+      const tags = [...list.children].map((child) => child.tagName);
+      expect(tags.every((tag) => tag === "LI")).toBe(true);
+      // 小標加上每個連結各一個 <li>
+      expect(list.querySelectorAll(":scope > li a")).toHaveLength(
+        tags.length - 1
+      );
+      const labelId = list.getAttribute("aria-labelledby");
+      expect(list.querySelector(`#${labelId}`)).not.toBe(null);
+    });
+    view.unmount();
+  });
+
   test("puts the API settings right after the basic settings", () => {
     const [start] = NAV_GROUPS;
     expect(start.items.map((item) => item.url)).toEqual([

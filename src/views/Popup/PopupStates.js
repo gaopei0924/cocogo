@@ -6,6 +6,7 @@ import Typography from "@mui/material/Typography";
 import Logo from "../../components/Logo";
 import { useI18n } from "../../hooks/I18n";
 import { UNAVAILABLE_REASON } from "./popupStatus";
+import { BLACKLIST_STEP } from "./useBlacklistRemoval";
 
 const SKELETON_ROWS = 3;
 
@@ -37,6 +38,14 @@ const REASON_COPY = {
     title: "popup_unavailable_restricted_title",
     desc: "popup_unavailable_restricted_desc",
   },
+  [UNAVAILABLE_REASON.FILE_ACCESS]: {
+    title: "popup_unavailable_file_access_title",
+    desc: "popup_unavailable_file_access_desc",
+  },
+  [UNAVAILABLE_REASON.UNSUPPORTED_DOCUMENT]: {
+    title: "popup_unavailable_unsupported_title",
+    desc: "popup_unavailable_unsupported_desc",
+  },
   [UNAVAILABLE_REASON.NOT_READY]: {
     title: "popup_unavailable_not_ready_title",
     desc: "popup_unavailable_not_ready_desc",
@@ -47,24 +56,65 @@ const REASON_COPY = {
   },
 };
 
+const IDLE_BLACKLIST = { step: BLACKLIST_STEP.IDLE, entries: [], sharedEntries: [] };
+
+const fillTemplate = (template, value) => template.replace("{0}", value);
+
 /**
- * 依原因決定主要操作按鈕。
- *
- * @returns {{ label: string, onClick: Function } | null} 沒有適合的主要操作時回傳 null
+ * 說明文字：黑名單流程進行中時改說明「會移除哪些規則」或「已移除哪些規則」。
  */
-function getPrimaryAction({
-  reason,
-  blacklistRemoved,
-  onReload,
-  onRemoveFromBlacklist,
-}) {
-  if (reason === UNAVAILABLE_REASON.NOT_READY || blacklistRemoved) {
-    return { label: "popup_reload_page", onClick: onReload };
+function getDescription(i18n, copy, blacklist) {
+  const formatList = (entries) => entries.join(i18n("popup_list_separator"));
+
+  if (blacklist.step === BLACKLIST_STEP.CONFIRM) {
+    return fillTemplate(
+      i18n("popup_blacklist_confirm_shared"),
+      formatList(blacklist.sharedEntries)
+    );
+  }
+  if (blacklist.step === BLACKLIST_STEP.REMOVED) {
+    return blacklist.entries.length > 0
+      ? fillTemplate(
+          i18n("popup_blacklist_removed_entries"),
+          formatList(blacklist.entries)
+        )
+      : i18n("popup_blacklist_removed");
+  }
+  return i18n(copy.desc);
+}
+
+/**
+ * 依原因與黑名單流程決定按鈕列。第一顆是主要操作（contained）。
+ *
+ * @returns {Array<{ label: string, onClick: Function, autoFocus?: boolean }>}
+ */
+function getActions({ reason, blacklist, onReload, onTextTranslate }) {
+  const textTranslate = { label: "popup_text_translate", onClick: onTextTranslate };
+
+  if (blacklist.step === BLACKLIST_STEP.CONFIRM) {
+    // 會連其他網站一起解除，預設焦點放在比較安全的「取消」
+    return [
+      { label: "popup_blacklist_remove_anyway", onClick: blacklist.onConfirm },
+      { label: "cancel", onClick: blacklist.onCancel, autoFocus: true },
+    ];
+  }
+  if (blacklist.step === BLACKLIST_STEP.REMOVED) {
+    // 原本的按鈕消失了，焦點移到下一步
+    return [
+      { label: "popup_reload_page", onClick: onReload, autoFocus: true },
+      textTranslate,
+    ];
+  }
+  if (reason === UNAVAILABLE_REASON.NOT_READY) {
+    return [{ label: "popup_reload_page", onClick: onReload }, textTranslate];
   }
   if (reason === UNAVAILABLE_REASON.BLACKLISTED) {
-    return { label: "remove_from_blacklist", onClick: onRemoveFromBlacklist };
+    return [
+      { label: "remove_from_blacklist", onClick: blacklist.onRemove },
+      textTranslate,
+    ];
   }
-  return null;
+  return [textTranslate];
 }
 
 /**
@@ -72,27 +122,22 @@ function getPrimaryAction({
  *
  * @param {Object} props
  * @param {string} props.reason UNAVAILABLE_REASON 其中一個值
- * @param {boolean} [props.blacklistRemoved] 已經從黑名單移除，等使用者重新整理
+ * @param {boolean} [props.fileAccessHint] 補充說明本機檔案需要開啟檔案存取權限
+ * @param {Object} [props.blacklist] 移出黑名單的流程狀態與操作（見 useBlacklistRemoval）
  * @param {Function} props.onTextTranslate 切換到文字翻譯
  * @param {Function} props.onReload 重新整理目前分頁
- * @param {Function} props.onRemoveFromBlacklist 把本站移出黑名單
  */
 export function PopupUnavailable({
   reason,
-  blacklistRemoved = false,
+  fileAccessHint = false,
+  blacklist = IDLE_BLACKLIST,
   onTextTranslate,
   onReload,
-  onRemoveFromBlacklist,
 }) {
   const i18n = useI18n();
   const copy = REASON_COPY[reason] || REASON_COPY[UNAVAILABLE_REASON.RESTRICTED];
-  const primary = getPrimaryAction({
-    reason,
-    blacklistRemoved,
-    onReload,
-    onRemoveFromBlacklist,
-  });
-  const desc = blacklistRemoved ? "popup_blacklist_removed" : copy.desc;
+  const actions = getActions({ reason, blacklist, onReload, onTextTranslate });
+  const inBlacklistFlow = blacklist.step !== BLACKLIST_STEP.IDLE;
 
   return (
     <Stack
@@ -101,29 +146,47 @@ export function PopupUnavailable({
       spacing={1.5}
       sx={{ px: 3, pt: 3, pb: 2, textAlign: "center" }}
     >
-      <Logo size={40} />
+      {/* 裝飾用，標題已經說明了狀態 */}
+      <Logo size={40} alt="" />
       <Typography component="h1" sx={{ fontSize: 14, fontWeight: 600 }}>
         {i18n(copy.title)}
       </Typography>
       <Typography
-        role={blacklistRemoved ? "status" : undefined}
-        sx={{ fontSize: 12, color: "text.secondary", lineHeight: 1.6 }}
+        role={inBlacklistFlow ? "status" : undefined}
+        sx={{
+          fontSize: 12,
+          color: "text.secondary",
+          lineHeight: 1.6,
+          overflowWrap: "anywhere",
+        }}
       >
-        {i18n(desc)}
+        {getDescription(i18n, copy, blacklist)}
       </Typography>
-      <Box sx={{ display: "flex", gap: 1, pt: 0.5 }}>
-        {primary && (
-          <Button variant="contained" size="small" onClick={primary.onClick}>
-            {i18n(primary.label)}
+      {fileAccessHint && (
+        <Typography sx={{ fontSize: 12, color: "text.secondary", lineHeight: 1.6 }}>
+          {i18n("popup_file_access_hint")}
+        </Typography>
+      )}
+      <Box
+        sx={{
+          display: "flex",
+          flexWrap: "wrap",
+          justifyContent: "center",
+          gap: 1,
+          pt: 0.5,
+        }}
+      >
+        {actions.map(({ label, onClick, autoFocus }, index) => (
+          <Button
+            key={label}
+            variant={index === 0 ? "contained" : "outlined"}
+            size="small"
+            autoFocus={autoFocus}
+            onClick={onClick}
+          >
+            {i18n(label)}
           </Button>
-        )}
-        <Button
-          variant={primary ? "outlined" : "contained"}
-          size="small"
-          onClick={onTextTranslate}
-        >
-          {i18n("popup_text_translate")}
-        </Button>
+        ))}
       </Box>
     </Stack>
   );

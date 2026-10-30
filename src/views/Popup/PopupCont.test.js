@@ -27,10 +27,13 @@ jest.mock("../../hooks/I18n", () => ({
   useI18n: () => (key) => MOCK_TEXTS[key] || key,
 }));
 
+const mockUpdateSetting = jest.fn();
+let mockContextSetting;
+
 jest.mock("../../hooks/Setting", () => ({
   useSetting: () => ({
-    setting: { uiLang: "zh_TW", blacklist: "" },
-    updateSetting: jest.fn(),
+    setting: mockContextSetting,
+    updateSetting: mockUpdateSetting,
   }),
 }));
 
@@ -39,7 +42,7 @@ jest.mock("../../hooks/CustomStyles", () => ({
 }));
 
 jest.mock("../../libs/cache", () => ({
-  tryClearCaches: jest.fn(() => Promise.resolve()),
+  tryClearCaches: jest.fn(() => Promise.resolve(true)),
 }));
 
 jest.mock("../../libs/rules", () => ({
@@ -85,6 +88,8 @@ async function render() {
 describe("PopupCont", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockContextSetting = { uiLang: "zh_TW", blacklist: "" };
+    tryClearCaches.mockResolvedValue(true);
     sendBgMsg.mockResolvedValue([
       { name: "toggleTranslate", shortcut: "Alt+Q" },
       { name: "toggleStyle", shortcut: "Alt+C" },
@@ -119,6 +124,67 @@ describe("PopupCont", () => {
 
     expect(tryClearCaches).toHaveBeenCalledTimes(1);
     expect(view.container.textContent).toContain("popup_cache_cleared");
+    view.unmount();
+  });
+
+  test("says so when clearing the cache fails", async () => {
+    tryClearCaches.mockResolvedValue(false);
+    const view = await render();
+
+    await act(async () => {
+      view.button("clear_cache").click();
+    });
+    await flush();
+
+    expect(view.container.textContent).toContain("popup_cache_clear_failed");
+    expect(view.container.textContent).not.toContain("popup_cache_cleared");
+    expect(
+      view.container.querySelector(".MuiAlert-filledError")
+    ).not.toBe(null);
+    view.unmount();
+  });
+
+  test("adds the selected domain with the same joiner as the default list", async () => {
+    mockContextSetting = {
+      uiLang: "zh_TW",
+      blacklist: "https://translate.google.com\nhttps://www.deepl.com",
+    };
+    const view = await render();
+
+    act(() => view.button("add_to_blacklist").click());
+
+    const updater = mockUpdateSetting.mock.calls[0][0];
+    expect(
+      updater({ blacklist: "https://translate.google.com\nhttps://www.deepl.com" })
+    ).toEqual({
+      blacklist: "https://translate.google.com,\nhttps://www.deepl.com,\nexample.com",
+    });
+    view.unmount();
+  });
+
+  test("offers removal only for an exact entry and removes just that entry", async () => {
+    mockContextSetting = {
+      uiLang: "zh_TW",
+      blacklist: "*.example.com\nexample.com",
+    };
+    const view = await render();
+
+    // 選到的 example.com 本身就在清單裡：可以移出，而且只移出這一筆
+    act(() => view.button("remove_from_blacklist").click());
+    const updater = mockUpdateSetting.mock.calls[0][0];
+    expect(updater({ blacklist: "*.example.com\nexample.com" })).toEqual({
+      blacklist: "*.example.com",
+    });
+    view.unmount();
+  });
+
+  test("does not claim removal when only a broader pattern matches", async () => {
+    mockContextSetting = { uiLang: "zh_TW", blacklist: "*example*" };
+    const view = await render();
+
+    // example.com 不是清單裡的項目，按鈕應該是「加入」而不是假裝能移出
+    expect(view.button("remove_from_blacklist")).toBeUndefined();
+    expect(view.button("add_to_blacklist")).not.toBeUndefined();
     view.unmount();
   });
 });

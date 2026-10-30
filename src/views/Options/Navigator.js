@@ -1,5 +1,6 @@
 import Drawer from "@mui/material/Drawer";
 import List from "@mui/material/List";
+import ListItem from "@mui/material/ListItem";
 import ListSubheader from "@mui/material/ListSubheader";
 import ListItemButton from "@mui/material/ListItemButton";
 import ListItemIcon from "@mui/material/ListItemIcon";
@@ -124,15 +125,20 @@ const SUBHEADER_SX = {
 
 /**
  * 单个侧边栏路由导航菜单项组件
+ *
+ * 外層包一個 <li>：每組是 <ul>，連結不能直接當 <ul> 的子元素，
+ * 否則螢幕閱讀器會把整組念成「只有 1 個項目的清單」。
  */
 function LinkItem({ label, url, icon }) {
   // 检查当前 URL 路由是否与该菜单项匹配，匹配的会被激活高亮显示
   const match = useMatch(url);
   return (
-    <ListItemButton component={NavLink} to={url} selected={!!match}>
-      <ListItemIcon>{icon}</ListItemIcon>
-      <ListItemText>{label}</ListItemText>
-    </ListItemButton>
+    <ListItem disablePadding>
+      <ListItemButton component={NavLink} to={url} selected={!!match}>
+        <ListItemIcon>{icon}</ListItemIcon>
+        <ListItemText>{label}</ListItemText>
+      </ListItemButton>
+    </ListItem>
   );
 }
 

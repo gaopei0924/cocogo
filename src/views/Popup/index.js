@@ -16,10 +16,13 @@ import PopupFooter from "./PopupFooter";
 import { PopupLoading, PopupUnavailable } from "./PopupStates";
 import {
   POPUP_STATUS,
+  canCheckFileAccess,
   getUnavailableReason,
   isRuleResponse,
-  removeMatchingBlacklistEntries,
+  needsFileAccessHint,
+  shouldProbeDocument,
 } from "./popupStatus";
+import { useBlacklistRemoval } from "./useBlacklistRemoval";
 import TranForm from "../Selection/TranForm";
 import { useSetting } from "../../hooks/Setting";
 
@@ -49,6 +52,65 @@ async function queryCurrentTab() {
     kissLog("query current tab", err);
     return null;
   }
+}
+
+/**
+ * 查詢「允許存取檔案網址」是否開啟；不支援或無法信任結果的瀏覽器回傳 undefined。
+ */
+async function queryFileAccess() {
+  const extensionApi = browser?.extension;
+  if (
+    !canCheckFileAccess(process.env.REACT_APP_CLIENT) ||
+    typeof extensionApi?.isAllowedFileSchemeAccess !== "function"
+  ) {
+    return undefined;
+  }
+  try {
+    // 以方法呼叫，原生 browser 物件拆開來呼叫會丟 Illegal invocation
+    return Boolean(await extensionApi.isAllowedFileSchemeAccess());
+  } catch (err) {
+    kissLog("query file access", err);
+    return undefined;
+  }
+}
+
+/**
+ * 在分頁裡讀 document.contentType，分辨「還沒重新整理」與「根本不是網頁」。
+ * 讀不到（錯誤頁、被政策封鎖等）時回傳 undefined，交給網址判斷。
+ */
+async function probeDocumentType(tab) {
+  const scripting = browser?.scripting;
+  if (
+    !tab?.id ||
+    typeof scripting?.executeScript !== "function" ||
+    !shouldProbeDocument(tab.url)
+  ) {
+    return undefined;
+  }
+  try {
+    const results = await scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => document.contentType,
+    });
+    const result = Array.isArray(results) ? results[0]?.result : undefined;
+    return typeof result === "string" ? result : undefined;
+  } catch (err) {
+    kissLog("probe document type", err);
+    return undefined;
+  }
+}
+
+/**
+ * 聯絡不到內容腳本時，收集判斷原因需要的資訊。
+ *
+ * @returns {Promise<{ fileAccessAllowed?: boolean, contentType?: string }>}
+ */
+async function diagnoseTab(tab) {
+  const [fileAccessAllowed, contentType] = await Promise.all([
+    queryFileAccess(),
+    probeDocumentType(tab),
+  ]);
+  return { fileAccessAllowed, contentType };
 }
 
 /**
@@ -106,14 +168,18 @@ function Trantab() {
 /**
  * 本頁無法使用時的內容：空狀態說明加上頁尾連結。
  */
-function UnavailableView({ tab, onTextTranslate, onOpenSetting }) {
-  const { setting: contextSetting, updateSetting } = useSetting();
-  const [blacklistRemoved, setBlacklistRemoved] = useState(false);
+function UnavailableView({ tab, diagnosis, onTextTranslate, onOpenSetting }) {
+  const { setting: contextSetting } = useSetting();
   const tabUrl = tab?.url || "";
+  const { fileAccessAllowed, contentType } = diagnosis || {};
   const reason = getUnavailableReason({
     url: tabUrl,
     blacklist: contextSetting?.blacklist,
+    contentType,
+    fileAccessAllowed,
   });
+  const fileAccessHint = needsFileAccessHint({ url: tabUrl, fileAccessAllowed });
+  const blacklistRemoval = useBlacklistRemoval(tabUrl);
 
   const handleReload = useCallback(async () => {
     try {
@@ -124,22 +190,19 @@ function UnavailableView({ tab, onTextTranslate, onOpenSetting }) {
     }
   }, [tab?.id]);
 
-  const handleRemoveFromBlacklist = useCallback(() => {
-    updateSetting((pre) => ({
-      ...pre,
-      blacklist: removeMatchingBlacklistEntries(pre?.blacklist, tabUrl),
-    }));
-    setBlacklistRemoved(true);
-  }, [tabUrl, updateSetting]);
-
   return (
     <>
       <PopupUnavailable
         reason={reason}
-        blacklistRemoved={blacklistRemoved}
+        fileAccessHint={fileAccessHint}
+        blacklist={{
+          ...blacklistRemoval.state,
+          onRemove: blacklistRemoval.request,
+          onConfirm: blacklistRemoval.confirm,
+          onCancel: blacklistRemoval.cancel,
+        }}
         onTextTranslate={onTextTranslate}
         onReload={handleReload}
-        onRemoveFromBlacklist={handleRemoveFromBlacklist}
       />
       <Box sx={{ px: 2, pb: 1 }}>
         <PopupFooter onOpenSetting={onOpenSetting} />
@@ -155,8 +218,9 @@ export default function Popup() {
   useDocumentLang();
   // 讀取狀態：loading（等待內容腳本回應）→ ready 或 unavailable
   const [status, setStatus] = useState(POPUP_STATUS.LOADING);
-  // 目前分頁（只在無法使用時用來判斷原因）
+  // 目前分頁與診斷結果（只在無法使用時用來判斷原因）
   const [tab, setTab] = useState(null);
+  const [diagnosis, setDiagnosis] = useState(null);
   // 当前网页的翻译规则设置
   const [rule, setRule] = useState(null);
   // 全局通用设置
@@ -192,8 +256,10 @@ export default function Popup() {
       }
 
       const curTab = await queryCurrentTab();
+      const curDiagnosis = await diagnoseTab(curTab);
       if (cancelled) return;
       setTab(curTab);
+      setDiagnosis(curDiagnosis);
       setStatus(POPUP_STATUS.UNAVAILABLE);
     })();
 
@@ -237,6 +303,7 @@ export default function Popup() {
       return (
         <UnavailableView
           tab={tab}
+          diagnosis={diagnosis}
           onTextTranslate={showTextTranslate}
           onOpenSetting={handleOpenSetting}
         />

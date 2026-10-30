@@ -20,6 +20,8 @@ jest.mock("../../libs/browser", () => ({
   browser: {
     runtime: { openOptionsPage: jest.fn() },
     tabs: { reload: jest.fn(() => Promise.resolve()) },
+    scripting: { executeScript: jest.fn() },
+    extension: { isAllowedFileSchemeAccess: jest.fn() },
   },
 }));
 
@@ -28,8 +30,15 @@ jest.mock("../../libs/log", () => ({
   kissLog: jest.fn(),
 }));
 
+// 帶 {0} 的文案用簡短樣板，才驗證得到畫面上列出的黑名單項目
+const MOCK_TEXTS = {
+  popup_blacklist_confirm_shared: "shared:{0}",
+  popup_blacklist_removed_entries: "removed:{0}",
+  popup_list_separator: " | ",
+};
+
 jest.mock("../../hooks/I18n", () => ({
-  useI18n: () => (key) => key,
+  useI18n: () => (key) => MOCK_TEXTS[key] ?? key,
   useDocumentLang: jest.fn(),
 }));
 
@@ -93,10 +102,16 @@ function render() {
 
 describe("Popup states", () => {
   let closeSpy;
+  const originalClient = process.env.REACT_APP_CLIENT;
 
   beforeEach(() => {
     jest.clearAllMocks();
     window.location.hash = "";
+    process.env.REACT_APP_CLIENT = "chrome";
+    browser.scripting.executeScript.mockResolvedValue([
+      { result: "text/html" },
+    ]);
+    browser.extension.isAllowedFileSchemeAccess.mockResolvedValue(true);
     mockSetting = {
       uiLang: "zh_TW",
       blacklist: "",
@@ -111,6 +126,11 @@ describe("Popup states", () => {
 
   afterEach(() => {
     closeSpy.mockRestore();
+    if (originalClient === undefined) {
+      delete process.env.REACT_APP_CLIENT;
+    } else {
+      process.env.REACT_APP_CLIENT = originalClient;
+    }
   });
 
   test("shows a loading skeleton instead of the support links while waiting", async () => {
@@ -151,9 +171,110 @@ describe("Popup states", () => {
     );
     expect(view.button("popup_reload_page")).toBeUndefined();
     expect(view.button("appreciate_support")).not.toBeUndefined();
+    // 網址看得到是 chrome://，不是本機檔案，不需要提檔案權限
+    expect(view.container.textContent).not.toContain("popup_file_access_hint");
+    // 只有可翻譯的一般頁面才去探測文件類型
+    expect(browser.scripting.executeScript).not.toHaveBeenCalled();
+    // 空狀態裡的 Logo 只是裝飾，不讓螢幕閱讀器念出來
+    expect(
+      view.byTestId("popup-unavailable").querySelector("img").getAttribute("alt")
+    ).toBe("");
 
     act(() => view.button("popup_text_translate").click());
     expect(view.byTestId("tranform")).not.toBe(null);
+    view.unmount();
+  });
+
+  test("mentions file access when Chrome hides the url and file access is off", async () => {
+    browser.extension.isAllowedFileSchemeAccess.mockResolvedValue(false);
+    sendTabMsg.mockResolvedValueOnce(undefined);
+    getCurTab.mockResolvedValueOnce({ id: 1 });
+
+    const view = render();
+    await flush();
+
+    expect(view.container.textContent).toContain(
+      "popup_unavailable_restricted_title"
+    );
+    expect(view.container.textContent).toContain("popup_file_access_hint");
+    view.unmount();
+  });
+
+  test("does not trust the file-access API outside Chromium builds", async () => {
+    process.env.REACT_APP_CLIENT = "firefox";
+    browser.extension.isAllowedFileSchemeAccess.mockResolvedValue(false);
+    sendTabMsg.mockResolvedValueOnce(undefined);
+    getCurTab.mockResolvedValueOnce({ id: 1 });
+
+    const view = render();
+    await flush();
+
+    expect(browser.extension.isAllowedFileSchemeAccess).not.toHaveBeenCalled();
+    expect(view.container.textContent).not.toContain("popup_file_access_hint");
+    view.unmount();
+  });
+
+  test("asks for file access on a local file instead of offering a useless reload", async () => {
+    browser.extension.isAllowedFileSchemeAccess.mockResolvedValue(false);
+    sendTabMsg.mockResolvedValueOnce(undefined);
+    getCurTab.mockResolvedValueOnce({ id: 4, url: "file:///Users/me/a.html" });
+
+    const view = render();
+    await flush();
+
+    expect(view.container.textContent).toContain(
+      "popup_unavailable_file_access_title"
+    );
+    expect(view.container.textContent).toContain(
+      "popup_unavailable_file_access_desc"
+    );
+    expect(view.button("popup_reload_page")).toBeUndefined();
+    view.unmount();
+  });
+
+  test("explains that a JSON response is not a web page", async () => {
+    browser.scripting.executeScript.mockResolvedValue([
+      { result: "application/json" },
+    ]);
+    sendTabMsg.mockResolvedValueOnce(undefined);
+    getCurTab.mockResolvedValueOnce({
+      id: 5,
+      url: "https://api.example.com/v1/users",
+    });
+
+    const view = render();
+    await flush();
+
+    expect(browser.scripting.executeScript).toHaveBeenCalledWith(
+      expect.objectContaining({ target: { tabId: 5 } })
+    );
+    expect(view.container.textContent).toContain(
+      "popup_unavailable_unsupported_title"
+    );
+    expect(view.container.textContent).toContain(
+      "popup_unavailable_unsupported_desc"
+    );
+    expect(view.button("popup_reload_page")).toBeUndefined();
+    expect(view.button("popup_text_translate")).not.toBeUndefined();
+    view.unmount();
+  });
+
+  test("falls back to the url when the document cannot be probed", async () => {
+    const err = new Error("Cannot access contents of the page");
+    browser.scripting.executeScript.mockRejectedValue(err);
+    sendTabMsg.mockResolvedValueOnce(undefined);
+    getCurTab.mockResolvedValueOnce({
+      id: 6,
+      url: "https://cdn.example.com/photo.png",
+    });
+
+    const view = render();
+    await flush();
+
+    expect(kissLog).toHaveBeenCalledWith("probe document type", err);
+    expect(view.container.textContent).toContain(
+      "popup_unavailable_unsupported_title"
+    );
     view.unmount();
   });
 
@@ -202,8 +323,62 @@ describe("Popup states", () => {
     expect(updater(before)).toEqual({ blacklist: "https://translate.google.com" });
     expect(before.blacklist).toBe("https://translate.google.com,\nexample.com");
 
-    expect(view.container.textContent).toContain("popup_blacklist_removed");
+    expect(view.container.textContent).toContain("removed:example.com");
     expect(view.button("popup_reload_page")).not.toBeUndefined();
+    view.unmount();
+  });
+
+  test("asks before removing a pattern that also covers other sites", async () => {
+    mockSetting = {
+      ...mockSetting,
+      blacklist: "*.google.com,\ndocs.google.com,\na.com",
+    };
+    sendTabMsg.mockResolvedValueOnce(undefined);
+    getCurTab.mockResolvedValueOnce({
+      id: 3,
+      url: "https://docs.google.com/document/d/1",
+    });
+
+    const view = render();
+    await flush();
+
+    act(() => view.button("remove_from_blacklist").click());
+
+    // 先說明會影響哪些規則，還不能動到設定
+    expect(mockUpdateSetting).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain("shared:*.google.com");
+    expect(view.button("popup_text_translate")).toBeUndefined();
+
+    act(() => view.button("popup_blacklist_remove_anyway").click());
+
+    expect(mockUpdateSetting).toHaveBeenCalledTimes(1);
+    const updater = mockUpdateSetting.mock.calls[0][0];
+    expect(
+      updater({ blacklist: "*.google.com,\ndocs.google.com,\na.com" })
+    ).toEqual({ blacklist: "a.com" });
+    expect(view.container.textContent).toContain(
+      "removed:docs.google.com | *.google.com"
+    );
+    expect(view.button("popup_reload_page")).not.toBeUndefined();
+    view.unmount();
+  });
+
+  test("can back out of removing a shared pattern", async () => {
+    mockSetting = { ...mockSetting, blacklist: "*.google.com" };
+    sendTabMsg.mockResolvedValueOnce(undefined);
+    getCurTab.mockResolvedValueOnce({ id: 3, url: "https://docs.google.com/" });
+
+    const view = render();
+    await flush();
+
+    act(() => view.button("remove_from_blacklist").click());
+    act(() => view.button("cancel").click());
+
+    expect(mockUpdateSetting).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain(
+      "popup_unavailable_blacklisted_desc"
+    );
+    expect(view.button("remove_from_blacklist")).not.toBeUndefined();
     view.unmount();
   });
 

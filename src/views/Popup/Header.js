@@ -64,7 +64,8 @@ export default function Header({
           label={i18n("popup_open_homepage")}
           onClick={handleHomepage}
         >
-          <Logo size={20} />
+          {/* 按鈕本身已有 aria-label，圖片設為裝飾避免重複朗讀 */}
+          <Logo size={20} alt="" />
         </HeaderIconButton>
         <Typography
           component="div"

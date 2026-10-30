@@ -27,9 +27,15 @@ import { tryClearCaches } from "../../libs/cache";
 import { kissLog } from "../../libs/log";
 import { getDomainOptions, truncateMiddle } from "../../libs/url";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
-import { isInBlacklist } from "../../libs/blacklist";
 import { useSetting } from "../../hooks/Setting";
 import PopupFooter from "./PopupFooter";
+import {
+  appendBlacklistEntry,
+  hasBlacklistEntry,
+  removeBlacklistEntries,
+} from "./blacklistEdit";
+
+const SNACKBAR_CLOSED = { open: false, message: "", severity: "success" };
 
 /**
  * Popup 弹窗内容主组件
@@ -62,51 +68,49 @@ export default function PopupCont({
   // 当前选中的目标域名规则应用范围
   const [selectedDomain, setSelectedDomain] = useState("");
   // 全局轻量提示条提示状态
-  const [snackbar, setSnackbar] = useState({ open: false, message: "" });
+  const [snackbar, setSnackbar] = useState(SNACKBAR_CLOSED);
   // 可用的译文显示样式列表
   const { allTextStyles } = useAllTextStyles();
-
-  // 当前网页的完整 URL 地址
-  const [currentHref, setCurrentHref] = useState("");
 
   // 从全局配置中读取黑名单字符串数据（多域名用换行或逗号分隔）
   const blacklistValue = contextSetting?.blacklist || "";
   // 介面語言：決定快捷鍵提示用全形或半形括號
   const uiLang = contextSetting?.uiLang;
 
-  // 计算当前域名是否已经在黑名单中
-  const isInCurrentBlacklist = useMemo(() => {
-    if (!selectedDomain || !blacklistValue) return false;
-    return isInBlacklist(currentHref, blacklistValue);
-  }, [selectedDomain, blacklistValue, currentHref]);
+  // 選取的這一筆是否已經在黑名單裡（完全相同才算）：
+  // 按鈕切換的是「這一筆」，萬用字元擋到時不能假裝移得掉
+  const isInCurrentBlacklist = useMemo(
+    () => hasBlacklistEntry(blacklistValue, selectedDomain),
+    [selectedDomain, blacklistValue]
+  );
 
   // 将当前选中域名加入黑名单的逻辑
   const handleAddToBlacklist = useCallback(() => {
     if (!selectedDomain) return;
-    const newBlacklist = blacklistValue
-      ? `${blacklistValue}\n${selectedDomain}`
-      : selectedDomain;
-    updateSetting((pre) => ({ ...pre, blacklist: newBlacklist }));
+    updateSetting((pre) => ({
+      ...pre,
+      blacklist: appendBlacklistEntry(pre?.blacklist, selectedDomain),
+    }));
     setSnackbar({
       open: true,
+      severity: "success",
       message: `${i18n("add_to_blacklist")}: ${selectedDomain}`,
     });
-  }, [selectedDomain, blacklistValue, updateSetting, i18n]);
+  }, [selectedDomain, updateSetting, i18n]);
 
-  // 将当前选中域名从黑名单中移除的逻辑
+  // 将当前选中域名从黑名单中移除的逻辑（只移除這一筆）
   const handleRemoveFromBlacklist = useCallback(() => {
     if (!selectedDomain) return;
-    const newList = blacklistValue
-      .split(/\n|,/)
-      .map((url) => url.trim())
-      .filter((url) => url !== selectedDomain)
-      .join("\n");
-    updateSetting((pre) => ({ ...pre, blacklist: newList }));
+    updateSetting((pre) => ({
+      ...pre,
+      blacklist: removeBlacklistEntries(pre?.blacklist, [selectedDomain]),
+    }));
     setSnackbar({
       open: true,
+      severity: "success",
       message: `${i18n("remove_from_blacklist")}: ${selectedDomain}`,
     });
-  }, [selectedDomain, blacklistValue, updateSetting, i18n]);
+  }, [selectedDomain, updateSetting, i18n]);
 
   // 切换“网页双语翻译”开启/关闭状态
   const handleTransToggle = async (e) => {
@@ -205,10 +209,14 @@ export default function PopupCont({
     }
   };
 
-  // 手动清除本地的网页翻译缓存数据，完成後給使用者明確回饋
+  // 手动清除本地的网页翻译缓存数据，依實際結果給使用者回饋
   const handleClearCache = async () => {
-    await tryClearCaches();
-    setSnackbar({ open: true, message: i18n("popup_cache_cleared") });
+    const cleared = await tryClearCaches();
+    setSnackbar({
+      open: true,
+      severity: cleared ? "success" : "error",
+      message: i18n(cleared ? "popup_cache_cleared" : "popup_cache_clear_failed"),
+    });
   };
 
   // 保存当前网页的域名翻译规则到配置存储中
@@ -228,6 +236,7 @@ export default function PopupCont({
       }
       setSnackbar({
         open: true,
+        severity: "success",
         message: `${i18n("save_rule")}: ${selectedDomain}`,
       });
     } catch (err) {
@@ -251,7 +260,6 @@ export default function PopupCont({
         }
 
         if (href && typeof href === "string") {
-          setCurrentHref(href);
           const options = getDomainOptions(href);
           setDomainOptions(options);
           if (options.length > 0) {
@@ -600,12 +608,12 @@ export default function PopupCont({
       <Snackbar
         open={snackbar.open}
         autoHideDuration={3000}
-        onClose={() => setSnackbar({ open: false, message: "" })}
+        onClose={() => setSnackbar(SNACKBAR_CLOSED)}
         anchorOrigin={{ vertical: "top", horizontal: "center" }}
       >
         <MuiAlert
-          onClose={() => setSnackbar({ open: false, message: "" })}
-          severity="success"
+          onClose={() => setSnackbar(SNACKBAR_CLOSED)}
+          severity={snackbar.severity}
           variant="filled"
           sx={{ width: "100%" }}
         >

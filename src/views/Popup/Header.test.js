@@ -64,6 +64,8 @@ describe("Popup Header", () => {
       "[aria-label='popup_open_homepage']"
     );
     expect(home.querySelector("img")).not.toBe(null);
+    // 按鈕已經有 aria-label，圖片設成裝飾，避免念兩次
+    expect(home.querySelector("img").getAttribute("alt")).toBe("");
     view.unmount();
   });
 

@@ -1,36 +1,72 @@
 import {
+  APIKEY_NOTICE_STATE,
   APIKEY_NOTICE_STORAGE_KEY,
-  hasUserApiKey,
-  readNoticeDismissed,
-  writeNoticeDismissed,
+  dismissApiKeyNotice,
+  getActiveApiSlug,
+  hasConfiguredAiService,
+  markApiKeyNoticePending,
+  readApiKeyNoticeState,
+  shouldShowApiKeyNotice,
 } from "./apiKeyOnboarding";
-import { DEFAULT_API_LIST, OPT_TRANS_GOOGLE_2 } from "../../config";
+import {
+  DEFAULT_API_LIST,
+  OPT_TRANS_BUILTINAI,
+  OPT_TRANS_CUSTOMIZE,
+  OPT_TRANS_DEEPLX,
+  OPT_TRANS_GOOGLE_2,
+  OPT_TRANS_OLLAMA,
+} from "../../config";
+import { kissLog } from "../../libs/log";
 
-describe("hasUserApiKey", () => {
+// 真的 libs/storage 會載入只能在擴充功能裡跑的 polyfill；這裡的測試都直接傳入 store
+jest.mock("../../libs/storage", () => ({ storage: null }));
+
+jest.mock("../../libs/log", () => ({
+  ...jest.requireActual("../../libs/log"),
+  kissLog: jest.fn(),
+}));
+
+const findDefault = (apiType) =>
+  DEFAULT_API_LIST.find((api) => api.apiType === apiType);
+
+function memoryStore(initial = {}) {
+  const data = { ...initial };
+  return {
+    data,
+    get: jest.fn(async (key) => data[key]),
+    set: jest.fn(async (key, val) => {
+      data[key] = val;
+    }),
+  };
+}
+
+describe("hasConfiguredAiService", () => {
   test("is false for a fresh install with only built-in defaults", () => {
-    expect(hasUserApiKey(DEFAULT_API_LIST)).toBe(false);
+    expect(hasConfiguredAiService(DEFAULT_API_LIST)).toBe(false);
   });
 
   test("does not count the built-in Google key as a user key", () => {
-    const google2 = DEFAULT_API_LIST.find(
-      (api) => api.apiType === OPT_TRANS_GOOGLE_2
-    );
+    const google2 = findDefault(OPT_TRANS_GOOGLE_2);
     expect(google2.key).toBeTruthy();
-    expect(hasUserApiKey([google2])).toBe(false);
+    expect(hasConfiguredAiService([google2])).toBe(false);
   });
 
   test("is true once any enabled service has a key the user typed", () => {
     expect(
-      hasUserApiKey([{ apiType: "OpenAI", apiSlug: "OpenAI", key: "sk-test" }])
+      hasConfiguredAiService([
+        { apiType: "OpenAI", apiSlug: "OpenAI", key: "sk-test" },
+      ])
     ).toBe(true);
     expect(
-      hasUserApiKey([{ apiType: "Custom", apiSlug: "my-proxy", key: " abc " }])
+      hasConfiguredAiService([
+        { apiType: "Custom", apiSlug: "my-proxy", key: " abc " },
+      ])
     ).toBe(true);
   });
 
   test("ignores disabled services and blank keys", () => {
     expect(
-      hasUserApiKey([
+      hasConfiguredAiService([
         { apiType: "OpenAI", key: "sk-test", isDisabled: true },
         { apiType: "Claude", key: "   " },
         { apiType: "Gemini" },
@@ -39,40 +75,158 @@ describe("hasUserApiKey", () => {
     ).toBe(false);
   });
 
+  test("counts a local Ollama the user pointed at a model", () => {
+    const ollama = findDefault(OPT_TRANS_OLLAMA);
+    expect(hasConfiguredAiService([ollama])).toBe(false);
+    expect(hasConfiguredAiService([{ ...ollama, model: "qwen3.5" }])).toBe(
+      true
+    );
+    expect(
+      hasConfiguredAiService([
+        { ...ollama, url: "http://192.168.1.5:11434/v1/chat/completions" },
+      ])
+    ).toBe(true);
+  });
+
+  test("counts a Custom or DeepLX endpoint the user filled in", () => {
+    const custom = findDefault(OPT_TRANS_CUSTOMIZE);
+    const deeplx = findDefault(OPT_TRANS_DEEPLX);
+    expect(hasConfiguredAiService([custom, deeplx])).toBe(false);
+    expect(
+      hasConfiguredAiService([{ ...custom, url: "https://my.proxy/translate" }])
+    ).toBe(true);
+    expect(
+      hasConfiguredAiService([{ ...deeplx, url: "https://deeplx.me/translate" }])
+    ).toBe(true);
+  });
+
+  test("does not count a changed model on a service that still needs a key", () => {
+    const openai = DEFAULT_API_LIST.find((api) => api.apiType === "OpenAI");
+    expect(hasConfiguredAiService([{ ...openai, model: "gpt-6-luna" }])).toBe(
+      false
+    );
+  });
+
+  test("counts a keyless AI service that is the active translator", () => {
+    expect(
+      hasConfiguredAiService(DEFAULT_API_LIST, {
+        activeApiSlug: OPT_TRANS_BUILTINAI,
+      })
+    ).toBe(true);
+    expect(
+      hasConfiguredAiService(DEFAULT_API_LIST, {
+        activeApiSlug: OPT_TRANS_GOOGLE_2,
+      })
+    ).toBe(false);
+    const disabled = DEFAULT_API_LIST.map((api) =>
+      api.apiType === OPT_TRANS_BUILTINAI ? { ...api, isDisabled: true } : api
+    );
+    expect(
+      hasConfiguredAiService(disabled, { activeApiSlug: OPT_TRANS_BUILTINAI })
+    ).toBe(false);
+  });
+
   test("tolerates a missing list", () => {
-    expect(hasUserApiKey(undefined)).toBe(false);
-    expect(hasUserApiKey(null)).toBe(false);
+    expect(hasConfiguredAiService(undefined)).toBe(false);
+    expect(hasConfiguredAiService(null)).toBe(false);
   });
 });
 
-describe("notice dismissal storage", () => {
-  afterEach(() => {
-    window.localStorage.clear();
+describe("getActiveApiSlug", () => {
+  test("reads the translator of the global rule", () => {
+    expect(
+      getActiveApiSlug([
+        { pattern: "example.com", apiSlug: "OpenAI" },
+        { pattern: "*", apiSlug: "BuiltinAI" },
+      ])
+    ).toBe("BuiltinAI");
   });
 
-  test("round-trips through localStorage", () => {
-    expect(readNoticeDismissed()).toBe(false);
-    writeNoticeDismissed();
-    expect(window.localStorage.getItem(APIKEY_NOTICE_STORAGE_KEY)).toBe("1");
-    expect(readNoticeDismissed()).toBe(true);
+  test("is empty when there is no global rule", () => {
+    expect(getActiveApiSlug([])).toBe("");
+    expect(getActiveApiSlug(undefined)).toBe("");
+  });
+});
+
+describe("notice state storage", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
   });
 
   test("uses a Cocogo-prefixed key", () => {
     expect(APIKEY_NOTICE_STORAGE_KEY.startsWith("Cocogo_")).toBe(true);
   });
 
-  test("never throws when storage is unavailable", () => {
+  test("an install marks the notice as pending; dismissing retires it", async () => {
+    const store = memoryStore();
+    expect(await readApiKeyNoticeState(store)).toBe(null);
+
+    await markApiKeyNoticePending(store);
+    expect(store.data[APIKEY_NOTICE_STORAGE_KEY]).toBe(
+      APIKEY_NOTICE_STATE.PENDING
+    );
+    expect(await readApiKeyNoticeState(store)).toBe(
+      APIKEY_NOTICE_STATE.PENDING
+    );
+
+    await dismissApiKeyNotice(store);
+    expect(await readApiKeyNoticeState(store)).toBe(
+      APIKEY_NOTICE_STATE.DISMISSED
+    );
+  });
+
+  test("ignores unknown stored values", async () => {
+    const store = memoryStore({ [APIKEY_NOTICE_STORAGE_KEY]: "1" });
+    expect(await readApiKeyNoticeState(store)).toBe(null);
+  });
+
+  test("never throws when storage is unavailable", async () => {
+    const err = new Error("denied");
     const broken = {
-      getItem: () => {
-        throw new Error("denied");
-      },
-      setItem: () => {
-        throw new Error("denied");
-      },
+      get: jest.fn(async () => {
+        throw err;
+      }),
+      set: jest.fn(async () => {
+        throw err;
+      }),
     };
-    expect(readNoticeDismissed(broken)).toBe(false);
-    expect(() => writeNoticeDismissed(broken)).not.toThrow();
-    expect(readNoticeDismissed(null)).toBe(false);
-    expect(() => writeNoticeDismissed(null)).not.toThrow();
+    expect(await readApiKeyNoticeState(broken)).toBe(null);
+    await expect(markApiKeyNoticePending(broken)).resolves.toBeUndefined();
+    await expect(dismissApiKeyNotice(broken)).resolves.toBeUndefined();
+    expect(kissLog).toHaveBeenCalledWith("read apikey notice", err);
+    expect(kissLog).toHaveBeenCalledWith("write apikey notice", err);
+
+    expect(await readApiKeyNoticeState(null)).toBe(null);
+    await expect(markApiKeyNoticePending(null)).resolves.toBeUndefined();
+  });
+});
+
+describe("shouldShowApiKeyNotice", () => {
+  const base = {
+    noticeState: APIKEY_NOTICE_STATE.PENDING,
+    pathname: "/",
+    transApis: DEFAULT_API_LIST,
+    activeApiSlug: OPT_TRANS_GOOGLE_2,
+  };
+
+  test("shows for a new install that has not set up an AI service", () => {
+    expect(shouldShowApiKeyNotice(base)).toBe(true);
+  });
+
+  test("never shows for existing users (no install record) or after dismissal", () => {
+    expect(shouldShowApiKeyNotice({ ...base, noticeState: null })).toBe(false);
+    expect(
+      shouldShowApiKeyNotice({
+        ...base,
+        noticeState: APIKEY_NOTICE_STATE.DISMISSED,
+      })
+    ).toBe(false);
+  });
+
+  test("hides on the API page and once a service is configured", () => {
+    expect(shouldShowApiKeyNotice({ ...base, pathname: "/apis" })).toBe(false);
+    expect(
+      shouldShowApiKeyNotice({ ...base, activeApiSlug: OPT_TRANS_BUILTINAI })
+    ).toBe(false);
   });
 });

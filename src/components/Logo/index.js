@@ -1,5 +1,6 @@
 import React from "react";
 import { FAVICON_BASE64 } from "./icon.base64.js";
+import { BRAND_NAME } from "../../config/brand";
 
 /**
  * 软件 Logo 的 React 渲染组件，基于 Base64 内联图片，防止外部静态资源加载失败
@@ -8,12 +9,19 @@ import { FAVICON_BASE64 } from "./icon.base64.js";
  * @param {string} props.className 传递给 img 的 CSS 类名
  * @param {object} props.style 传递给 img 的 CSS 样式
  * @param {function} props.onClick 点击事件回调
+ * @param {string} [props.alt] 替代文字，預設是品牌名；純裝飾或放在已有標籤的按鈕裡時傳空字串
  */
-const Logo = ({ size = 16, className = "", style = {}, onClick }) => {
+const Logo = ({
+  size = 16,
+  className = "",
+  style = {},
+  onClick,
+  alt = BRAND_NAME,
+}) => {
   return (
     <img
       src={FAVICON_BASE64}
-      alt="Logo"
+      alt={alt}
       className={className}
       draggable={false}
       onClick={onClick}
