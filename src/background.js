@@ -55,6 +55,11 @@ import { kissLog, logger } from "./libs/log";
 import { chromeDetect, chromeTranslate } from "./libs/builtinAI";
 import { sha256 } from "./libs/utils";
 import { DEFAULT_UI_LANG, mapBrowserLangToUiLang } from "./libs/uiLanguage";
+import {
+  MAX_NETWORK_RULE_ENTRIES,
+  buildCspRules,
+  buildOriginRules,
+} from "./libs/networkRules";
 import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
 
 globalThis.__KISS_CONTEXT__ = "background";
@@ -88,34 +93,6 @@ async function updateIcon(isActive, tabId) {
 // declarativeNetRequest 动态规则的起始 ID 段，避免 ID 冲突
 const CSP_RULE_START_ID = 1;
 const ORI_RULE_START_ID = 10000;
-
-/**
- * 从一个 URL 或域名字符串中提取可注册域名 (registrable domain, 即 eTLD+1)。
- * 例如 "https://dict.youdao.com/xxx" -> "youdao.com"。
- * 用于 DNR 的 excludedInitiatorDomains，使其能匹配目标站点的所有子域名页面。
- * @param {string} input URL 或域名（可不带协议）
- * @returns {string} 可注册域名；解析失败时返回空字符串
- */
-function getRegistrableDomain(input) {
-  try {
-    const hostname = new URL(
-      /^[a-z]+:\/\//i.test(input) ? input : `https://${input}`
-    ).hostname;
-    const labels = hostname.split(".").filter(Boolean);
-    // 取最后两段作为可注册域名（足以覆盖有道等常见翻译源场景）
-    return labels.length <= 2 ? hostname : labels.slice(-2).join(".");
-  } catch (err) {
-    kissLog("getRegistrableDomain error", err);
-    return "";
-  }
-}
-// 需要从 HTTP 响应头中移除的 CSP (Content-Security-Policy) 键名，用以允许加载第三方翻译接口脚本/发送翻译请求
-const CSP_REMOVE_HEADERS = [
-  `content-security-policy`,
-  `content-security-policy-report-only`,
-  `x-webkit-csp`,
-  `x-content-security-policy`,
-];
 
 // 独立窗口 (TranBox 独立窗口模式) 的全局状态变量
 let separateWindowId = null; // 当前已打开窗口的 ID
@@ -319,105 +296,79 @@ async function addContextMenus(contextMenuType = 1) {
   }
 }
 
-/**
- * 动态更新浏览器的 CSP (Content Security Policy) 和跨域 Origin 修改策略。
- * 利用 Chrome MV3 declarativeNetRequest (DNR) 动态配置规则，
- * 实现“剥离第三方 CSP 限制”和“伪装 Origin 请求头以绕过跨域防护”的能力。
- * @param {Object} params
- * @param {Array<string>|string} params.csplist 需移除 CSP 响应头的域名规则列表
- * @param {Array<string>|string} params.orilist 需伪装 Origin 请求头的请求过滤列表
- */
-async function updateCspRules({ csplist, orilist }) {
-  try {
-    // 1. 获取当前所有已注册的动态 DNR 规则
-    const oldRules = await browser.declarativeNetRequest.getDynamicRules();
+// 記錄中每份名單最多列出幾個被略過的項目、每個項目最多幾個字元
+const MAX_LOGGED_ENTRIES = 20;
+const MAX_LOGGED_ENTRY_LENGTH = 100;
 
+const shortenEntry = (entry) =>
+  entry.length > MAX_LOGGED_ENTRY_LENGTH
+    ? `${entry.slice(0, MAX_LOGGED_ENTRY_LENGTH)}…`
+    : entry;
+
+/**
+ * 記錄名單中沒有套用的項目（格式不符、超過數量上限），使用者才查得到規則為什麼沒生效。
+ * @param {string} listName 設定欄位名稱（csplist / orilist）
+ * @param {{invalid: string[], overflow: string[]}} result buildCspRules 等的結果
+ */
+function logSkippedEntries(listName, { invalid, overflow }) {
+  if (invalid.length > 0) {
+    kissLog(
+      `${listName}: ignored entries that are not a plain http(s) URL or host`,
+      invalid.slice(0, MAX_LOGGED_ENTRIES).map(shortenEntry)
+    );
+  }
+  if (overflow.length > 0) {
+    kissLog(
+      `${listName}: only the first ${MAX_NETWORK_RULE_ENTRIES} entries are applied, ignored`,
+      overflow.length
+    );
+  }
+}
+
+/**
+ * 依「停用 CSP 名單」「停用 Origin 名單」重建 declarativeNetRequest 動態規則。
+ *
+ * 🔒 名單會被轉成瀏覽器層級的網路規則（移除 CSP 回應標頭、改寫 XHR 的 Origin），
+ *    而 urlFilter 沒有錨點時是子字串比對。每個項目都要先通過 libs/networkRules.js 的驗證，
+ *    轉成只比對該網站的條件；格式不符的項目略過並記錄。
+ *
+ * @param {Object} params
+ * @param {Array<string>|string} [params.csplist] 需移除 CSP 回應標頭的網址名單；undefined 表示不變
+ * @param {Array<string>|string} [params.orilist] 需改寫 Origin 請求標頭的網址名單；undefined 表示不變
+ */
+async function updateCspRules({ csplist, orilist } = {}) {
+  try {
+    const oldRules = await browser.declarativeNetRequest.getDynamicRules();
     const rulesToAdd = [];
     const idsToRemove = [];
 
-    // 2. 构造并处理 CSP 移除过滤规则
     if (csplist !== undefined) {
-      let processedCspList = csplist;
-      if (typeof processedCspList === "string") {
-        processedCspList = processedCspList
-          .split(/\n|,/)
-          .map((url) => url.trim())
-          .filter(Boolean);
-      }
-
-      // 获取所有属于 CSP 段的旧规则 ID，准备予以清理
-      const oldCspRuleIds = oldRules
-        .filter(
-          (rule) => rule.id >= CSP_RULE_START_ID && rule.id < ORI_RULE_START_ID
-        )
-        .map((rule) => rule.id);
-      idsToRemove.push(...oldCspRuleIds);
-
-      // 为每个目标 url 分配新的规则 ID 并构造 removeHeaders 行动
-      const newCspRules = processedCspList.map((url, index) => ({
-        id: CSP_RULE_START_ID + index,
-        action: {
-          type: "modifyHeaders",
-          responseHeaders: CSP_REMOVE_HEADERS.map((header) => ({
-            operation: "remove",
-            header,
-          })),
-        },
-        condition: {
-          urlFilter: url,
-          resourceTypes: ["main_frame", "sub_frame"],
-        },
-      }));
-      rulesToAdd.push(...newCspRules);
+      idsToRemove.push(
+        ...oldRules
+          .filter(
+            (rule) =>
+              rule.id >= CSP_RULE_START_ID && rule.id < ORI_RULE_START_ID
+          )
+          .map((rule) => rule.id)
+      );
+      const result = buildCspRules(csplist, CSP_RULE_START_ID);
+      logSkippedEntries("csplist", result);
+      rulesToAdd.push(...result.rules);
     }
 
-    // 3. 构造并处理 Origin 请求头重写伪装规则
     if (orilist !== undefined) {
-      let processedOriList = orilist;
-      if (typeof processedOriList === "string") {
-        processedOriList = processedOriList
-          .split(/\n|,/)
-          .map((url) => url.trim())
-          .filter(Boolean);
-      }
-
-      // 获取所有属于 Origin 修改段的旧规则 ID，准备清理
-      const oldOriRuleIds = oldRules
-        .filter((rule) => rule.id >= ORI_RULE_START_ID)
-        .map((rule) => rule.id);
-      idsToRemove.push(...oldOriRuleIds);
-
-      // 将发往特定翻译源的 xmlhttprequest 请求的 Origin 修改为目标源域名，伪装成同源请求
-      const newOriRules = processedOriList.map((url, index) => {
-        const condition = {
-          urlFilter: url,
-          resourceTypes: ["xmlhttprequest"],
-        };
-
-        // 仅对“非目标站点本身”的页面发起的请求伪装 Origin。
-        // 否则会篡改用户在目标站点（如有道）自身页面上发出的请求的 Origin，
-        // 反而触发该站点的跨域校验失败 (CORS AllowOriginMismatch)。详见 issue #759。
-        const initiatorDomain = getRegistrableDomain(url);
-        if (initiatorDomain) {
-          condition.excludedInitiatorDomains = [initiatorDomain];
-        }
-
-        return {
-          id: ORI_RULE_START_ID + index,
-          action: {
-            type: "modifyHeaders",
-            requestHeaders: [
-              { header: "Origin", operation: "set", value: url },
-            ],
-          },
-          condition,
-        };
-      });
-      rulesToAdd.push(...newOriRules);
+      idsToRemove.push(
+        ...oldRules
+          .filter((rule) => rule.id >= ORI_RULE_START_ID)
+          .map((rule) => rule.id)
+      );
+      const result = buildOriginRules(orilist, ORI_RULE_START_ID);
+      logSkippedEntries("orilist", result);
+      rulesToAdd.push(...result.rules);
     }
 
-    // REVIEW: 批量更新 DNR 规则。在部分不支持 MV3 动态规则的旧浏览器（如旧版 Firefox）中可能会抛错，
-    // 在 catch 中已做了捕获处理，能够保障基础功能的正常工作，但无法去除 CSP 限制。
+    // REVIEW: 部分不支援 MV3 動態規則的舊瀏覽器（如舊版 Firefox）會丟錯，
+    // 由 catch 記錄即可，基本功能不受影響，只是無法移除 CSP 限制。
     if (idsToRemove.length > 0 || rulesToAdd.length > 0) {
       await browser.declarativeNetRequest.updateDynamicRules({
         removeRuleIds: idsToRemove,

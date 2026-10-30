@@ -4458,6 +4458,14 @@ export const I18N = {
     ja: `置き換える`,
     ko: `바꾸기`,
   },
+  // ---- fix/import ----
+  network_list_helper: {
+    zh: `1. 每项填一个网址或域名，例如 https://dict.youdao.com（只作用于该网站）或 youdao.com（也包括子域名）。2. 多项请用换行或英文逗号“,”分隔；不支持通配符，格式不符的项会被忽略。`,
+    en: `1. Enter one URL or domain per item, e.g. https://dict.youdao.com (that site only) or youdao.com (subdomains included). 2. Separate items with new lines or commas ","; wildcards aren't supported and entries in any other format are ignored.`,
+    zh_TW: `1. 每個項目填一個網址或網域，例如 https://dict.youdao.com（只套用到這個網站）或 youdao.com（也包含子網域）。2. 多個項目請以換行或英文逗號「,」分隔；不支援萬用字元，格式不符的項目會被略過。`,
+    ja: `1. 1 項目に 1 つの URL またはドメインを入力します。例：https://dict.youdao.com（このサイトのみ）、youdao.com（サブドメインも含む）。2. 複数の項目は改行または半角カンマ「,」で区切ります。ワイルドカードは使えず、形式が正しくない項目は無視されます。`,
+    ko: `1. 항목마다 URL 또는 도메인을 하나씩 입력하세요. 예: https://dict.youdao.com(해당 사이트만), youdao.com(하위 도메인 포함). 2. 여러 항목은 줄바꿈 또는 쉼표(,)로 구분하세요. 와일드카드는 지원하지 않으며 형식이 맞지 않는 항목은 무시됩니다.`,
+  },
 };
 
 /**

@@ -462,7 +462,7 @@ export default function Settings() {
             <TextField
               size="small"
               label={i18n("disabled_orilist")}
-              helperText={i18n("pattern_helper")}
+              helperText={i18n("network_list_helper")}
               name="orilist"
               value={orilist}
               onChange={handleChange}
@@ -472,7 +472,9 @@ export default function Settings() {
               size="small"
               label={i18n("disabled_csplist")}
               helperText={
-                i18n("pattern_helper") + " " + i18n("disabled_csplist_helper")
+                i18n("network_list_helper") +
+                " " +
+                i18n("disabled_csplist_helper")
               }
               name="csplist"
               value={csplist}
