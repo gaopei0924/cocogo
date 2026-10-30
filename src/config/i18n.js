@@ -4443,6 +4443,28 @@ export const I18N = {
     ja: `翻訳キャッシュを消去できませんでした。しばらくしてからもう一度お試しください。`,
     ko: `번역 캐시를 지우지 못했습니다. 잠시 후 다시 시도하세요.`,
   },
+  // ---- int/polish ----
+  share_string_replace_sync_title: {
+    zh: `要替换当前的同步设置吗？`,
+    en: `Replace your current sync settings?`,
+    zh_TW: `要取代目前的同步設定嗎？`,
+    ja: `現在の同期設定を置き換えますか？`,
+    ko: `현재 동기화 설정을 바꿀까요?`,
+  },
+  share_string_replace_sync_message: {
+    zh: `这个分享字符串会把同步改连到下面的位置，替换你当前的同步设置。之后同步时，你的设置和规则会上传到那里，请确认这是你信任的服务器。`,
+    en: `This share string points sync to the location below and replaces your current sync settings. When you sync, your settings and rules will be uploaded there, so make sure it's a server you trust.`,
+    zh_TW: `這個分享字串會把同步改連到下面的位置，取代你目前的同步設定。之後同步時，你的設定和規則會上傳到那裡，請確認這是你信任的伺服器。`,
+    ja: `この共有文字列は同期先を下記に切り替え、現在の同期設定を置き換えます。同期すると設定とルールがそこにアップロードされるので、信頼できるサーバーか確認してください。`,
+    ko: `이 공유 문자열은 동기화 대상을 아래 위치로 바꾸고 현재 동기화 설정을 대체합니다. 동기화하면 설정과 규칙이 그곳에 업로드되므로 신뢰할 수 있는 서버인지 확인하세요.`,
+  },
+  share_string_replace_sync_action: {
+    zh: `替换`,
+    en: `Replace`,
+    zh_TW: `取代`,
+    ja: `置き換える`,
+    ko: `바꾸기`,
+  },
 };
 
 /**

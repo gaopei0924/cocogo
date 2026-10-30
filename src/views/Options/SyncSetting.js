@@ -37,6 +37,7 @@ import SharePassphraseDialog, {
   SHARE_DIALOG_UNLOCK,
 } from "./SharePassphraseDialog";
 import { useAlert } from "../../hooks/Alert";
+import { useConfirm } from "../../hooks/Confirm";
 import { useSetting } from "../../hooks/Setting";
 import { kissLog } from "../../libs/log";
 import SyncIcon from "@mui/icons-material/Sync";
@@ -46,6 +47,37 @@ import EditIcon from "@mui/icons-material/Edit";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
 
+// 確認框裡最多顯示的網址長度（網址來自分享字串，不可信）；主機名稱在最前面，截掉尾端不影響辨認
+const MAX_SHOWN_SYNC_URL_LENGTH = 200;
+
+const shortenUrl = (url) =>
+  url.length > MAX_SHOWN_SYNC_URL_LENGTH
+    ? `${url.slice(0, MAX_SHOWN_SYNC_URL_LENGTH)}…`
+    : url;
+
+/**
+ * 確認框中的一列「標籤＋值」；值可能是很長的網址，允許任意處換行。
+ * 確認框的內文放在 <p> 裡，所以只能用行內元素（以 display: block 換行）。
+ */
+function ShareTargetField({ label, value }) {
+  return (
+    <Box component="span" sx={{ display: "block", mt: 1.5 }}>
+      {label}
+      <Box
+        component="span"
+        sx={{
+          display: "block",
+          color: "text.primary",
+          fontFamily: "monospace",
+          overflowWrap: "anywhere",
+        }}
+      >
+        {value}
+      </Box>
+    </Box>
+  );
+}
+
 /**
  * 云端备份与同步设置主面板组件 (SyncSetting)
  */
@@ -54,6 +86,7 @@ export default function SyncSetting() {
   // 全局同步数据状态 Hook
   const { sync, updateSync } = useSync();
   const alert = useAlert();
+  const confirm = useConfirm();
   // 数据同步过程中的 Loading 状态
   const [loading, setLoading] = useState(false);
   // 同步加密口令只能通过弹窗设定/修改，避免主表单直接误改导致云端密文不可读。
@@ -134,9 +167,52 @@ export default function SyncSetting() {
     alert.success(i18n("share_string_copied"));
   };
 
-  // 以分享密碼解開剪貼簿裡的加密分享字串並套用
+  // 🔒 分享字串會整組取代目前的同步連線；精心製作的字串可能把同步導向別人的伺服器，
+  //    之後同步時設定與規則就會上傳到那裡。已有連線時，先列出它要連去哪裡讓使用者確認。
+  //    只顯示同步方式與網址，不顯示字串裡的密碼。
+  const confirmReplaceSync = async (config) => {
+    const hasSyncConnection = [
+      syncUrl,
+      syncUser,
+      syncKey,
+      syncEncryptKey,
+    ].some(Boolean);
+    if (!hasSyncConnection) {
+      return true;
+    }
+
+    const confirmed = await confirm({
+      title: i18n("share_string_replace_sync_title"),
+      message: (
+        <>
+          {i18n("share_string_replace_sync_message")}
+          <ShareTargetField
+            label={i18n("data_sync_type")}
+            value={config.syncType}
+          />
+          {/* Gist 的連線目標由 GitHub 權杖決定，網址欄位沒有意義 */}
+          {config.syncType !== OPT_SYNCTYPE_GIST && (
+            <ShareTargetField
+              label={i18n("data_sync_url")}
+              value={shortenUrl(config.syncUrl)}
+            />
+          )}
+        </>
+      ),
+      confirmText: i18n("share_string_replace_sync_action"),
+      cancelText: i18n("cancel"),
+    });
+    return confirmed === true;
+  };
+
+  // 以分享密碼解開剪貼簿裡的加密分享字串並套用。
+  // 確認框疊在分享密碼對話框上：寫入失敗時，錯誤仍由分享密碼對話框顯示
   const handleUnlockShareString = async (passphrase) => {
     const { config } = await decodeShareString(pendingShareString, passphrase);
+    if (!(await confirmReplaceSync(config))) {
+      closeShareDialog();
+      return;
+    }
     await updateSync(config);
     closeShareDialog();
     alert.success(i18n("share_string_imported"));
@@ -146,6 +222,9 @@ export default function SyncSetting() {
   const importLegacyShareString = async (text) => {
     try {
       const { config } = await decodeShareString(text);
+      if (!(await confirmReplaceSync(config))) {
+        return;
+      }
       await updateSync(config);
       alert.warning(i18n("share_string_legacy_imported"));
     } catch (err) {
