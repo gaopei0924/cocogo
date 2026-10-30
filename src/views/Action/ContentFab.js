@@ -6,6 +6,42 @@ import { useState, useMemo, useCallback } from "react";
 import { SettingProvider } from "../../hooks/Setting";
 import { MSG_TRANS_TOGGLE, MSG_POPUP_TOGGLE } from "../../config";
 import useWindowSize from "../../hooks/WindowSize";
+import { useI18n } from "../../hooks/I18n";
+
+// fabClickAction 為 1 時點擊直接切換整頁翻譯，其他值都是開控制面板。
+// 點擊行為與可讀名稱共用這個判斷，避免兩邊對不上。
+const isToggleAction = (fabClickAction) => fabClickAction === 1;
+
+/**
+ * 懸浮球按鈕本體。需要放在 SettingProvider 裡面才拿得到介面語言。
+ * @param {object} props
+ * @param {number} props.size 按鈕邊長（px）
+ * @param {number} props.fabClickAction 點擊行為設定
+ * @param {Function} props.onClick 點擊回呼
+ */
+function FabButton({ size, fabClickAction, onClick }) {
+  const i18n = useI18n();
+  const label = isToggleAction(fabClickAction)
+    ? i18n("fab_toggle_translate")
+    : i18n("fab_open_panel");
+
+  return (
+    <Fab
+      size="small"
+      color="primary"
+      onClick={onClick}
+      aria-label={label}
+      sx={{ width: size, height: size }}
+    >
+      <TranslateIcon
+        sx={{
+          width: 24,
+          height: 24,
+        }}
+      />
+    </Fab>
+  );
+}
 
 /**
  * 内容页悬浮翻译球 (Floating Action Button) 组件
@@ -32,7 +68,7 @@ export default function ContentFab({
   // 处理点击事件。如果拖拽移动过，则忽略该次点击，防止误触
   const handleClick = useCallback(() => {
     if (!moved) {
-      if (fabClickAction === 1) {
+      if (isToggleAction(fabClickAction)) {
         // 直接触发全文翻译切换
         processActions({ action: MSG_TRANS_TOGGLE });
       } else {
@@ -64,20 +100,11 @@ export default function ContentFab({
           onStart={handleStart}
           onMove={handleMove}
           handler={
-            <Fab
-              size="small"
-              color="primary"
+            <FabButton
+              size={fabWidth}
+              fabClickAction={fabClickAction}
               onClick={handleClick}
-              aria-label="Toggle translation"
-              sx={{ width: fabWidth, height: fabWidth }}
-            >
-              <TranslateIcon
-                sx={{
-                  width: 24,
-                  height: 24,
-                }}
-              />
-            </Fab>
+            />
           }
         />
       </ThemeProvider>

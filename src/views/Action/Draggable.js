@@ -35,6 +35,16 @@ const getEdgePosition = ({
   return { x: left, y: top };
 };
 
+// 判斷這次聚焦是不是鍵盤造成的。:focus-visible 是瀏覽器內建的判斷，
+// 舊瀏覽器不支援這個選擇器時會丟例外，那時寧可當成鍵盤聚焦，讓懸浮球完整顯示。
+const isFocusVisible = (el) => {
+  try {
+    return el.matches(":focus-visible");
+  } catch (err) {
+    return true;
+  }
+};
+
 // 拖拽容器的包装器组件，支持通过 usePaper 配置决定是否使用 Material UI 的 Paper 阴影卡片背景
 function DraggableWrapper({ children, usePaper, ...props }) {
   if (usePaper) {
@@ -66,8 +76,14 @@ export default function Draggable({
   usePaper,
 }) {
   const [hover, setHover] = useState(false);
+  // 鍵盤聚焦中：吸邊時也要完整顯示，否則用 Tab 走到懸浮球只看得到 20% 透明的半顆
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
   const [origin, setOrigin] = useState(null); // 拖动起始的参考原点坐标和 client 坐标
   const containerRef = useRef(null);
+  // 指標按下到放開之間發生的聚焦是滑鼠或觸控造成的，不算鍵盤聚焦
+  const pointerActiveRef = useRef(false);
+  // 展開狀態：滑鼠移入或鍵盤聚焦
+  const expanded = hover || keyboardFocus;
 
   // 用百分比的形式保存位置，以便在视口大小 resize 时等比例缩放位置
   // REVIEW: 这里的 left / windowWidth 和 top / windowHeight 在首帧 windowWidth/Height 为 0 的异常场景下，
@@ -127,7 +143,7 @@ export default function Draggable({
       height,
       windowWidth,
       windowHeight,
-      hover,
+      hover: expanded,
     });
 
     applyTransform(edgePosition.x, edgePosition.y);
@@ -140,7 +156,7 @@ export default function Draggable({
     setFabPosition(edgePosition);
   }, [
     origin,
-    hover,
+    expanded,
     width,
     height,
     windowWidth,
@@ -206,13 +222,36 @@ export default function Draggable({
     setHover(false);
   };
 
-  // 根据拖拽状态及贴边设定，动态计算当前的半透明度 (非 hover 或没被拖拽时呈透明隐藏状态)
+  const handlePointerDownCapture = () => {
+    pointerActiveRef.current = true;
+  };
+
+  const handlePointerUpCapture = () => {
+    pointerActiveRef.current = false;
+  };
+
+  const handleFocus = (e) => {
+    if (pointerActiveRef.current || !isFocusVisible(e.target)) {
+      return;
+    }
+    setKeyboardFocus(true);
+  };
+
+  // 焦點移到容器外才收起；在容器內的元件之間移動不算失焦
+  const handleBlur = (e) => {
+    if (containerRef.current?.contains(e.relatedTarget)) {
+      return;
+    }
+    setKeyboardFocus(false);
+  };
+
+  // 根据拖拽状态及贴边设定，动态计算当前的半透明度 (非 hover、非鍵盤聚焦或没被拖拽时呈透明隐藏状态)
   const opacity = useMemo(() => {
     if (snapEdge) {
-      return hover || origin ? 1 : 0.2;
+      return expanded || origin ? 1 : 0.2;
     }
     return origin ? 0.8 : 1;
-  }, [origin, snapEdge, hover]);
+  }, [origin, snapEdge, expanded]);
 
   // 根据移动端/PC端不同绑定不同的触摸/指针监听属性
   const touchProps = isMobile
@@ -241,6 +280,11 @@ export default function Draggable({
       }}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
+      onPointerDownCapture={handlePointerDownCapture}
+      onPointerUpCapture={handlePointerUpCapture}
+      onPointerCancelCapture={handlePointerUpCapture}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
       onClick={handleClick}
     >
       <DraggableWrapper usePaper={usePaper}>
