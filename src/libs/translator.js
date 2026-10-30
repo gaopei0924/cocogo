@@ -47,6 +47,11 @@ import { isExt } from "./client";
 import { sendBgMsg } from "./msg";
 import { getDocInfo } from "./docInfo";
 import { DEFAULT_UI_LANG } from "./uiLanguage";
+import {
+  collectConfiguredKeys,
+  formatErrorLogText,
+  formatPageErrorText,
+} from "./pageErrorText";
 
 /**
  * @class Translator
@@ -1756,24 +1761,23 @@ export class Translator {
     return false;
   }
 
-  // 将不同来源的异常统一转成可展示、可复制的纯文本错误信息
-  #formatTranslateError(error) {
-    if (error instanceof Error) {
-      const tag = error.name ? `[${error.name}]` : "[UnknownError]";
-      const msg = error.message ? ` ${error.message}` : "";
-      return `${tag}${msg}\n${error.stack || ""}`;
-    }
+  // 所有翻譯服務設定的金鑰，錯誤文字寫進頁面或記錄前都要遮掉
+  #errorSecrets() {
+    return collectConfiguredKeys(this.#apisMap.values());
+  }
 
-    if (typeof error === "string") {
-      return error;
-    }
+  // 🔒 寫進網頁 DOM 的錯誤文字（網頁腳本讀得到）：只有狀態碼、一句說明與服務商的簡短訊息，
+  //    不放請求網址、原始回應、錯誤名稱與堆疊
+  #formatPageError(error) {
+    return formatPageErrorText(error, {
+      uiLang: this.#setting.uiLang || DEFAULT_UI_LANG,
+      secrets: this.#errorSecrets(),
+    });
+  }
 
-    try {
-      const jsonText = JSON.stringify(error);
-      return jsonText || String(error);
-    } catch (_) {
-      return String(error);
-    }
+  // 寫進 kissLog 的完整細節（網址去掉查詢字串、金鑰已遮掉）
+  #formatErrorDetail(error) {
+    return formatErrorLogText(error, { secrets: this.#errorSecrets() });
   }
 
   // 将文本写入剪贴板；当 Clipboard API 不可用时，回退到临时文本框复制
@@ -1907,7 +1911,7 @@ export class Translator {
           copyButton.textContent = copyText;
         }, 800);
       } catch (copyErr) {
-        kissLog("copy translate error: ", this.#formatTranslateError(copyErr));
+        kissLog("copy translate error: ", this.#formatErrorDetail(copyErr));
       }
     });
 
@@ -2252,12 +2256,13 @@ export class Translator {
         }
       }
     } catch (err) {
-      const errorText = this.#formatTranslateError(err);
-      kissLog("translate group error: ", errorText);
+      kissLog("translate group error: ", this.#formatErrorDetail(err));
       if (err?.message === "Request terminated") {
         this.#cleanupDirectTranslations(hostNode);
         return;
       }
+
+      const errorText = this.#formatPageError(err);
 
       // 失败重试按钮
       try {
@@ -2411,13 +2416,14 @@ overflow-wrap: anywhere !important;`;
 
       this.#showHoverBubble(Array.isArray(trText) ? trText[0] : trText);
     } catch (err) {
+      kissLog("hover bubble translate error: ", this.#formatErrorDetail(err));
       if (
         this.#hoverBubbleRunId !== currentRunId ||
         this.#hoverBubbleTarget !== node
       ) {
         return;
       }
-      this.#showHoverBubble(this.#formatTranslateError(err), "error");
+      this.#showHoverBubble(this.#formatPageError(err), "error");
     }
   }
 
@@ -3162,6 +3168,18 @@ overflow-wrap: anywhere !important;`;
     this.#transOnlyRevertTarget = null;
   }
 
+  // 送給 background 的單向通知：擴充功能 context 失效、注入被擋等失敗只記到 kissLog，
+  // 同步丟出的錯誤也接住，不讓它變成內容腳本裡沒人處理的 rejection
+  #notifyBg(action, args, label) {
+    try {
+      Promise.resolve(sendBgMsg(action, args)).catch((err) =>
+        kissLog(label, err)
+      );
+    } catch (err) {
+      kissLog(label, err);
+    }
+  }
+
   // 注入JS/CSS
   #initInjector() {
     if (this.#isJsInjected) {
@@ -3173,7 +3191,7 @@ overflow-wrap: anywhere !important;`;
       const { injectJs, injectCss, toLang } = this.#rule;
 
       if (isExt) {
-        injectCss && sendBgMsg(MSG_INJECT_CSS, injectCss);
+        injectCss && this.#notifyBg(MSG_INJECT_CSS, injectCss, "inject css");
       } else {
         injectCss && injectInternalCss(injectCss);
       }
@@ -3247,7 +3265,7 @@ overflow-wrap: anywhere !important;`;
       this.#translateTitle();
     }
 
-    isExt && sendBgMsg(MSG_UPDATE_ICON, true);
+    isExt && this.#notifyBg(MSG_UPDATE_ICON, true, "update icon");
   }
 
   // 翻译页面标题
@@ -3281,7 +3299,7 @@ overflow-wrap: anywhere !important;`;
       document.title = this.#docInfo.title;
     }
 
-    isExt && sendBgMsg(MSG_UPDATE_ICON, false);
+    isExt && this.#notifyBg(MSG_UPDATE_ICON, false, "update icon");
   }
 
   // 重新扫描页面

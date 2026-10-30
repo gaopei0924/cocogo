@@ -112,6 +112,47 @@ describe("fetchStreamNative", () => {
   });
 });
 
+describe("fetchStreamNative error redaction", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  // Gemini 舊版網址把金鑰放在 ?key=，錯誤訊息不能帶出網址查詢字串或回顯的金鑰
+  test("keeps the Gemini key out of the stream error", async () => {
+    const key = "AIzaSyD-FAKE-STREAM-KEY-0123456789";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=${key}&alt=sse`;
+    const response = new Response(
+      JSON.stringify({
+        error: { code: 400, message: `API key ${key} not valid.` },
+      }),
+      {
+        status: 400,
+        statusText: "Bad Request",
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+    Object.defineProperty(response, "url", { value: url });
+    global.fetch = jest.fn(() => Promise.resolve(response));
+
+    const iterator = fetchStreamNative(
+      url,
+      { headers: { "x-goog-api-key": key } },
+      1000
+    );
+    const error = await iterator.next().catch((err) => err);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.status).toBe(400);
+    expect(error.message).not.toContain(key);
+    expect(JSON.parse(error.message)).toEqual(
+      expect.objectContaining({
+        url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+        status: 400,
+      })
+    );
+  });
+});
+
 describe("requestStream in userscript", () => {
   let requestDetails;
   let abort;

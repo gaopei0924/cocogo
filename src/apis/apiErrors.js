@@ -8,13 +8,15 @@ import { API_SPE_TYPES, newI18n } from "../config";
 import { getSettingWithDefault } from "../libs/storage";
 import { DEFAULT_UI_LANG } from "../libs/uiLanguage";
 import {
+  MODEL_UNAVAILABLE_ERROR,
   extractProviderMessage,
   isModelUnavailableError,
   parseHttpError,
 } from "../libs/httpError";
 import { kissLog } from "../libs/log";
 
-export const MODEL_UNAVAILABLE_ERROR = "ModelUnavailableError";
+// 名稱定義在 libs/httpError，讓內容腳本不必為了這個常數載入 apis 層
+export { MODEL_UNAVAILABLE_ERROR };
 
 const MODEL_UNAVAILABLE_KEY = "model_unavailable_hint";
 const PROVIDER_MESSAGE_KEY = "model_unavailable_detail";

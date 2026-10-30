@@ -271,7 +271,7 @@ export const fetchPatcher = async (input, init = {}, opts) => {
  */
 export const fetchHandle = async ({ input, init, opts = {} }) => {
   const res = await fetchPatcher(input, init, opts);
-  return parseResponse(res, opts.expect);
+  return parseResponse(res, opts.expect, { input, init });
 };
 
 /**
