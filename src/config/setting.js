@@ -18,6 +18,7 @@ import {
   PROMPT_MODE_FOLLOW_API,
 } from "./prompt";
 import { DEFAULT_CUSTOM_STYLES } from "./styles";
+import { BRAND_COLOR, SURFACE_DARK } from "./brand";
 
 // --- 默认系统快捷键映射 ---
 export const OPT_SHORTCUT_TRANSLATE = "toggleTranslate"; // 切换整页双语翻译
@@ -123,7 +124,7 @@ export const DEFAULT_TRANBOX_SETTING = {
   apiSlugs: [OPT_TRANS_OPENAI], // 启用的翻译 API (支持多选)
   singleWordNoTrans: false, // 划词为单个单词时是否仅查询词典，不请求整句翻译服务
   fromLang: "auto",
-  toLang: "zh-CN",
+  toLang: "zh-TW", // 與整頁翻譯、字幕一致，預設翻成繁體中文（Popup 文字翻譯也讀這個值）
   toLang2: "en", // 第二目标语言，用于自动反向互译
   tranboxShortcut: DEFAULT_TRANBOX_SHORTCUT,
   btnOffsetX: 0, // 翻译触发球相对光标的横向偏移像素
@@ -147,11 +148,11 @@ export const DEFAULT_TRANBOX_SETTING = {
 
 // --- 字幕默认样式属性 ---
 const SUBTITLE_WINDOW_STYLE = `padding: 0.5em 1em;
-background-color: rgba(0, 0, 0, 0.5);
+background-color: rgba(0, 0, 0, 0.72);
 color: white;
 line-height: 1.3;
 text-shadow: 1px 1px 2px black;
-display: inline-block`; // 字幕外层窗口的 CSS 默认样式
+display: inline-block`; // 字幕外層視窗的預設 CSS；底色 0.72 讓白字在雪景、白板等亮畫面上仍有足夠對比
 
 const SUBTITLE_ORIGIN_STYLE = `font-size: clamp(1rem, 2cqw, 3rem);`; // 字幕原文的默认 CSS 样式
 const SUBTITLE_TRANSLATION_STYLE = `font-size: clamp(1rem, 2cqw, 3rem);`; // 字幕译文的默认 CSS 样式
@@ -163,7 +164,10 @@ export const OPT_ENHANCE_MOBILE_OFF = "mobile_off"; // 移动端浏览器中默�
 // --- 字幕翻译核心配置 ---
 export const DEFAULT_SUBTITLE_SETTING = {
   enabled: true, // 是否自动开启视频字幕翻译功能
-  apiSlug: OPT_TRANS_OPENAI, // 默认的字幕翻译接口（改用 OpenAI：微软免费端点为共享额度，长期处于 429 限流）
+  // 預設的字幕翻譯服務。不用微軟免費翻譯，原因不是限流（舊註解寫的 429 已過時）：
+  // 它靠 edge.microsoft.com/translate/auth 取得 token，這條路由已被移除、固定回 404，
+  // 取不到 token 就無法翻譯；改打的 translatetext 是未公開端點，穩定性沒有保證。
+  apiSlug: OPT_TRANS_OPENAI,
   segSlug: "-", // 智能 AI 断句/字幕合并的算法选择 ("-" 表示禁用 AI 段落合并)
   forceSubtitleRetranslate: false, // AI 断句服务与翻译服务不同时，是否强制使用翻译服务重翻译文
   chunkLength: 2000, // 触发 AI 翻译的单包最大字幕字符数
@@ -210,12 +214,12 @@ export const OPT_MOUSE_HOVER_DISPLAY_BUBBLE = "bubble"; // 鼠标悬停翻译：
 export const DEFAULT_MOUSE_HOVER_BUBBLE_STYLE = `max-width: min(420px, calc(100vw - 32px));
 padding: 10px 12px;
 border-radius: 8px;
-background: rgb(25, 118, 210);
+background: ${SURFACE_DARK};
+border-left: 3px solid ${BRAND_COLOR};
 color: #fff;
 font-size: 14px;
 line-height: 1.5;
-box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
-backdrop-filter: blur(8px);`;
+box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);`; // 中性深色底不搶網頁配色，品牌色只留在左邊框；既有使用者已存的樣式不受影響
 export const DEFAULT_MOUSE_HOVER_SETTING = {
   useMouseHover: true, // 是否开启鼠标悬停翻译（默认开启：按住 Ctrl + 悬停段落即翻，对齐沉浸式翻译体验）
   blacklist: "", // 鼠标悬停翻译禁用的网页黑名单

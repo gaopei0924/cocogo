@@ -887,7 +887,7 @@ describe("Translator rule styles", () => {
     expect(bubble.style.top).not.toBe(initialTop);
   });
 
-  test("uses the shared loading icon and default blue style for mouse hover bubble", async () => {
+  test("uses the shared loading icon and default neutral dark style for mouse hover bubble", async () => {
     apiTranslate.mockImplementationOnce(() => new Promise(() => {}));
     document.body.innerHTML =
       '<main id="root"><p id="target">Hello hover</p></main>';
@@ -913,8 +913,9 @@ describe("Translator rule styles", () => {
     );
     expect(bubble.dataset.state).toBe("loading");
     expect(bubble.querySelector("svg")).not.toBeNull();
+    // 預設氣泡已改成中性深色底（SURFACE_DARK #1E293B，jsdom 會正規化成 rgb）
     expect(bubble.getAttribute("style")).toContain(
-      "background: rgb(25, 118, 210)"
+      "background: rgb(30, 41, 59)"
     );
   });
 
