@@ -1,8 +1,8 @@
 /**
  * @file pageErrorText.js
- * @description 翻譯失敗時的錯誤文字。網頁上的重試浮層與懸停氣泡是一般 DOM，網頁腳本讀得到，
- * 所以只放 HTTP 狀態碼、一句說明與服務商的簡短訊息；請求網址、原始回應與堆疊只寫進 kissLog。
- * 兩邊都會先去掉網址的查詢字串與帳密，並遮掉使用者設定的金鑰。
+ * @description 翻譯失敗時的錯誤文字。網頁上的重試浮層、懸停氣泡與劃詞翻譯框（open shadow root）
+ * 網頁腳本都讀得到，所以只放 HTTP 狀態碼、一句說明與服務商的簡短訊息；請求網址、原始回應與堆疊
+ * 只寫進 kissLog。兩邊都會先去掉網址的查詢字串與帳密，並遮掉使用者設定的金鑰。
  */
 
 import { newI18n } from "../config";
@@ -17,15 +17,23 @@ import {
 } from "./httpError";
 import { DEFAULT_UI_LANG } from "./uiLanguage";
 
-// 文字裡的網址（含 chrome-extension:// 之類），遇到空白或引號就結束
-const URL_IN_TEXT_RE = /\b[a-z][a-z\d+.-]*:\/\/[^\s"'<>]+/gi;
+// 文字裡的網址（含 chrome-extension:// 之類），遇到空白或引號就結束。
+// scheme 限定 32 字以內：不限長度時，一長串「a.a.a.」這類沒有 :// 的文字會讓每個起點都掃到底，
+// 變成平方時間，幾百 KB 的失敗回應就能卡住分頁。不要求單字邊界，黏在長單字後面的網址也抓得到
+const URL_IN_TEXT_RE = /[a-z\d+.-]{0,32}:\/\/[^\s"'<>]+/gi;
+
+// 網頁上的錯誤文字裡，網址整段換成這個標記
+export const URL_PLACEHOLDER = "[URL]";
 
 // 多組金鑰在設定裡用逗號或換行分隔（與 trans.js 的 keyPick 相同）
 const KEY_SEPARATOR_RE = /\n|,/;
 
-// 文字裡的網址只留 scheme、主機與路徑
+// 文字裡的網址只留 scheme、主機與路徑（寫進 kissLog 用）
 const scrubUrls = (text) =>
   text.replace(URL_IN_TEXT_RE, (url) => redactUrl(url));
+
+// 網頁上連主機與路徑都不留：金鑰可能放在路徑裡，又沒填在金鑰欄位（例如 DeepLX 中繼站）
+const hideUrls = (text) => text.replace(URL_IN_TEXT_RE, URL_PLACEHOLDER);
 
 const toOneLine = (text) => text.replace(/\s+/g, " ").trim();
 
@@ -82,7 +90,7 @@ const formatHttpLines = (detail, i18n, secrets) => {
 
 const formatPlainLines = (error, i18n, secrets) => {
   const message = truncate(
-    toOneLine(redactSecrets(scrubUrls(pickPlainMessage(error)), secrets))
+    toOneLine(redactSecrets(hideUrls(pickPlainMessage(error)), secrets))
   );
   const head = i18n("page_error_generic");
   return message && !looksLikeJson(message) ? [head, message] : [head];
@@ -101,17 +109,22 @@ const pageErrorLines = (error, i18n, secrets) => {
 /**
  * 產生寫進網頁 DOM 的錯誤文字。
  * 「模型已停用」這類已經是友善提示的錯誤原樣顯示；HTTP 錯誤只留狀態碼與服務商訊息（最多 200 字）；
- * 其他錯誤顯示一句說明，再附上單行、截短、去掉網址查詢字串的訊息。
+ * 其他錯誤顯示一句說明，再附上單行、截短、網址換成 [URL] 的訊息。
  *
  * @param {*} error 翻譯流程丟出的錯誤
- * @param {{uiLang?: string, secrets?: string[]}} [options]
+ * @param {{uiLang?: string, i18n?: Function, secrets?: string[]}} [options]
  * @param {string} [options.uiLang] 介面語言，缺少時用繁體中文
+ * @param {Function} [options.i18n] 介面文案函式（React 元件的 useI18n），有給就不看 uiLang
  * @param {string[]} [options.secrets=[]] 要遮掉的金鑰
  * @returns {string} 可以放進網頁的錯誤文字
  */
-export const formatPageErrorText = (error, { uiLang, secrets = [] } = {}) => {
-  const i18n = newI18n(uiLang || DEFAULT_UI_LANG);
-  const text = pageErrorLines(error, i18n, secrets).join("\n");
+export const formatPageErrorText = (
+  error,
+  { uiLang, i18n, secrets = [] } = {}
+) => {
+  const translate =
+    typeof i18n === "function" ? i18n : newI18n(uiLang || DEFAULT_UI_LANG);
+  const text = pageErrorLines(error, translate, secrets).join("\n");
   return redactSecrets(scrubUrls(text), secrets);
 };
 
@@ -167,3 +180,34 @@ export const collectConfiguredKeys = (apiSettings) =>
           .filter(Boolean)
       : []
   );
+
+/**
+ * 劃詞翻譯框、AI 詞典這類 React 介面用的網頁錯誤文字，金鑰取自這次使用的翻譯服務設定。
+ *
+ * @param {*} error 翻譯流程丟出的錯誤
+ * @param {{i18n?: Function, uiLang?: string, apiSetting?: Object}} [options]
+ * @param {Function} [options.i18n] 介面文案函式（useI18n）
+ * @param {string} [options.uiLang] 沒有 i18n 時用的介面語言
+ * @param {Object} [options.apiSetting] 這次使用的翻譯服務設定
+ * @returns {string} 可以放進網頁的錯誤文字
+ */
+export const formatServiceErrorText = (
+  error,
+  { i18n, uiLang, apiSetting } = {}
+) =>
+  formatPageErrorText(error, {
+    i18n,
+    uiLang,
+    secrets: collectConfiguredKeys([apiSetting]),
+  });
+
+/**
+ * 劃詞翻譯框、AI 詞典這類 React 介面寫進 kissLog 的完整錯誤細節，金鑰已遮掉。
+ *
+ * @param {*} error 翻譯流程丟出的錯誤
+ * @param {{apiSetting?: Object}} [options]
+ * @param {Object} [options.apiSetting] 這次使用的翻譯服務設定
+ * @returns {string} 除錯用的錯誤細節
+ */
+export const formatServiceErrorLog = (error, { apiSetting } = {}) =>
+  formatErrorLogText(error, { secrets: collectConfiguredKeys([apiSetting]) });

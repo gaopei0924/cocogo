@@ -43,6 +43,18 @@ export const REDACTED = "[REDACTED]";
 // 太短的值不當成金鑰，避免把 auto、sse 這類一般字詞也遮掉
 const MIN_SECRET_LENGTH = 6;
 
+// 本機模型伺服器的文件要使用者隨便填的「金鑰」（Ollama 的 ollama、LM Studio 的 lm-studio、
+// llama.cpp 的 sk-no-key-required）。這些不是秘密，遮掉反而會把 http://ollama:11434 這類主機名稱
+// 與「ollama pull llama3」這種排錯指令一起蓋掉
+const PLACEHOLDER_SECRETS = new Set([
+  "ollama",
+  "lm-studio",
+  "lmstudio",
+  "sk-no-key-required",
+  "no-key-required",
+  "not-needed",
+]);
+
 // 名稱像是放憑證的標頭、查詢參數與請求體欄位
 const SECRET_NAME_RE = /key|token|secret|auth|sign|pass|cred|session|cookie/i;
 
@@ -54,6 +66,9 @@ const AUTH_SCHEME_ONLY_RE = /^(?:bearer|basic|digest|token|deepl-auth-key)$/i;
 
 // 網址裡的帳密（https://user:pass@host）
 const USERINFO_RE = /^([a-z][a-z\d+.-]*:\/\/)[^/@]*@/i;
+
+// 網址開頭的 scheme、主機與連接埠（帳密已先去掉）
+const URL_ORIGIN_RE = /^[a-z][a-z\d+.-]*:\/\/[^/]*/i;
 
 // 解析相對網址用的基準，只用來讀查詢參數
 const URL_PARSE_BASE = "http://localhost";
@@ -79,12 +94,21 @@ export const redactUrl = (url) => {
   return withoutQuery.replace(USERINFO_RE, "$1");
 };
 
+// 「Bearer ollama」這種標頭值也要拿掉驗證方式再比對
+const isPlaceholderSecret = (value) => {
+  const credential = value.match(AUTH_SCHEME_RE)?.[1] ?? value;
+  return PLACEHOLDER_SECRETS.has(credential.trim().toLowerCase());
+};
+
 const uniqueSecrets = (values) => [
   ...new Set(
     values
       .filter((value) => typeof value === "string")
       .map((value) => value.trim())
-      .filter((value) => value.length >= MIN_SECRET_LENGTH)
+      .filter(
+        (value) =>
+          value.length >= MIN_SECRET_LENGTH && !isPlaceholderSecret(value)
+      )
   ),
 ];
 
@@ -268,9 +292,15 @@ export const readErrorBody = async (res) => {
   }
 };
 
+// 錯誤網址只在路徑裡遮憑證：主機名稱不是憑證，剛好和金鑰相同時也要留著，排錯時才看得出連到哪台伺服器
+const redactUrlPath = (url, secrets) => {
+  const origin = url.match(URL_ORIGIN_RE)?.[0] ?? "";
+  return `${origin}${redactSecrets(url.slice(origin.length), secrets)}`;
+};
+
 /**
  * 依失敗的回應建立錯誤物件，message 為可被 parseHttpError 讀回的 JSON 字串。
- * 網址只留到路徑，請求帶的憑證與最終網址查詢參數裡的金鑰都會從網址與回應內容遮掉。
+ * 網址只留到路徑，請求帶的憑證與最終網址查詢參數裡的金鑰都會從網址路徑與回應內容遮掉。
  *
  * @param {Response} res 失敗的 Fetch Response
  * @param {{secrets?: string[]}} [options]
@@ -283,7 +313,7 @@ export const createHttpError = async (res, { secrets = [] } = {}) => {
     ...collectUrlSecrets(res.url),
   ];
   const detail = {
-    url: redactSecrets(redactUrl(res.url), allSecrets),
+    url: redactUrlPath(redactUrl(res.url), allSecrets),
     status: res.status,
     statusText: redactSecrets(res.statusText, allSecrets),
     response: redactDeep(await readErrorBody(res), allSecrets),

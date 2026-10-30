@@ -10,6 +10,7 @@ import {
   collectRequestSecrets,
   createHttpError,
   extractProviderMessage,
+  isModelUnavailableError,
   parseHttpError,
   redactSecrets,
   redactUrl,
@@ -261,6 +262,94 @@ describe("createHttpError redaction", () => {
     expect(JSON.parse(error.message).url).toBe(
       `https://proxy.example.test/${REDACTED}/v1beta/models`
     );
+  });
+});
+
+// Ollama、LM Studio、llama.cpp 的文件要使用者隨便填一個「金鑰」（ollama、lm-studio……），
+// 那不是秘密；遮掉的話主機名稱與「ollama pull」這類排錯指令也會一起被蓋掉
+describe("placeholder keys of local model servers", () => {
+  const OLLAMA_URL = "http://ollama:11434/v1/chat/completions";
+  const OLLAMA_HINT =
+    "model 'llama3' not found, try pulling it first. ollama pull llama3";
+
+  test.each([
+    "Bearer ollama",
+    "Bearer lm-studio",
+    "Bearer LM-Studio",
+    "Bearer sk-no-key-required",
+    "Bearer not-needed",
+  ])("does not collect %p as a secret", (authorization) => {
+    expect(
+      collectRequestSecrets({
+        input: OLLAMA_URL,
+        init: { headers: { Authorization: authorization } },
+      })
+    ).toEqual([]);
+  });
+
+  test("redactSecrets leaves a placeholder key alone", () => {
+    expect(redactSecrets(`run: ${OLLAMA_HINT}`, ["ollama"])).toBe(
+      `run: ${OLLAMA_HINT}`
+    );
+  });
+
+  test("keeps the Ollama host and pull command in the error", async () => {
+    const error = await createHttpError(
+      fakeResponse({
+        url: OLLAMA_URL,
+        status: 404,
+        statusText: "Not Found",
+        body: { error: { message: OLLAMA_HINT } },
+      }),
+      {
+        secrets: collectRequestSecrets({
+          input: OLLAMA_URL,
+          init: { headers: { Authorization: "Bearer ollama" } },
+        }),
+      }
+    );
+    const detail = JSON.parse(error.message);
+
+    expect(detail.url).toBe(OLLAMA_URL);
+    expect(detail.response.error.message).toBe(OLLAMA_HINT);
+    expect(isModelUnavailableError(parseHttpError(error))).toBe(true);
+  });
+
+  test("still redacts a real key that only looks similar", async () => {
+    const error = await createHttpError(
+      fakeResponse({ status: 401, body: "bad key ollama-7f3c9a21e5" }),
+      { secrets: ["ollama-7f3c9a21e5"] }
+    );
+
+    expect(parseHttpError(error).response).toBe(`bad key ${REDACTED}`);
+  });
+});
+
+describe("createHttpError keeps the URL origin readable", () => {
+  // 主機名稱不是憑證：金鑰剛好和主機名稱的一段相同時，只遮路徑，排錯時還看得出連到哪台伺服器
+  test("redacts a secret in the path but not in the host", async () => {
+    const secret = "myrelay-host";
+    const error = await createHttpError(
+      fakeResponse({
+        url: `https://${secret}.example.test:8443/${secret}/translate?x=1`,
+        status: 502,
+        body: "bad gateway",
+      }),
+      { secrets: [secret] }
+    );
+
+    expect(JSON.parse(error.message).url).toBe(
+      `https://${secret}.example.test:8443/${REDACTED}/translate`
+    );
+  });
+
+  test("still redacts a relative URL's path", async () => {
+    const error = await createHttpError(
+      fakeResponse({ url: `/proxy/${GEMINI_KEY}/v1`, status: 500, body: "" }),
+      { secrets: [GEMINI_KEY] }
+    );
+
+    expect(JSON.parse(error.message).url).toBe(`/proxy/${REDACTED}/v1`);
   });
 });
 

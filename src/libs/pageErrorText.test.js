@@ -3,11 +3,15 @@
  * 一句說明與服務商的簡短訊息；網址、原始回應與堆疊只能進 kissLog。
  */
 import {
+  URL_PLACEHOLDER,
   collectConfiguredKeys,
   formatErrorLogText,
   formatPageErrorText,
+  formatServiceErrorLog,
+  formatServiceErrorText,
 } from "./pageErrorText";
 import { MODEL_UNAVAILABLE_ERROR, REDACTED } from "./httpError";
+import { newI18n } from "../config";
 
 const GEMINI_KEY = "AIzaSyD-FAKE-PAGE-KEY-0123456789abc";
 const OPENAI_KEY = "sk-proj-FAKEPAGEKEY0123456789";
@@ -120,15 +124,59 @@ describe("formatPageErrorText", () => {
     expect(text).not.toContain("at ");
   });
 
-  test("strips query strings and configured keys from non-HTTP messages", () => {
+  test("replaces URLs and configured keys in non-HTTP messages", () => {
     const text = formatPageErrorText(
       new Error(`Failed to fetch ${GEMINI_URL}\nwith ${OPENAI_KEY}`),
       { uiLang: "en", secrets: [OPENAI_KEY] }
     );
 
     expect(text).toBe(
-      `Translation failed\nFailed to fetch ${GEMINI_URL.split("?")[0]} with ${REDACTED}`
+      `Translation failed\nFailed to fetch ${URL_PLACEHOLDER} with ${REDACTED}`
     );
+  });
+
+  // 金鑰放在路徑裡、又沒填在金鑰欄位（例如 DeepLX 中繼站）時，沒有東西知道那段是金鑰，
+  // 所以網頁上的訊息連主機與路徑都不能留
+  test("hides a URL whose path carries an unconfigured token", () => {
+    const text = formatPageErrorText(
+      new TypeError(
+        "Failed to execute 'fetch' on 'ServiceWorkerGlobalScope': Failed to parse URL from https://api.deeplx.org/TOKEN123456 /translate"
+      ),
+      { uiLang: "en" }
+    );
+
+    expect(text).toBe(
+      `Translation failed\nFailed to execute 'fetch' on 'ServiceWorkerGlobalScope': Failed to parse URL from ${URL_PLACEHOLDER} /translate`
+    );
+    expect(text).not.toContain("TOKEN123456");
+    expect(text).not.toContain("deeplx");
+  });
+
+  test("hides a URL glued to a long word", () => {
+    const text = formatPageErrorText(
+      new Error(`${"x".repeat(40)}https://relay.test/TOKEN987654/translate`),
+      { uiLang: "en" }
+    );
+
+    expect(text).not.toContain("TOKEN987654");
+    expect(text).not.toContain("relay.test");
+  });
+
+  test("keeps placeholder keys of local model servers readable", () => {
+    const text = formatPageErrorText(
+      legacyHttpError(
+        404,
+        {
+          error:
+            "model 'llama3' not found, try pulling it first. ollama pull llama3",
+        },
+        "http://ollama:11434/v1/chat/completions"
+      ),
+      { uiLang: "en", secrets: collectConfiguredKeys([{ key: "ollama" }]) }
+    );
+
+    expect(text).toContain("ollama pull llama3");
+    expect(text).not.toContain(REDACTED);
   });
 
   test("drops a JSON message that is not an HTTP error", () => {
@@ -161,6 +209,75 @@ describe("formatPageErrorText", () => {
     ["an empty error", new Error(""), "Translation failed"],
   ])("handles %s", (_, error, expected) => {
     expect(formatPageErrorText(error, { uiLang: "en" })).toBe(expected);
+  });
+
+  // 油猴腳本沒有 background，GM.xmlHttpRequest 失敗時直接丟出原始事件物件，
+  // finalUrl、responseText 都可能帶金鑰，網頁上不能出現
+  describe("userscript (GM) rejections", () => {
+    test("shows only the generic line for a full GM error event", () => {
+      const text = formatPageErrorText(
+        {
+          error: "x",
+          finalUrl: `https://g.test/v1/translate?key=${OPENAI_KEY}`,
+          status: 0,
+          readyState: 4,
+          responseHeaders: "",
+          responseText: `{"error":"bad key ${OPENAI_KEY}"}`,
+        },
+        { uiLang: "en", secrets: [OPENAI_KEY] }
+      );
+
+      expect(text).toBe("Translation failed");
+    });
+
+    test("keeps a GM event's own message but hides its URL", () => {
+      const text = formatPageErrorText(
+        {
+          message: `Request to https://g.test/v1/translate?key=${OPENAI_KEY} was blocked`,
+          finalUrl: `https://g.test/v1/translate?key=${OPENAI_KEY}`,
+          status: 0,
+        },
+        { uiLang: "en" }
+      );
+
+      expect(text).toBe(
+        `Translation failed\nRequest to ${URL_PLACEHOLDER} was blocked`
+      );
+    });
+
+    test("hides a URL in a plain string rejection", () => {
+      const text = formatPageErrorText(
+        "GM request to https://relay.test/PATHTOKEN42/translate failed",
+        { uiLang: "en" }
+      );
+
+      expect(text).toBe(
+        `Translation failed\nGM request to ${URL_PLACEHOLDER} failed`
+      );
+    });
+
+    test("keeps a GM event's URL path in the log but redacts its key", () => {
+      const text = formatErrorLogText(
+        {
+          error: "x",
+          finalUrl: `https://g.test/v1/translate?key=${OPENAI_KEY}`,
+          responseText: `bad key ${OPENAI_KEY}`,
+        },
+        { secrets: [OPENAI_KEY] }
+      );
+
+      expect(text).toContain("g.test/v1/translate");
+      expect(text).not.toContain(OPENAI_KEY);
+    });
+  });
+
+  test("uses the given i18n function over uiLang", () => {
+    const messages = { page_error_http: "HTTP {status} failed" };
+    const i18n = (key, defaultText = "") => messages[key] ?? defaultText;
+
+    expect(
+      formatPageErrorText(legacyHttpError(503, ""), { uiLang: "ja", i18n })
+    ).toBe("HTTP 503 failed");
   });
 
   test("falls back to Traditional Chinese for an unknown UI language", () => {
@@ -201,6 +318,68 @@ describe("formatErrorLogText", () => {
     ["undefined", undefined, "undefined"],
   ])("handles %s", (_, error, expected) => {
     expect(formatErrorLogText(error)).toBe(expected);
+  });
+
+  test("strips the query of a URL glued to a long word", () => {
+    const text = formatErrorLogText(
+      new Error(`${"x".repeat(40)}https://g.test/v1?key=${OPENAI_KEY}`)
+    );
+
+    expect(text).toContain("g.test/v1");
+    expect(text).not.toContain(OPENAI_KEY);
+  });
+
+  // 失敗回應的內容沒有長度上限；掃網址的寫法若是平方時間，幾百 KB 的回應就會卡住分頁
+  test("scans a large provider body in linear time", () => {
+    const body = "a.".repeat(100000);
+    const started = Date.now();
+
+    const logText = formatErrorLogText(legacyHttpError(500, body));
+    const pageText = formatPageErrorText(new Error(body), { uiLang: "en" });
+
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(logText).toContain(body);
+    expect(pageText.startsWith("Translation failed\na.a.")).toBe(true);
+  });
+});
+
+describe("translation service errors in React views", () => {
+  const relayError = () =>
+    legacyHttpError(
+      429,
+      { message: `slow down ${OPENAI_KEY}` },
+      "https://relay.test/PATHTOKEN42/translate"
+    );
+  const apiSetting = {
+    apiSlug: "relay",
+    key: ` ${OPENAI_KEY} ,sk-other-key-1`,
+  };
+
+  test("formats page text with the view's i18n and the service's keys", () => {
+    const text = formatServiceErrorText(relayError(), {
+      i18n: newI18n("zh_TW"),
+      apiSetting,
+    });
+
+    expect(text).toBe(
+      `翻譯失敗（HTTP 429）\n服務商訊息：slow down ${REDACTED}`
+    );
+    expect(text).not.toContain("PATHTOKEN42");
+  });
+
+  test("falls back to uiLang and survives a missing setting", () => {
+    expect(formatServiceErrorText(null, { uiLang: "en" })).toBe(
+      "Translation failed"
+    );
+    expect(formatServiceErrorText("boom")).toBe("翻譯失敗\nboom");
+  });
+
+  test("formats the log detail with the service's keys redacted", () => {
+    const text = formatServiceErrorLog(relayError(), { apiSetting });
+
+    expect(text).toContain("relay.test");
+    expect(text).not.toContain(OPENAI_KEY);
+    expect(formatServiceErrorLog("boom")).toBe("boom");
   });
 });
 

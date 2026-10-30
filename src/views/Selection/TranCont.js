@@ -14,6 +14,11 @@ import {
 import { useI18n } from "../../hooks/I18n";
 import { fromGoogle2Text, toGoogle2Text } from "../../libs/google2Text";
 import { TRANBOX_RESULT_PROPS } from "../../libs/tranboxResult";
+import { kissLog } from "../../libs/log";
+import {
+  formatServiceErrorLog,
+  formatServiceErrorText,
+} from "../../libs/pageErrorText";
 import CopyBtn from "./CopyBtn";
 
 /**
@@ -184,6 +189,10 @@ export default function TranCont({
     () => transApis.find((api) => api.apiSlug === apiSlug),
     [transApis, apiSlug]
   );
+  // 🔒 翻譯框在網頁讀得到的 open shadow root 裡：error 存原始錯誤，畫面只顯示狀態碼與簡短說明
+  const errorText = error
+    ? formatServiceErrorText(error, { i18n, apiSetting })
+    : "";
 
   useEffect(() => {
     if (!text?.trim() || !apiSetting) {
@@ -251,7 +260,12 @@ export default function TranCont({
         }
 
         if (active) {
-          setError(err.message);
+          kissLog(
+            "selection translate error: ",
+            formatServiceErrorLog(err, { apiSetting })
+          );
+          // 沒帶內容的 rejection 也要顯示「翻譯失敗」
+          setError(err || new Error());
         }
       } finally {
         if (active) {
@@ -290,7 +304,7 @@ export default function TranCont({
         ) : null}
         {error && (
           <Alert severity="error" sx={{ mt: trText ? 1 : 0 }}>
-            {error}
+            {errorText}
           </Alert>
         )}
       </Box>
@@ -338,7 +352,7 @@ export default function TranCont({
       {trText && <TranslationText text={trText} lang={toLang} />}
       {error && (
         <Alert severity="error" sx={{ py: 0, mt: trText ? 1 : 0 }}>
-          {error}
+          {errorText}
         </Alert>
       )}
     </Box>
