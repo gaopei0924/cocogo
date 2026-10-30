@@ -18,10 +18,20 @@ jest.mock("../../config", () => ({
   OPT_TRANS_BUILTINAI: "BuiltinAI",
   OPT_TRANS_GOOGLE: "Google",
   OPT_TRANS_GOOGLE_2: "Google2",
+  isKeyFallbackEnabled: (setting) => setting?.fallbackOnMissingKey !== false,
 }));
 
+// 需要代入服務名稱的文案給可辨識的替身，其餘直接回傳鍵名
+const mockMessages = {
+  key_fallback_service: "Google 翻譯（{name} 尚未設定金鑰）",
+};
 jest.mock("../../hooks/I18n", () => ({
-  useI18n: () => (key) => key,
+  useI18n: () => (key) => mockMessages[key] ?? key,
+}));
+
+let mockSetting = {};
+jest.mock("../../hooks/Setting", () => ({
+  useSetting: () => ({ setting: mockSetting }),
 }));
 
 jest.mock("./CopyBtn", () => {
@@ -151,6 +161,7 @@ describe("TranCont", () => {
   beforeEach(() => {
     apiTranslate.mockReset();
     document.body.innerHTML = "";
+    mockSetting = {};
   });
 
   test("renders streaming chunks before the final translation", async () => {
@@ -634,4 +645,156 @@ describe("TranCont", () => {
       root.unmount();
     });
   });
+});
+
+// 選用的服務沒填金鑰時，apiTranslate 會改用 Google 翻譯；畫面要標出實際翻譯的服務
+describe("TranCont key fallback", () => {
+  const fallbackResult = (update = {}) => ({
+    trText: "你好",
+    keyFallback: {
+      fromApiSlug: "openai",
+      fromApiName: "OpenAI",
+      apiSlug: "Google2",
+      apiName: "Google2",
+      ...update,
+    },
+  });
+
+  beforeEach(() => {
+    apiTranslate.mockReset();
+    document.body.innerHTML = "";
+    mockSetting = {};
+  });
+
+  test("labels the result with the service that actually translated", async () => {
+    const deferred = createDeferred();
+    apiTranslate.mockReturnValueOnce(deferred.promise);
+
+    const { container, root } = renderTranCont();
+    await flushEffects();
+    // 還在翻譯時先顯示使用者選的服務
+    expect(container.textContent).toContain("translated_text · OpenAI");
+
+    await act(async () => {
+      deferred.resolve(fallbackResult());
+      await deferred.promise;
+    });
+
+    expect(container.textContent).toContain(
+      "translated_text · Google 翻譯（OpenAI 尚未設定金鑰）"
+    );
+    expect(container.textContent).not.toContain("translated_text · OpenAI");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("keeps the chosen service name when it translated by itself", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+
+    const { container, root } = renderTranCont();
+    await flushEffects();
+
+    expect(container.textContent).toContain("translated_text · OpenAI");
+    expect(container.textContent).not.toContain("Google 翻譯");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("inserts the service name literally", async () => {
+    apiTranslate.mockResolvedValueOnce(fallbackResult({ fromApiName: "A$&B" }));
+
+    const { container, root } = renderTranCont();
+    await flushEffects();
+
+    expect(container.textContent).toContain("Google 翻譯（A$&B 尚未設定金鑰）");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("still says the text went to Google in the simple style", async () => {
+    apiTranslate.mockResolvedValueOnce(fallbackResult());
+
+    const { container, root } = renderTranCont({ simpleStyle: true });
+    await flushEffects();
+
+    expect(getResultText(container)).toBe("你好");
+    expect(container.textContent).toContain(
+      "Google 翻譯（OpenAI 尚未設定金鑰）"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("shows no service line in the simple style otherwise", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+
+    const { container, root } = renderTranCont({ simpleStyle: true });
+    await flushEffects();
+
+    expect(container.textContent).not.toContain("Google 翻譯");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("drops the Google label once the switch is turned off", async () => {
+    apiTranslate.mockResolvedValueOnce(fallbackResult());
+    const { container, root } = renderTranCont();
+    await flushEffects();
+    expect(container.textContent).toContain("Google 翻譯");
+
+    mockSetting = { fallbackOnMissingKey: false };
+    apiTranslate.mockRejectedValueOnce(new Error("401 missing key"));
+    act(() => {
+      root.render(
+        <TranCont
+          text="hello"
+          fromLang="auto"
+          toLang="zh-CN"
+          apiSlug="openai"
+          transApis={[baseApiSetting]}
+        />
+      );
+    });
+    await flushEffects();
+
+    expect(apiTranslate.mock.calls[1][0].fallbackOnMissingKey).toBe(false);
+    expect(container.textContent).toContain("401 missing key");
+    expect(container.textContent).toContain("translated_text · OpenAI");
+    expect(container.textContent).not.toContain("Google 翻譯");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test.each([
+    ["an old setting without the switch", {}, true],
+    ["the switch on", { fallbackOnMissingKey: true }, true],
+    ["the switch off", { fallbackOnMissingKey: false }, false],
+  ])(
+    "passes the user's choice to apiTranslate with %s",
+    async (_, setting, expected) => {
+      mockSetting = setting;
+      apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+
+      const { root } = renderTranCont();
+      await flushEffects();
+
+      expect(apiTranslate.mock.calls[0][0].fallbackOnMissingKey).toBe(expected);
+
+      act(() => {
+        root.unmount();
+      });
+    }
+  );
 });

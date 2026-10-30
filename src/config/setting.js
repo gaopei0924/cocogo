@@ -279,4 +279,18 @@ export const DEFAULT_SETTING = {
   logLevel: LogLevel.INFO.value, // 扩展运行时的全局调试日志级别
   rootMargin: 500, // 滚动翻译机制触发时，段落距离屏幕视口边界的触发高度 (px)
   customStyles: DEFAULT_CUSTOM_STYLES, // 用于个性化译文表现的自定义 CSS 样式规则列表
+  // 選用的服務（OpenAI、Claude、DeepL…）還沒填金鑰時，是否改用免金鑰的 Google 翻譯。
+  // 預設開啟讓新安裝開箱就能翻；輸入框翻譯一律不備援，見 libs/inputTranslate.js
+  fallbackOnMissingKey: true,
 };
+
+/**
+ * 是否允許「沒有金鑰時改用 Google 翻譯」。
+ * 舊版存下的設定沒有這個欄位，視同開啟（與 DEFAULT_SETTING 一致）；只有明確關閉才停用。
+ * 字幕設定物件也帶著同名欄位，可以直接傳進來。
+ *
+ * @param {{fallbackOnMissingKey?: boolean}|null|undefined} setting 全域設定或帶有該欄位的設定物件
+ * @returns {boolean}
+ */
+export const isKeyFallbackEnabled = (setting) =>
+  setting?.fallbackOnMissingKey !== false;

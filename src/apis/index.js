@@ -39,6 +39,7 @@ import { getDocInfo } from "../libs/docInfo";
 import {
   adaptFallbackParams,
   adaptFallbackResult,
+  markKeyFallbackResult,
   resolveKeyFallbackSetting,
 } from "./keyFallback";
 import { TEXT_FORMAT_TEXT, TEXT_FORMATS } from "./textFormat";
@@ -720,9 +721,11 @@ const translateWithApi = async ({
  * @param {boolean} params.useCache 是否应用本地请求缓存 (默认 true)
  * @param {boolean} params.usePool 是否应用限制连接池 (默认 true)
  * @param {AbortSignal} params.signal AbortController 传导的取消控制信号
- * @param {boolean} params.fallbackOnMissingKey 選用的服務缺少 API 金鑰時改用免金鑰的預設服務（預設 true；設定頁的測試按鈕應關閉）
+ * @param {boolean} params.fallbackOnMissingKey 選用的服務缺少 API 金鑰時改用免金鑰的預設服務
+ *   （預設 true；呼叫端應傳入 isKeyFallbackEnabled(setting)，設定頁的測試按鈕與輸入框翻譯一律關閉）
  * @param {string} params.textFormat text 的格式：純文字 "text"（預設）或整頁翻譯序列化後的 "html"，決定改用備援服務時要不要跳脫 HTML
- * @returns {Promise<Object>} 最终解析出的翻译响应数据 (trText, srLang, srCode, isSame)
+ * @returns {Promise<Object>} 最终解析出的翻译响应数据 (trText, srLang, srCode, isSame)；
+ *   改用備援服務時另有 keyFallback: { fromApiSlug, fromApiName, apiSlug, apiName }（見 markKeyFallbackResult）
  */
 export const apiTranslate = async ({
   fallbackOnMissingKey = true,
@@ -745,7 +748,12 @@ export const apiTranslate = async ({
   const result = await translateWithApi(
     adaptFallbackParams(params, fallbackSetting, textFormat)
   );
-  return adaptFallbackResult(result, fallbackSetting, textFormat);
+  // 附上實際翻譯的服務，讓介面告訴使用者文字其實送到了哪裡（快取只存譯文，不受影響）
+  return markKeyFallbackResult(
+    adaptFallbackResult(result, fallbackSetting, textFormat),
+    apiSetting,
+    fallbackSetting
+  );
 };
 
 /**

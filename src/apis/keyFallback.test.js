@@ -8,6 +8,7 @@ import {
   adaptFallbackParams,
   adaptFallbackResult,
   hasApiKey,
+  markKeyFallbackResult,
   needsKeyFallback,
   resolveKeyFallbackSetting,
 } from "./keyFallback";
@@ -215,6 +216,49 @@ describe("resolveKeyFallbackSetting", () => {
 
     expect(kissLog).toHaveBeenCalledTimes(1);
     expect(kissLog.mock.calls[0][0]).toContain("claude_nokey_once");
+  });
+});
+
+// 劃詞翻譯框要標出實際翻譯的服務，否則使用者不知道文字其實送到了 Google
+describe("markKeyFallbackResult", () => {
+  const selected = builtin(OPT_TRANS_OPENAI, {
+    apiSlug: "openai_work",
+    apiName: "公司 OpenAI",
+    key: "",
+  });
+
+  test("records the service the user picked and the one that translated", () => {
+    const result = Object.freeze({
+      trText: "你好",
+      srLang: "en",
+      isSame: false,
+    });
+
+    expect(
+      markKeyFallbackResult(result, selected, DEFAULT_API_SETTING)
+    ).toEqual({
+      trText: "你好",
+      srLang: "en",
+      isSame: false,
+      keyFallback: {
+        fromApiSlug: "openai_work",
+        fromApiName: "公司 OpenAI",
+        apiSlug: DEFAULT_API_SETTING.apiSlug,
+        apiName: DEFAULT_API_SETTING.apiName,
+      },
+    });
+    expect(result).not.toHaveProperty("keyFallback");
+  });
+
+  test("uses the slug when a service has no display name", () => {
+    const marked = markKeyFallbackResult(
+      { trText: "x" },
+      { ...selected, apiName: "  " },
+      { ...DEFAULT_API_SETTING, apiName: "" }
+    );
+
+    expect(marked.keyFallback.fromApiName).toBe("openai_work");
+    expect(marked.keyFallback.apiName).toBe(DEFAULT_API_SETTING.apiSlug);
   });
 });
 

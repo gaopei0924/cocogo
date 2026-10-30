@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTING,
   DEFAULT_SUBTITLE_SETTING,
   DEFAULT_TRANBOX_SETTING,
+  isKeyFallbackEnabled,
 } from "./setting";
 import { BRAND_COLOR, SURFACE_DARK } from "./brand";
 
@@ -58,5 +59,24 @@ describe("新安裝的預設設定", () => {
     expect(DEFAULT_MOUSE_HOVER_SETTING.bubbleStyle).toBe(
       DEFAULT_MOUSE_HOVER_BUBBLE_STYLE
     );
+  });
+});
+
+// 沒有金鑰時改用 Google 翻譯：新安裝預設開著，開箱就能翻；使用者可以在基本設定關掉
+describe("沒有金鑰時的備援開關", () => {
+  test("新安裝預設開啟", () => {
+    expect(DEFAULT_SETTING.fallbackOnMissingKey).toBe(true);
+    expect(isKeyFallbackEnabled(DEFAULT_SETTING)).toBe(true);
+  });
+
+  test("舊設定沒有這個欄位時視同開啟", () => {
+    expect(isKeyFallbackEnabled({})).toBe(true);
+    expect(isKeyFallbackEnabled(undefined)).toBe(true);
+    expect(isKeyFallbackEnabled(null)).toBe(true);
+  });
+
+  test("明確關閉時才停用", () => {
+    expect(isKeyFallbackEnabled({ fallbackOnMissingKey: false })).toBe(false);
+    expect(isKeyFallbackEnabled({ fallbackOnMissingKey: true })).toBe(true);
   });
 });

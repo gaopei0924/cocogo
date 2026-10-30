@@ -1,7 +1,10 @@
 import { YouTubeInitializer } from "./YouTubeCaptionProvider.js";
 import { isMatch } from "../libs/utils.js";
 import { DEFAULT_API_SETTING } from "../config/api.js";
-import { DEFAULT_SUBTITLE_SETTING } from "../config/setting.js";
+import {
+  DEFAULT_SUBTITLE_SETTING,
+  isKeyFallbackEnabled,
+} from "../config/setting.js";
 import { logger } from "../libs/log.js";
 import { injectJs, INJECTOR } from "../injectors/index.js";
 
@@ -54,6 +57,8 @@ export function runSubtitle({ href, setting }) {
         transApis,
         prompts: setting.prompts,
         uiLang: setting.uiLang,
+        // 字幕逐句翻譯也要跟著「沒有金鑰時改用 Google 翻譯」的開關
+        fallbackOnMissingKey: isKeyFallbackEnabled(setting),
       });
     }
   } catch (err) {

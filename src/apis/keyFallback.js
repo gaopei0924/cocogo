@@ -172,3 +172,24 @@ export const adaptFallbackResult = (
   needsPlainTextConversion(fallbackSetting, textFormat)
     ? { ...result, trText: decodeText(result.trText) }
     : result;
+
+const displayName = ({ apiName, apiSlug }) => trimText(apiName) || apiSlug;
+
+/**
+ * 在備援服務的翻譯結果附上 keyFallback：使用者選的服務與實際翻譯的服務，
+ * 讓劃詞翻譯框標出「Google 翻譯（OpenAI 尚未設定金鑰）」。只在每次呼叫時附上，不寫進翻譯快取。
+ *
+ * @param {Object} result apiTranslate 的結果（不會被修改）
+ * @param {Object} apiSetting 使用者選用的翻譯服務設定
+ * @param {Object} fallbackSetting 實際翻譯的備援服務設定
+ * @returns {Object} 新的結果物件，多了 keyFallback: { fromApiSlug, fromApiName, apiSlug, apiName }
+ */
+export const markKeyFallbackResult = (result, apiSetting, fallbackSetting) => ({
+  ...result,
+  keyFallback: {
+    fromApiSlug: apiSetting.apiSlug,
+    fromApiName: displayName(apiSetting),
+    apiSlug: fallbackSetting.apiSlug,
+    apiName: displayName(fallbackSetting),
+  },
+});

@@ -665,6 +665,70 @@ describe("apiTranslate without an API key", () => {
     }
   );
 
+  // 劃詞翻譯框靠這個欄位標出實際翻譯的服務；快取只存譯文，不存這個說明
+  test("tells the caller which service actually translated", async () => {
+    const result = await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi({ apiName: "My OpenAI" }),
+    });
+
+    expect(result.keyFallback).toEqual({
+      fromApiSlug: "openai_keyless",
+      fromApiName: "My OpenAI",
+      apiSlug: DEFAULT_API_SETTING.apiSlug,
+      apiName: DEFAULT_API_SETTING.apiName,
+    });
+    const [, , cached] = putHttpCachePolyfill.mock.calls[0];
+    expect(cached).not.toHaveProperty("keyFallback");
+  });
+
+  test("still reports the fallback when the translation comes from the cache", async () => {
+    const cached = Object.freeze({
+      trText: "快取&lt;譯文",
+      srLang: "en",
+      srCode: "",
+      isSame: false,
+    });
+    getHttpCachePolyfill.mockResolvedValueOnce(cached);
+
+    const result = await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi(),
+    });
+
+    expect(addTask).not.toHaveBeenCalled();
+    expect(result.trText).toBe("快取<譯文");
+    expect(result.keyFallback.apiSlug).toBe(DEFAULT_API_SETTING.apiSlug);
+    expect(cached).not.toHaveProperty("keyFallback");
+  });
+
+  test("leaves results from the chosen service unmarked", async () => {
+    addTask.mockResolvedValueOnce(["譯文", ""]);
+
+    const withKey = await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi({ key: "sk-test" }),
+      useCache: false,
+    });
+    const optedOut = await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi(),
+      useCache: false,
+      fallbackOnMissingKey: false,
+    });
+
+    expect(withKey).not.toHaveProperty("keyFallback");
+    expect(optedOut).not.toHaveProperty("keyFallback");
+  });
+
   test("keeps using a service that has a key", async () => {
     addTask.mockResolvedValueOnce(["譯文", ""]);
 

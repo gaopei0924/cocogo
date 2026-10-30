@@ -4465,6 +4465,29 @@ export const I18N = {
     ja: `置き換える`,
     ko: `바꾸기`,
   },
+  // ---- fix/fallback ----
+  // 備援服務固定是 Google 2（config/api.js 的 DEFAULT_API_TYPE），所以文案直接寫 Google 翻譯
+  key_fallback_service: {
+    zh: `Google 翻译（{name} 尚未设置密钥）`,
+    en: `Google Translate ({name} has no API key yet)`,
+    zh_TW: `Google 翻譯（{name} 尚未設定金鑰）`,
+    ja: `Google 翻訳（{name} の API キーが未設定）`,
+    ko: `Google 번역 ({name} API 키 미설정)`,
+  },
+  key_fallback_switch: {
+    zh: `没有 API 密钥时改用 Google 翻译`,
+    en: `Use Google Translate when a service has no API key`,
+    zh_TW: `沒有 API 金鑰時改用 Google 翻譯`,
+    ja: `API キーが未設定のときは Google 翻訳を使う`,
+    ko: `API 키가 없으면 Google 번역 사용`,
+  },
+  key_fallback_switch_helper: {
+    zh: `选用的翻译服务（例如 OpenAI、Claude、DeepL）还没填写 API 密钥时，要翻译的文字会改为发送到 Google 的免费机器翻译，翻译框会标出实际翻译的服务。关闭后，没有密钥的服务会直接显示错误，不会把文字改发给 Google。输入框翻译始终不会改用 Google 翻译。`,
+    en: `When the service you picked (such as OpenAI, Claude or DeepL) has no API key yet, the text is sent to Google's free machine translation instead, and the translation box shows which service actually translated it. Turn this off to show an error for services without a key instead of sending the text to Google. Input box translation never switches to Google Translate.`,
+    zh_TW: `選用的翻譯服務（例如 OpenAI、Claude、DeepL）還沒填 API 金鑰時，要翻譯的文字會改送到 Google 的免費機器翻譯，翻譯框會標出實際翻譯的服務。關閉後，沒有金鑰的服務會直接顯示錯誤，不會把文字改送給 Google。輸入框翻譯一律不會改用 Google 翻譯。`,
+    ja: `選んだ翻訳サービス（OpenAI、Claude、DeepL など）に API キーが未設定のとき、翻訳するテキストは Google の無料機械翻訳に送られ、翻訳ポップアップには実際に翻訳したサービスが表示されます。オフにすると、キーのないサービスはエラーを表示し、テキストを Google に送りません。入力ボックス翻訳では Google 翻訳に切り替えません。`,
+    ko: `선택한 번역 서비스(예: OpenAI, Claude, DeepL)에 API 키가 없으면 번역할 텍스트를 Google 무료 기계 번역으로 보내고, 번역창에 실제로 번역한 서비스를 표시합니다. 끄면 키가 없는 서비스는 오류를 표시하고 텍스트를 Google로 보내지 않습니다. 입력창 번역은 Google 번역으로 바꾸지 않습니다.`,
+  },
 };
 
 /**
