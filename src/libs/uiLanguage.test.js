@@ -1,9 +1,11 @@
 import {
   DEFAULT_UI_LANG,
   applyDocumentLang,
+  joinSentences,
   mapBrowserLangToUiLang,
   resolveI18nText,
   toDocumentLang,
+  usesFullwidthPunctuation,
 } from "./uiLanguage";
 
 describe("uiLanguage", () => {
@@ -135,5 +137,48 @@ describe("resolveI18nText", () => {
     expect(resolveI18nText(messages, "ja", "missing", "預設")).toBe("預設");
     expect(resolveI18nText(messages, "ja", "missing")).toBe("");
     expect(resolveI18nText(undefined, "ja", "full", "預設")).toBe("預設");
+  });
+});
+
+describe("fullwidth punctuation and sentence joining", () => {
+  test.each([
+    ["zh_TW", true],
+    ["zh", true],
+    ["ja", true],
+    ["en", false],
+    ["ko", false],
+  ])("%s uses fullwidth punctuation: %s", (uiLang, expected) => {
+    expect(usesFullwidthPunctuation(uiLang)).toBe(expected);
+  });
+
+  // 不認得的語言代碼會顯示 zh_TW 文案（見 resolveI18nText），標點也要跟著用全形
+  test.each([undefined, "", "fr"])(
+    "an unknown language %p follows the zh_TW fallback text",
+    (uiLang) => {
+      expect(usesFullwidthPunctuation(uiLang)).toBe(true);
+    }
+  );
+
+  test("Chinese and Japanese sentences are joined without a space", () => {
+    expect(joinSentences(["已匯入設定。", "請重新填寫。"], "zh_TW")).toBe(
+      "已匯入設定。請重新填寫。"
+    );
+    expect(
+      joinSentences(["インポートしました。", "再入力してください。"], "ja")
+    ).toBe("インポートしました。再入力してください。");
+  });
+
+  test("other languages put one space between sentences", () => {
+    expect(joinSentences(["Imported.", "Enter it again."], "en")).toBe(
+      "Imported. Enter it again."
+    );
+    expect(joinSentences(["가져왔습니다.", "다시 입력하세요."], "ko")).toBe(
+      "가져왔습니다. 다시 입력하세요."
+    );
+  });
+
+  test("a single sentence is returned as is", () => {
+    expect(joinSentences(["Imported."], "en")).toBe("Imported.");
+    expect(joinSentences([], "zh_TW")).toBe("");
   });
 });

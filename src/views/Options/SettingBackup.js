@@ -10,6 +10,7 @@ import { useI18n } from "../../hooks/I18n";
 import { useAlert } from "../../hooks/Alert";
 import { useConfirm } from "../../hooks/Confirm";
 import { kissLog } from "../../libs/log";
+import { joinSentences } from "../../libs/uiLanguage";
 import {
   parseSettingImport,
   prepareSettingImport,
@@ -78,8 +79,9 @@ export default function SettingBackup() {
       return;
     }
     alert.warning(
-      [i18n("import_setting_success"), ...notices].join(
-        i18n("import_setting_sentence_separator")
+      joinSentences(
+        [i18n("import_setting_success"), ...notices],
+        setting?.uiLang
       )
     );
   };

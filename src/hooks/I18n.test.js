@@ -32,6 +32,11 @@ describe("withShortcutHint", () => {
     expect(withShortcutHint(label, "Alt+Q", uiLang)).toBe(expected);
   });
 
+  // 不認得的語言會顯示 zh_TW 文案，括號跟著文案用全形
+  test("an unknown UI language uses the brackets of its zh_TW fallback text", () => {
+    expect(withShortcutHint("翻譯", "Alt+Q", "fr")).toBe("翻譯（Alt+Q）");
+  });
+
   test("returns the bare label when no shortcut is assigned", () => {
     expect(withShortcutHint("翻譯", "", "zh_TW")).toBe("翻譯");
     expect(withShortcutHint("翻譯", undefined, "zh_TW")).toBe("翻譯");

@@ -7,7 +7,6 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 // 需要代入參數或分隔符號的文案給可辨識的替身，其餘直接回傳鍵名
 const mockMessages = {
   import_setting_list_separator: ", ",
-  import_setting_sentence_separator: " | ",
   import_setting_hooks_removed: "hooks-removed[{0}]",
   import_setting_keys_not_restored: "keys-not-restored[{0}]",
 };
@@ -103,7 +102,7 @@ async function clickIncludeKeys() {
 
 describe("SettingBackup", () => {
   beforeEach(() => {
-    mockSetting = { uiLang: "zh_TW", transApis: [OPENAI] };
+    mockSetting = { uiLang: "en", transApis: [OPENAI] };
     mockDownloadProps = null;
     mockUploadProps = null;
     mockConfirm.mockReset();
@@ -217,7 +216,7 @@ describe("SettingBackup", () => {
     expect(JSON.stringify(next.transApis)).not.toMatch(/secret/);
     expect(mockAlert.success).not.toHaveBeenCalled();
     expect(mockAlert.warning).toHaveBeenCalledWith(
-      "import_setting_success | keys-not-restored[OpenAI]"
+      "import_setting_success keys-not-restored[OpenAI]"
     );
   });
 
@@ -238,12 +237,13 @@ describe("SettingBackup", () => {
     const next = appliedUpdate();
     expect(next.transApis[0]).toEqual({ ...OPENAI, reqHook: "" });
     expect(mockAlert.warning).toHaveBeenCalledWith(
-      "import_setting_success | hooks-removed[OpenAI]"
+      "import_setting_success hooks-removed[OpenAI]"
     );
   });
 
   test("lists each affected API once, with a bounded, plain-text name", () => {
     mockSetting = {
+      uiLang: "en",
       transApis: [OPENAI, { ...OPENAI, apiSlug: "OpenAI_2", apiName: "" }],
     };
     renderBackup();
@@ -271,7 +271,7 @@ describe("SettingBackup", () => {
 
     const [message] = mockAlert.warning.mock.calls[0];
     expect(message).toBe(
-      `import_setting_success | keys-not-restored[${"x".repeat(40)}…, OpenAI_2]`
+      `import_setting_success keys-not-restored[${"x".repeat(40)}…, OpenAI_2]`
     );
   });
 

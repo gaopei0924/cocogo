@@ -4076,13 +4076,6 @@ export const I18N = {
     ja: `、`,
     ko: `, `,
   },
-  import_setting_sentence_separator: {
-    zh: ``,
-    en: ` `,
-    zh_TW: ``,
-    ja: ``,
-    ko: ` `,
-  },
   // ---- pkg/theme ----
   cocogo_reading: {
     zh: `阅读（推荐）`,

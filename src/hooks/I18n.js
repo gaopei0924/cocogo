@@ -2,10 +2,11 @@ import { useEffect } from "react";
 import { useSetting } from "./Setting";
 import { I18N, URL_RAW_PREFIX } from "../config";
 import { useGet } from "./Fetch";
-import { applyDocumentLang, resolveI18nText } from "../libs/uiLanguage";
-
-// 中日文介面用全形括號，其他語言用半形括號加空格
-const FULLWIDTH_BRACKET_LANGS = new Set(["zh", "zh_TW", "ja"]);
+import {
+  applyDocumentLang,
+  resolveI18nText,
+  usesFullwidthPunctuation,
+} from "../libs/uiLanguage";
 
 /**
  * 取得多語言文字的工具函式（缺字時的備援規則見 libs/uiLanguage.js 的 resolveI18nText）
@@ -19,6 +20,7 @@ export const getI18n = (uiLang, key, defaultText = "") =>
 
 /**
  * 在標籤後面加上快捷鍵提示，例如「翻譯（Alt+Q）」或「Translate (Alt+Q)」。
+ * 中日文介面用全形括號，其他語言用半形括號加空格（見 libs/uiLanguage.js）。
  *
  * @param {string} label 標籤文字
  * @param {string} [shortcut] 快捷鍵；沒有設定時只回傳標籤
@@ -29,7 +31,7 @@ export const withShortcutHint = (label, shortcut, uiLang) => {
   if (!shortcut) {
     return label;
   }
-  return FULLWIDTH_BRACKET_LANGS.has(uiLang)
+  return usesFullwidthPunctuation(uiLang)
     ? `${label}（${shortcut}）`
     : `${label} (${shortcut})`;
 };
