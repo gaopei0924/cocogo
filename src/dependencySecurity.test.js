@@ -2,6 +2,8 @@
 // 讀的是 pnpm-lock.yaml（實際安裝、打包進擴充功能的版本），而不是 package.json 的範圍字串，
 // 這樣其他分支合併時若把鎖定檔帶回舊版，或有人又加回整條釘死的 override，這裡會立刻變紅。
 // 底線版本依 2026-10-30 查到的 GitHub Advisory 首個修補版訂定；新公告出現時請一併調高。
+// 修補版裝不上、但確認出貨程式碼碰不到受影響功能的公告，列在 ACCEPTED_ADVISORIES，
+// 綁住目前版本並以用法守門測試把關（有人開始用到受影響的 API 就變紅）。
 //
 // 注意 webdav：webpack 依 exports 的 "browser" 條件載入 webdav/dist/web/index.js，
 // 那是 webdav 作者發佈時就打包好的單檔，裡面自帶 fast-xml-parser、minimatch 的副本。
@@ -12,8 +14,68 @@ import fs from "fs";
 import path from "path";
 
 const ROOT = path.resolve(__dirname, "..");
+const SRC = __dirname;
 
 const readRootFile = (name) => fs.readFileSync(path.join(ROOT, name), "utf8");
+
+/**
+ * 列出 src 底下所有非測試的原始碼檔（出貨的程式碼）。
+ *
+ * @param {string} dir
+ * @returns {{file: string, text: string}[]}
+ */
+const listSourceFiles = (dir) =>
+  fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return listSourceFiles(full);
+    if (!/\.jsx?$/.test(entry.name) || /\.test\.jsx?$/.test(entry.name)) {
+      return [];
+    }
+    return [
+      { file: path.relative(SRC, full), text: fs.readFileSync(full, "utf8") },
+    ];
+  });
+
+/**
+ * 找出從某個套件 import 進來的名稱。
+ *
+ * @param {string} text 原始碼
+ * @param {string[]} packages 套件名稱
+ * @returns {{defaults: string[], named: string[], namespace: boolean, required: boolean}}
+ */
+const importsFrom = (text, packages) => {
+  const from = packages
+    .map((name) => name.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&"))
+    .join("|");
+  const importRe = new RegExp(
+    `import\\s+([^;]*?)\\s+from\\s+["'](?:${from})["']`,
+    "g"
+  );
+  const clauses = [...text.matchAll(importRe)].map(([, clause]) => clause);
+  const named = clauses.flatMap((clause) => {
+    const braces = clause.match(/\{([^}]*)\}/);
+    return braces
+      ? braces[1]
+          .split(",")
+          .map((part) => part.trim().split(/\s+as\s+/)[0])
+          .filter(Boolean)
+      : [];
+  });
+  const defaults = clauses
+    .map((clause) =>
+      clause
+        .replace(/\{[^}]*\}/, "")
+        .split(",")[0]
+        .trim()
+    )
+    .filter((name) => /^[A-Za-z_$][\w$]*$/.test(name));
+  return {
+    defaults,
+    named,
+    namespace: clauses.some((clause) => /\*\s+as\s+/.test(clause)),
+    required: new RegExp(`require\\(\\s*["'](?:${from})["']`).test(text),
+  };
+};
 
 /**
  * 把 "1.2.3" 或 "1.2.3-beta.1" 轉成數字陣列，只比較主版號.次版號.修訂號。
@@ -204,7 +266,88 @@ const SECURITY_FLOORS = [
   },
 ];
 
+// 已評估、刻意接受的公告：修補版超出目前可升的範圍（或要跨主版號），而且出貨的程式碼
+// 碰不到受影響的功能。每一筆都綁住目前鎖定的版本：版本一變（升級或被別的分支帶回）就變紅，
+// 提醒重新評估、改列進 SECURITY_FLOORS；下方另有用法守門測試，有人開始用到受影響的
+// API 時也會變紅。
+const ACCEPTED_ADVISORIES = [
+  {
+    name: "decode-uri-component",
+    version: "0.4.1",
+    via: "query-string@8.2.0（宣告 ^0.4.1，修補版 0.5.0／0.5.1 超出範圍）",
+    advisories: "GHSA-qr28-fpjm-wq7f、GHSA-vcc3-ghjq-m6fr",
+    why: "解碼惡意百分比編碼字串時的阻斷服務。query-string 只有 parse／parseUrl／extract 與內部呼叫它們的 pick／exclude／stringifyUrl 會解碼，src 只用 queryString.stringify 組網址",
+  },
+  {
+    name: "react-router",
+    version: "6.30.6",
+    via: "react-router-dom@6.30.6（兩則公告都只在 7.18.0 修補，6.x 沒有修補版）",
+    advisories: "GHSA-wrjc-x8rr-h8h6、GHSA-337j-9hxr-rhxg",
+    why: "前者是 <Link>／useNavigate 帶入反斜線網址的開放重新導向，後者是 data router 在 SSR hydration 還原錯誤物件。設定頁只用宣告式 HashRouter，Link／NavLink 的 to 都是寫死的路徑，沒有 navigate()、<Navigate>、data router 或 SSR",
+  },
+];
+
 const lockedPackages = listLockedPackages(readRootFile("pnpm-lock.yaml"));
+const sourceFiles = listSourceFiles(SRC);
+
+// query-string 只允許 stringify：其餘函式（含 stringifyUrl、pick、exclude）都會走到解碼
+const QUERY_STRING_ALLOWED = new Set(["stringify"]);
+
+// react-router 白名單：宣告式 HashRouter 與固定路徑的連結元件。
+// 新增的 API 要先確認不受 ACCEPTED_ADVISORIES 裡的公告影響，再加進來
+const REACT_ROUTER_ALLOWED = new Set([
+  "HashRouter",
+  "Routes",
+  "Route",
+  "Outlet",
+  "Link",
+  "NavLink",
+  "useLocation",
+  "useMatch",
+]);
+
+const NAVIGATE_USAGE = /\bnavigate\s*\(|<Navigate\b|\buseNavigate\b/;
+
+/**
+ * 列出一個檔案裡 query-string 不在白名單內的用法。
+ *
+ * @param {{file: string, text: string}} source
+ * @returns {string[]}
+ */
+const queryStringMisuse = ({ file, text }) => {
+  const { defaults, named, namespace, required } = importsFrom(text, [
+    "query-string",
+  ]);
+  const members = defaults.flatMap((binding) =>
+    [...text.matchAll(new RegExp(`\\b${binding}\\.(\\w+)`, "g"))].map(
+      ([, member]) => member
+    )
+  );
+  return [
+    ...[...named, ...members].filter((name) => !QUERY_STRING_ALLOWED.has(name)),
+    ...(namespace ? ["import * as"] : []),
+    ...(required ? ["require()"] : []),
+  ].map((name) => `${file}: ${name}`);
+};
+
+/**
+ * 列出一個檔案從 react-router(-dom) 取用的 API 名稱。
+ *
+ * @param {{file: string, text: string}} source
+ * @returns {string[]}
+ */
+const reactRouterApis = ({ text }) => {
+  const { defaults, named, namespace, required } = importsFrom(text, [
+    "react-router-dom",
+    "react-router",
+  ]);
+  return [
+    ...named,
+    ...defaults.map(() => "default"),
+    ...(namespace ? ["import * as"] : []),
+    ...(required ? ["require()"] : []),
+  ];
+};
 
 const copiesOf = ({ name, major }) =>
   lockedPackages.filter(
@@ -263,5 +406,102 @@ describe("依賴安全底線", () => {
         parseVersion(pinned.replace(/^[^\d]*/, ""))[0]
       ).toBeGreaterThanOrEqual(5);
     }
+  });
+});
+
+describe("刻意接受的公告", () => {
+  test.each(ACCEPTED_ADVISORIES)(
+    "$name 只鎖在已評估的 $version（$advisories）",
+    (accepted) => {
+      const versions = copiesOf(accepted).map((pkg) => pkg.version);
+      // 版本變了就重新評估：已升到修補版請移除這筆、改列 SECURITY_FLOORS
+      expect(versions.length).toBeGreaterThan(0);
+      expect([...new Set(versions)]).toEqual([accepted.version]);
+    }
+  );
+
+  // decode-uri-component 只會被 query-string 的解析函式呼叫
+  test("src 只用 query-string 的 stringify，不用任何會解碼的函式", () => {
+    expect(sourceFiles.flatMap(queryStringMisuse)).toEqual([]);
+    // 確認守門測試真的有檢查到東西
+    expect(
+      sourceFiles.some(({ text }) => /from\s+["']query-string["']/.test(text))
+    ).toBe(true);
+  });
+
+  test("src 沒有用到 parse、parseUrl、extract 解析網址參數", () => {
+    const offenders = sourceFiles
+      .filter(({ text }) =>
+        /\bqueryString\.(parse|parseUrl|extract)\b|import\s*\{[^}]*\b(parse|parseUrl|extract)\b[^}]*\}\s*from\s*["']query-string["']/.test(
+          text
+        )
+      )
+      .map(({ file }) => file);
+    expect(offenders).toEqual([]);
+  });
+
+  // react-router 兩則公告分別需要 navigate／Link 帶入不可信的網址、或 data router 的 SSR hydration
+  test("src 沒有 navigate()、<Navigate> 或 useNavigate", () => {
+    const offenders = sourceFiles
+      .filter(({ text }) => NAVIGATE_USAGE.test(text))
+      .map(({ file }) => file);
+    expect(offenders).toEqual([]);
+  });
+
+  test("react-router 只用宣告式 HashRouter 與固定路徑的連結元件", () => {
+    const used = sourceFiles.flatMap((source) =>
+      reactRouterApis(source).map((name) => `${source.file}: ${name}`)
+    );
+    expect(
+      used.filter((entry) => !REACT_ROUTER_ALLOWED.has(entry.split(": ")[1]))
+    ).toEqual([]);
+    expect(used.some((entry) => entry.endsWith(": HashRouter"))).toBe(true);
+  });
+
+  // 守門測試本身要認得出違規寫法，否則永遠是綠的
+  describe("守門測試認得出違規寫法", () => {
+    const fixture = (text) => ({ file: "fixture.js", text });
+
+    test("query-string：預設匯入的 parse、具名匯入的 parseUrl、namespace 與 require", () => {
+      expect(
+        queryStringMisuse(
+          fixture(
+            'import qs from "query-string";\nqs.stringify(a);\nqs.parse(location.search);'
+          )
+        )
+      ).toEqual(["fixture.js: parse"]);
+      expect(
+        queryStringMisuse(
+          fixture('import { stringify, parseUrl as p } from "query-string";')
+        )
+      ).toEqual(["fixture.js: parseUrl"]);
+      expect(
+        queryStringMisuse(fixture('import * as qs from "query-string";'))
+      ).toEqual(["fixture.js: import * as"]);
+      expect(
+        queryStringMisuse(fixture('const qs = require("query-string");'))
+      ).toEqual(["fixture.js: require()"]);
+      expect(
+        queryStringMisuse(
+          fixture(
+            'import queryString from "query-string";\nqueryString.stringify(a);'
+          )
+        )
+      ).toEqual([]);
+    });
+
+    test("react-router：navigate、<Navigate> 與白名單外的 API", () => {
+      expect(NAVIGATE_USAGE.test("const go = useNavigate();")).toBe(true);
+      expect(NAVIGATE_USAGE.test("navigate(userInput)")).toBe(true);
+      expect(NAVIGATE_USAGE.test('<Navigate to="/x" />')).toBe(true);
+      expect(NAVIGATE_USAGE.test("window.navigator.clipboard")).toBe(false);
+      expect(
+        reactRouterApis(
+          fixture(
+            'import { createBrowserRouter, Link as RouterLink } from "react-router-dom";'
+          )
+        )
+      ).toEqual(["createBrowserRouter", "Link"]);
+    });
   });
 });
