@@ -2,7 +2,7 @@ import { logger } from "../libs/log.js";
 import { apiSubtitle, apiSummarizeContext } from "../apis/index.js";
 import { BilingualSubtitleManager } from "./BilingualSubtitleManager.js";
 import { YouTubeSubtitleList } from "./YouTubeSubtitleList.js";
-import { MSG_XHR_DATA_YOUTUBE, API_SPE_TYPES } from "../config";
+import { API_SPE_TYPES } from "../config";
 import { downloadBlobFile } from "../libs/utils.js";
 import { newI18n } from "../config";
 import { DEFAULT_UI_LANG } from "../libs/uiLanguage.js";
@@ -18,6 +18,7 @@ import {
   isSameLang,
 } from "./youtubeCaptionTracks.js";
 import { eventsToSubtitles } from "./youtubeAiSegmentation.js";
+import { parseTimedTextMessage } from "./youtubeMessages.js";
 import {
   builtinSegment,
   formatSubtitles,
@@ -142,12 +143,12 @@ class YouTubeCaptionProvider {
    * @returns {void}
    */
   initialize() {
+    // 🔒 只收同一個視窗、格式正確的攔截資料；網頁仍能偽造同視窗訊息，
+    //    殘留風險與影響範圍見 youtubeMessages.js
     window.addEventListener("message", (event) => {
-      if (event.data?.type === MSG_XHR_DATA_YOUTUBE) {
-        const { url, response } = event.data;
-        if (url && response) {
-          this.#handleInterceptedRequest(url, response);
-        }
+      const message = parseTimedTextMessage(event);
+      if (message) {
+        this.#handleInterceptedRequest(message.url, message.response);
       }
     });
 

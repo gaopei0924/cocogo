@@ -10,6 +10,7 @@ import {
 } from "./wordHover.js";
 import { alpha, darken } from "@mui/material/styles";
 import { BRAND_COLOR, BRAND_COLOR_STRONG } from "../config/brand";
+import { parseJumpMessage } from "./youtubeMessages.js";
 
 // 字幕清單面板的主題變數。強調色一律取自品牌色票：
 // 亮色用 BRAND_COLOR_STRONG（白底 5.36:1），暗色用 BRAND_COLOR（深底約 5.1:1），都過 WCAG AA。
@@ -134,10 +135,14 @@ export class YouTubeSubtitleList {
   /**
    * 响应外部页面发送的跳转消息，例如从生词本链接跳回视频对应时间点。
    * 使用具名 handler 是为了 destroy 时可以准确 removeEventListener，避免匿名函数残留。
+   *
+   * 🔒 只收同一個視窗送出、time 為合理毫秒數的訊息（見 youtubeMessages.js）。
+   * 網頁腳本仍能送出同視窗訊息讓影片跳轉，影響只限 youtube.com 的播放位置。
    */
   handleJumpMessage(event) {
-    if (event.data && event.data.type === "KISS_TRANSLATOR_JUMP_TO_TIME") {
-      this.jumpToTime(event.data.time);
+    const message = parseJumpMessage(event);
+    if (message) {
+      this.jumpToTime(message.time);
     }
   }
 

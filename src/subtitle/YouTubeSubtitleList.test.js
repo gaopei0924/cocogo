@@ -237,6 +237,54 @@ describe("YouTubeSubtitleList", () => {
     await Promise.resolve();
     manager.destroy();
   });
+  describe("jump-to-time window messages", () => {
+    const jumpEvent = (data, source = window) =>
+      new MessageEvent("message", { data, source });
+    const jump = (time) => ({ type: "KISS_TRANSLATOR_JUMP_TO_TIME", time });
+
+    test("a same-window jump message seeks the video", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+
+      window.dispatchEvent(jumpEvent(jump(12000)));
+
+      expect(videoEl.currentTime).toBe(12);
+      manager.destroy();
+    });
+
+    test("jump messages from another window are ignored", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+      const frame = document.createElement("iframe");
+      document.body.appendChild(frame);
+
+      window.dispatchEvent(jumpEvent(jump(12000), frame.contentWindow));
+      window.dispatchEvent(jumpEvent(jump(12000), null));
+
+      expect(videoEl.currentTime).toBe(0);
+      expect(videoEl.play).not.toHaveBeenCalled();
+      manager.destroy();
+    });
+
+    test("malformed jump messages are ignored", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+
+      [
+        jump("12000"),
+        jump(-5000),
+        jump(Number.MAX_SAFE_INTEGER),
+        { type: "KISS_TRANSLATOR_JUMP_TO_TIME" },
+        "KISS_TRANSLATOR_JUMP_TO_TIME",
+        null,
+      ].forEach((data) => window.dispatchEvent(jumpEvent(data)));
+
+      expect(videoEl.currentTime).toBe(0);
+      expect(videoEl.play).not.toHaveBeenCalled();
+      manager.destroy();
+    });
+  });
+
   test("清單的譯文行改成正體、14px，兩行行高都是 1.6", async () => {
     const videoEl = createVideoElement();
     const manager = new YouTubeSubtitleList(videoEl);
