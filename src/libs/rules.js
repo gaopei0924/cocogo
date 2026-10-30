@@ -18,19 +18,59 @@ import { getRulesWithDefault, setRules, getDisabledSubRules } from "./storage";
 import { trySyncRulesPolyfill } from "./syncPolyfill";
 import { kissLog } from "./log";
 import { stripRuleScripts } from "./ruleSecurity";
+import { sanitizeRemoteCss } from "./cssSanitize";
+
+// 規則中會注入網頁的 CSS：injectCss 是整份樣式表，其餘是加在譯文或目標元素上的宣告
+const RULE_CSS_KEYS = Object.freeze([
+  "injectCss",
+  "termsStyle",
+  "highlightStyle",
+  "textExtStyle",
+  "selectStyle",
+  "parentStyle",
+  "grandStyle",
+]);
+
+// 清理後與原值不同的 CSS 欄位：[[key, 清理後的 CSS], ...]
+const unsafeCssFields = (rule) =>
+  RULE_CSS_KEYS.filter((key) => typeof rule[key] === "string" && rule[key])
+    .map((key) => [key, sanitizeRemoteCss(rule[key])])
+    .filter(([key, css]) => css !== rule[key]);
 
 /**
- * 剝除遠端訂閱規則中的可執行腳本欄位。
+ * 移除遠端規則 CSS 中會載入外部資源的寫法（url()、@import 等，見 libs/cssSanitize.js）。
+ * 版面修正這類單純的宣告照常保留，預設訂閱規則的 injectCss 就是這種用法。
+ * @param {object|null|undefined} rule
+ * @returns {object|null|undefined} 有變動時回傳新物件，否則回傳原引用
+ */
+const stripRuleCssResources = (rule) => {
+  if (!rule || typeof rule !== "object") {
+    return rule;
+  }
+  const fields = unsafeCssFields(rule);
+  if (fields.length === 0) {
+    return rule;
+  }
+  kissLog(
+    "remote rule: removed external resources from CSS",
+    fields.map(([key]) => key)
+  );
+  return { ...rule, ...Object.fromEntries(fields) };
+};
+
+/**
+ * 清理遠端訂閱規則：剝除可執行腳本欄位，並讓 CSS 不能載入或外送任何資源。
  *
- * 安全邊界：只信任使用者本機輸入的個人規則可攜帶腳本；任何經由網路取得的規則
+ * 安全邊界：只信任使用者本機輸入的個人規則可攜帶腳本與任意 CSS；任何經由網路取得的規則
  * 一律視為不可信資料。同時滿足 Chrome MV3 對「以直譯器執行遠端取得指令」的禁止規定。
- * 欄位清單統一定義於 libs/ruleSecurity.js。
+ * 腳本欄位清單統一定義於 libs/ruleSecurity.js。
+ * CSS 不能執行程式碼，但 url() 搭配屬性選擇器能把頁面內容送出去，所以只拿掉外部資源。
  *
  * @param {object|null} rule 由遠端訂閱來源取得並比對成功的規則物件
- * @returns {object|null} 已剝除腳本欄位的規則物件（不變更傳入物件）
+ * @returns {object|null} 清理後的規則物件（不變更傳入物件）
  */
 export function sanitizeRemoteRule(rule) {
-  return stripRuleScripts(rule);
+  return stripRuleCssResources(stripRuleScripts(rule));
 }
 
 /**
