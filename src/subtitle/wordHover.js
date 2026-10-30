@@ -1,6 +1,7 @@
 import { apiMicrosoftDict } from "../apis/index.js";
 import { logger } from "../libs/log.js";
 import { trustedTypesHelper } from "../libs/trustedTypes.js";
+import { BRAND_COLOR } from "../config/brand.js";
 
 /**
  * 动态向网页 document.head 中注入生词 hover 及详情气泡弹窗所需的 CSS 样式
@@ -11,12 +12,13 @@ export const addWordHoverStyles = () => {
 
   const style = document.createElement("style");
   style.id = "kiss-word-hover-styles";
+  // 強調色取自品牌色票（取代殘留的舊淺藍）；在 90% 黑的氣泡底上對比約 4.7:1 以上，符合 AA
   style.textContent = `
     /* 鼠标 hover 的单词样式：呈现下划线，指示可点击查词 */
     .kiss-word-hover {
       cursor: pointer;
       text-decoration: underline;
-      text-decoration-color: #4fc3f7;
+      text-decoration-color: ${BRAND_COLOR};
       text-decoration-thickness: 2px;
     }
 
@@ -45,7 +47,7 @@ export const addWordHoverStyles = () => {
       margin-bottom: 8px;
       font-weight: bold;
       font-size: 16px;
-      color: #4fc3f7;
+      color: ${BRAND_COLOR};
     }
 
     /* 关闭气泡弹窗的 X 按钮 */
@@ -83,7 +85,7 @@ export const addWordHoverStyles = () => {
 
     /* 词性前缀标记（如 n. / v. 等） */
     .kiss-word-pos {
-      color: #4fc3f7;
+      color: ${BRAND_COLOR};
       font-weight: bold;
     }
 
