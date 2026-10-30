@@ -50,6 +50,7 @@ import { kissLog, logger } from "./libs/log";
 import { chromeDetect, chromeTranslate } from "./libs/builtinAI";
 import { sha256 } from "./libs/utils";
 import { DEFAULT_UI_LANG, mapBrowserLangToUiLang } from "./libs/uiLanguage";
+import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
 
 globalThis.__KISS_CONTEXT__ = "background";
 
@@ -454,6 +455,10 @@ async function getUiLanguage() {
 browser.runtime.onInstalled.addListener(async (details) => {
   const uiLang = await getUiLanguage();
   await tryInitDefaultData(uiLang);
+  if (details?.reason === "install") {
+    // 只有全新安裝才在設定頁提示填 API 金鑰；更新版本的既有使用者不打擾
+    await markApiKeyNoticePending();
+  }
   if (details?.reason === "update") {
     await runDataMigration();
   }

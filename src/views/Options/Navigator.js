@@ -1,5 +1,7 @@
 import Drawer from "@mui/material/Drawer";
 import List from "@mui/material/List";
+import ListItem from "@mui/material/ListItem";
+import ListSubheader from "@mui/material/ListSubheader";
 import ListItemButton from "@mui/material/ListItemButton";
 import ListItemIcon from "@mui/material/ListItemIcon";
 import ListItemText from "@mui/material/ListItemText";
@@ -21,16 +23,122 @@ import BugReportIcon from "@mui/icons-material/BugReport";
 import TextSnippetIcon from "@mui/icons-material/TextSnippet";
 
 /**
+ * 設定頁導覽分組。
+ *
+ * 依使用頻率排序：新手最需要的「API 設定」緊接在基本設定之後，
+ * 開發者工具與關於頁放在最後。
+ */
+export const NAV_GROUPS = [
+  {
+    id: "start",
+    label: "nav_group_start",
+    items: [
+      { id: "basic_setting", label: "basic_setting", url: "/", Icon: SettingsIcon },
+      { id: "apis_setting", label: "apis_setting", url: "/apis", Icon: ApiIcon },
+      {
+        id: "prompt_management",
+        label: "prompt_management",
+        url: "/prompts",
+        Icon: TextSnippetIcon,
+      },
+    ],
+  },
+  {
+    id: "webpage",
+    label: "nav_group_webpage",
+    items: [
+      {
+        id: "rules_setting",
+        label: "rules_setting",
+        url: "/rules",
+        Icon: DesignServicesIcon,
+      },
+      {
+        id: "styles_setting",
+        label: "styles_setting",
+        url: "/styles",
+        Icon: FormatColorText,
+      },
+    ],
+  },
+  {
+    id: "other_modes",
+    label: "nav_group_other_modes",
+    items: [
+      {
+        id: "selection_translate",
+        label: "selection_translate",
+        url: "/tranbox",
+        Icon: SelectAllIcon,
+      },
+      {
+        id: "mousehover_translate",
+        label: "mousehover_translate",
+        url: "/mousehover",
+        Icon: MouseIcon,
+      },
+      {
+        id: "input_translate",
+        label: "input_translate",
+        url: "/input",
+        Icon: InputIcon,
+      },
+      {
+        id: "subtitle_translate",
+        label: "subtitle_translate",
+        url: "/subtitle",
+        Icon: SubtitlesIcon,
+      },
+    ],
+  },
+  {
+    id: "data",
+    label: "nav_group_data",
+    items: [
+      { id: "words", label: "favorite_words", url: "/words", Icon: EventNoteIcon },
+      { id: "sync", label: "sync_setting", url: "/sync", Icon: SyncIcon },
+    ],
+  },
+  {
+    id: "more",
+    label: "nav_group_more",
+    items: [
+      {
+        id: "playground",
+        label: "nav_playground",
+        url: "/playground",
+        Icon: BugReportIcon,
+      },
+      { id: "about", label: "about", url: "/about", Icon: InfoIcon },
+    ],
+  },
+];
+
+// 分組小標：12px、次要文字色，不黏頂（避免捲動時蓋住選項）
+const SUBHEADER_SX = {
+  mt: 1,
+  fontSize: 12,
+  lineHeight: "32px",
+  color: "text.secondary",
+  bgcolor: "transparent",
+};
+
+/**
  * 单个侧边栏路由导航菜单项组件
+ *
+ * 外層包一個 <li>：每組是 <ul>，連結不能直接當 <ul> 的子元素，
+ * 否則螢幕閱讀器會把整組念成「只有 1 個項目的清單」。
  */
 function LinkItem({ label, url, icon }) {
   // 检查当前 URL 路由是否与该菜单项匹配，匹配的会被激活高亮显示
   const match = useMatch(url);
   return (
-    <ListItemButton component={NavLink} to={url} selected={!!match}>
-      <ListItemIcon>{icon}</ListItemIcon>
-      <ListItemText>{label}</ListItemText>
-    </ListItemButton>
+    <ListItem disablePadding>
+      <ListItemButton component={NavLink} to={url} selected={!!match}>
+        <ListItemIcon>{icon}</ListItemIcon>
+        <ListItemText>{label}</ListItemText>
+      </ListItemButton>
+    </ListItem>
   );
 }
 
@@ -39,90 +147,32 @@ function LinkItem({ label, url, icon }) {
  */
 export default function Navigator(props) {
   const i18n = useI18n();
-  // 选项设置页的菜单列表项配置
-  const memus = [
-    {
-      id: "basic_setting",
-      label: i18n("basic_setting"),
-      url: "/",
-      icon: <SettingsIcon />,
-    },
-    {
-      id: "rules_setting",
-      label: i18n("rules_setting"),
-      url: "/rules",
-      icon: <DesignServicesIcon />,
-    },
-    {
-      id: "apis_setting",
-      label: i18n("apis_setting"),
-      url: "/apis",
-      icon: <ApiIcon />,
-    },
-    {
-      id: "prompt_management",
-      label: i18n("prompt_management", "提示词管理"),
-      url: "/prompts",
-      icon: <TextSnippetIcon />,
-    },
-    {
-      id: "styles_setting",
-      label: i18n("styles_setting"),
-      url: "/styles",
-      icon: <FormatColorText />,
-    },
-    {
-      id: "sync",
-      label: i18n("sync_setting"),
-      url: "/sync",
-      icon: <SyncIcon />,
-    },
-    {
-      id: "input_translate",
-      label: i18n("input_translate"),
-      url: "/input",
-      icon: <InputIcon />,
-    },
-    {
-      id: "selection_translate",
-      label: i18n("selection_translate"),
-      url: "/tranbox",
-      icon: <SelectAllIcon />,
-    },
-    {
-      id: "mousehover_translate",
-      label: i18n("mousehover_translate"),
-      url: "/mousehover",
-      icon: <MouseIcon />,
-    },
-    {
-      id: "subtitle_translate",
-      label: i18n("subtitle_translate"),
-      url: "/subtitle",
-      icon: <SubtitlesIcon />,
-    },
-    {
-      id: "words",
-      label: i18n("favorite_words"),
-      url: "/words",
-      icon: <EventNoteIcon />,
-    },
-    {
-      id: "playground",
-      label: "Playground",
-      url: "/playground",
-      icon: <BugReportIcon />,
-    },
-    { id: "about", label: i18n("about"), url: "/about", icon: <InfoIcon /> },
-  ];
+
   return (
     <Drawer {...props}>
       <Toolbar variant="dense" />
-      <List component="nav">
-        {memus.map(({ id, label, url, icon }) => (
-          <LinkItem key={id} label={label} url={url} icon={icon} />
+      <nav aria-label={i18n("nav_aria_label")}>
+        {NAV_GROUPS.map((group) => (
+          <List
+            key={group.id}
+            dense
+            aria-labelledby={`nav-group-${group.id}`}
+            subheader={
+              <ListSubheader
+                id={`nav-group-${group.id}`}
+                disableSticky
+                sx={SUBHEADER_SX}
+              >
+                {i18n(group.label)}
+              </ListSubheader>
+            }
+          >
+            {group.items.map(({ id, label, url, Icon }) => (
+              <LinkItem key={id} label={i18n(label)} url={url} icon={<Icon />} />
+            ))}
+          </List>
         ))}
-      </List>
+      </nav>
     </Drawer>
   );
 }

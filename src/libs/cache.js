@@ -18,16 +18,19 @@ import { parseResponse } from "./response";
 
 /**
  * 清除翻译网络请求的本地缓存
+ * @returns {Promise<boolean>} 清除成功（或本來就沒有快取）時為 true；失敗時記錄錯誤並回傳 false
  */
 export const tryClearCaches = async () => {
   try {
     if (isExt && !isBg()) {
-      await sendBgMsg(MSG_CLEAR_CACHES);
-    } else {
-      await caches.delete(CACHE_NAME);
+      // 背景頁執行的也是這個函式，回傳值就是它清除的結果
+      return (await sendBgMsg(MSG_CLEAR_CACHES)) === true;
     }
+    await caches.delete(CACHE_NAME);
+    return true;
   } catch (err) {
     kissLog("clean caches", err);
+    return false;
   }
 };
 

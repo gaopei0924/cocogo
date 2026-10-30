@@ -31,7 +31,7 @@ function Header(props) {
         <Box sx={{ display: { sm: "none", xs: "block" } }}>
           <IconButton
             color="inherit"
-            aria-label="open drawer"
+            aria-label={i18n("options_open_navigation")}
             onClick={onDrawerToggle}
             edge="start"
           >
