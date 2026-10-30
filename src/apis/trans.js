@@ -50,7 +50,6 @@ import {
   INPUT_PLACE_CONTEXT,
   THINKING_PARAM_MAP,
 } from "../config";
-import { msAuth } from "../libs/auth";
 import { genDeeplFree } from "./deepl";
 import { genBaidu } from "./baidu";
 import { interpreter } from "../libs/interpreter";
@@ -525,20 +524,24 @@ const genGoogle2 = ({ texts, from, to, url, key }) => {
   return { url, body, headers };
 };
 
-const genMicrosoft = ({ texts, from, to, token }) => {
+// Edge 瀏覽器內部使用的公開端點（移植上游 #992）：不需取 token，body 是純字串陣列。
+// 舊的 /translate/auth 取 token 路由已回 404；這是沒有官方文件的端點，日後仍可能變動。
+const MICROSOFT_EDGE_TRANSLATE_URL =
+  "https://edge.microsoft.com/translate/translatetext";
+
+const genMicrosoft = ({ texts, from, to }) => {
   const params = queryString.stringify({
-    from,
+    // from 留空代表交給微軟自動偵測來源語言
+    from: from || "",
     to,
-    "api-version": "3.0",
+    isEnterpriseClient: false,
   });
-  const url = `https://api-edge.cognitive.microsofttranslator.com/translate?${params}`;
+  const url = `${MICROSOFT_EDGE_TRANSLATE_URL}?${params}`;
   const headers = {
     "Content-type": "application/json",
-    Authorization: `Bearer ${token}`,
   };
-  const body = texts.map((text) => ({ Text: text }));
 
-  return { url, body, headers };
+  return { url, body: texts, headers };
 };
 
 const genAzureAI = ({ texts, from, to, url, key, region }) => {
@@ -1641,14 +1644,6 @@ export async function* handleTranslate(
 
   const enableStream = useStream && API_SPE_TYPES.stream.has(apiType);
 
-  let token = "";
-  if (apiType === OPT_TRANS_MICROSOFT) {
-    token = await msAuth();
-    if (!token) {
-      throw new Error("got msauth error");
-    }
-  }
-
   const getRequest = (requestUseStream) =>
     genTransReq({
       ...apiSetting,
@@ -1660,7 +1655,6 @@ export async function* handleTranslate(
       langMap,
       glossary,
       hisMsgs,
-      token,
       useStream: requestUseStream,
       docInfo,
     });
@@ -1865,35 +1859,6 @@ async function* handleTranslateStreamInternal(
     }
   }
 }
-
-/**
- * Microsoft语言识别聚合及解析
- * @param {*} texts
- * @returns
- */
-export const handleMicrosoftLangdetect = async (texts = []) => {
-  const token = await msAuth();
-  const input =
-    "https://api-edge.cognitive.microsofttranslator.com/detect?api-version=3.0";
-  const init = {
-    headers: {
-      "Content-type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    method: "POST",
-    body: JSON.stringify(texts.map((text) => ({ Text: text }))),
-  };
-
-  const res = await fetchData(input, init, {
-    useCache: false,
-  });
-
-  if (Array.isArray(res)) {
-    return res.map((r) => r.language);
-  }
-
-  return [];
-};
 
 /**
  * 执行字幕断句与字幕翻译请求。

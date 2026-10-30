@@ -56,7 +56,6 @@ jest.mock("./trans", () => ({
   handleDict: jest.fn(),
   handleSubtitle: jest.fn(),
   handleSummarize: jest.fn(),
-  handleMicrosoftLangdetect: jest.fn(),
 }));
 
 import { apiDict, apiTranslate } from "./index";

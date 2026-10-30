@@ -23,6 +23,7 @@ import { handleTranslate } from "./trans";
 import {
   DEFAULT_API_LIST,
   OPT_TRANS_CLAUDE,
+  OPT_TRANS_MICROSOFT,
   OPT_TRANS_OPENAI,
 } from "../config";
 import { fetchData, fetchStream } from "../libs/fetch";
@@ -459,5 +460,85 @@ describe("handleTranslate Claude responses", () => {
     );
 
     expect(result).toEqual([{ id: 0, result: ["你好", "en"] }]);
+  });
+});
+
+describe("handleTranslate Microsoft Edge endpoint", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  // 舊的 /translate/auth 取 token 路由已回 404，改打免驗證的 translatetext（上游 #992）
+  test("calls translatetext without auth and sends a plain string array", async () => {
+    fetchData.mockResolvedValueOnce([
+      {
+        detectedLanguage: { language: "en", score: 0.9 },
+        translations: [{ text: "哈囉，世界", to: "zh-Hant" }],
+      },
+      {
+        detectedLanguage: { language: "en", score: 0.99 },
+        translations: [{ text: "早安", to: "zh-Hant" }],
+      },
+    ]);
+
+    const result = await collectAsyncGenerator(
+      handleTranslate(["Hello, world", "Good morning"], {
+        from: "",
+        to: "zh-Hant",
+        fromLang: "auto",
+        toLang: "zh-TW",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_MICROSOFT),
+          key: "",
+          useStream: false,
+        },
+        usePool: false,
+      })
+    );
+
+    expect(fetchData).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchData.mock.calls[0];
+    const { origin, pathname, searchParams } = new URL(url);
+    expect(`${origin}${pathname}`).toBe(
+      "https://edge.microsoft.com/translate/translatetext"
+    );
+    expect(searchParams.get("from")).toBe("");
+    expect(searchParams.get("to")).toBe("zh-Hant");
+    expect(searchParams.get("isEnterpriseClient")).toBe("false");
+    expect(init.headers.Authorization).toBeUndefined();
+    expect(JSON.parse(init.body)).toEqual(["Hello, world", "Good morning"]);
+    expect(result).toEqual([
+      { id: 0, result: ["哈囉，世界", "en"] },
+      { id: 1, result: ["早安", "en"] },
+    ]);
+  });
+
+  test("keeps an explicit source language", async () => {
+    fetchData.mockResolvedValueOnce([
+      { translations: [{ text: "你好", to: "zh-Hant" }] },
+    ]);
+
+    await collectAsyncGenerator(
+      handleTranslate(["Hello"], {
+        from: "en",
+        to: "zh-Hant",
+        fromLang: "en",
+        toLang: "zh-TW",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_MICROSOFT),
+          key: "",
+          useStream: false,
+        },
+        usePool: false,
+      })
+    );
+
+    expect(new URL(fetchData.mock.calls[0][0]).searchParams.get("from")).toBe(
+      "en"
+    );
   });
 });
