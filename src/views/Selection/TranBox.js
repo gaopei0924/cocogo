@@ -214,7 +214,8 @@ export function TranBoxHeader({
               border: `1px solid ${theme.palette.divider}`,
             }}
           >
-            <Logo size={16} />
+            {/* 右邊已經寫出品牌名，圖片設為裝飾，螢幕閱讀器才不會念兩次 */}
+            <Logo size={16} alt="" />
           </Box>
 
           <Typography
