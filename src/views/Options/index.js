@@ -3,6 +3,7 @@ import About from "./About";
 import Rules from "./Rules";
 import Setting from "./Setting";
 import Layout from "./Layout";
+import ContentShell from "./ContentShell";
 import SyncSetting from "./SyncSetting";
 import { SettingProvider } from "../../hooks/Setting";
 import ThemeProvider from "../../hooks/Theme";
@@ -30,6 +31,8 @@ import Backdrop from "@mui/material/Backdrop";
 import CircularProgress from "@mui/material/CircularProgress";
 import { kissLog } from "../../libs/log";
 import { runDataMigration } from "../../libs/storage";
+import { useDocumentLang, useLangMap } from "../../hooks/I18n";
+import { mapBrowserLangToUiLang } from "../../libs/uiLanguage";
 
 const getOptionsStartupSyncTasks = () => {
   const hashPath = window.location.hash.replace(/^#/, "") || "/";
@@ -54,9 +57,21 @@ const getOptionsStartupSyncTasks = () => {
 };
 
 /**
+ * 讓設定頁的 <html lang> 跟著使用者選的介面語言（必須放在 SettingProvider 裡面）。
+ */
+function OptionsDocumentLang() {
+  useDocumentLang();
+  return null;
+}
+
+/**
  * 选项设置中心 (Options) 根入口组件
  */
 export default function Options() {
+  // 這一層還在 SettingProvider 外面，讀不到使用者的介面語言，先依瀏覽器語系顯示
+  const startupI18n = useLangMap(
+    mapBrowserLangToUiLang(globalThis.navigator?.language)
+  );
   const [error, setError] = useState("");
   const [gmBridgeReady, setGmBridgeReady] = useState(!isGm); // 是否已建立油猴 GM 桥接，若是则允许页面其他部分访问 GM 接口
   const [syncingRequiredData, setSyncingRequiredData] = useState(true); // 是否正在同步当前页面必须的数据 (setting/rules/words)，若是则阻塞页面其他部分访问 storage 接口
@@ -157,7 +172,7 @@ export default function Options() {
     return (
       <Backdrop
         data-testid="options-sync-backdrop"
-        aria-label="syncing required data"
+        aria-label={startupI18n("options_syncing_data")}
         open
         sx={(theme) => ({
           color: "#fff",
@@ -171,6 +186,7 @@ export default function Options() {
 
   return (
     <SettingProvider context="options">
+      <OptionsDocumentLang />
       <ThemeProvider>
         <AlertProvider>
           <ConfirmProvider>
@@ -178,26 +194,29 @@ export default function Options() {
             <HashRouter>
               <Routes>
                 <Route path="/" element={<Layout />}>
-                  {/* 子页面路由注册 */}
-                  <Route index element={<Setting />} />
-                  <Route path="rules" element={<Rules />} />
-                  <Route path="styles" element={<StylesSetting />} />
-                  <Route path="input" element={<InputSetting />} />
-                  <Route path="tranbox" element={<Tranbox />} />
-                  <Route path="mousehover" element={<MouseHoverSetting />} />
-                  <Route path="subtitle" element={<SubtitleSetting />} />
-                  <Route path="apis" element={<Apis />} />
-                  <Route path="prompts" element={<Prompts />} />
-                  <Route path="sync" element={<SyncSetting />} />
-                  <Route path="words" element={<FavWords />} />
-                  <Route path="playground" element={<Playgound />} />
-                  <Route path="about" element={<About />} />
+                  {/* 內容外殼：最大寬度、首次使用引導、API 頁滿版外框 */}
+                  <Route element={<ContentShell />}>
+                    {/* 子页面路由注册 */}
+                    <Route index element={<Setting />} />
+                    <Route path="rules" element={<Rules />} />
+                    <Route path="styles" element={<StylesSetting />} />
+                    <Route path="input" element={<InputSetting />} />
+                    <Route path="tranbox" element={<Tranbox />} />
+                    <Route path="mousehover" element={<MouseHoverSetting />} />
+                    <Route path="subtitle" element={<SubtitleSetting />} />
+                    <Route path="apis" element={<Apis />} />
+                    <Route path="prompts" element={<Prompts />} />
+                    <Route path="sync" element={<SyncSetting />} />
+                    <Route path="words" element={<FavWords />} />
+                    <Route path="playground" element={<Playgound />} />
+                    <Route path="about" element={<About />} />
+                  </Route>
                 </Route>
               </Routes>
             </HashRouter>
             <Backdrop
               data-testid="options-sync-backdrop"
-              aria-label="syncing required data"
+              aria-label={startupI18n("options_syncing_data")}
               open={syncingRequiredData}
               sx={(theme) => ({
                 color: "#fff",
