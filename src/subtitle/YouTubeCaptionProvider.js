@@ -5,6 +5,7 @@ import { YouTubeSubtitleList } from "./YouTubeSubtitleList.js";
 import { MSG_XHR_DATA_YOUTUBE, API_SPE_TYPES } from "../config";
 import { downloadBlobFile } from "../libs/utils.js";
 import { newI18n } from "../config";
+import { DEFAULT_UI_LANG } from "../libs/uiLanguage.js";
 import { buildBilingualVtt } from "./vtt.js";
 import { getDocInfo } from "../libs/docInfo.js";
 import { isSubtitleModeEnabled } from "./modes.js";
@@ -87,7 +88,7 @@ class YouTubeCaptionProvider {
    */
   constructor(setting = {}) {
     this.#setting = { ...setting, showOrigin: false };
-    this.#i18n = newI18n(setting.uiLang || "zh");
+    this.#i18n = newI18n(setting.uiLang || DEFAULT_UI_LANG);
     this.#playerUi = new YouTubePlayerUi({
       getSetting: () => this.#setting,
       getMenuProps: () => this.#getMenuProps(),

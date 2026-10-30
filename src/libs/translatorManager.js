@@ -33,6 +33,7 @@ import {
 } from "../config";
 import { logger } from "./log";
 import { pickRuntimeRulePatch } from "./ruleSecurity";
+import { DEFAULT_UI_LANG } from "./uiLanguage";
 
 // 需要同步給子 iframe 的動作：只有影響各 frame 翻譯狀態的指令。
 // Popup、劃詞框、輸入框翻譯等介面只存在於頂層頁面，不轉發；
@@ -653,7 +654,7 @@ export default class TranslatorManager {
     const { contextMenuType, uiLang } = this._translator.setting;
     if (contextMenuType === 0) return;
 
-    const i18n = newI18n(uiLang || "zh");
+    const i18n = newI18n(uiLang || DEFAULT_UI_LANG);
 
     this.#menuCommandIds = [
       GM.registerMenuCommand?.(

@@ -7,9 +7,8 @@ import { newI18n } from "../../config/i18n";
 const BTN_SIZE = isMobile ? 32 : 24;
 const LABEL_KEY = "translate_selected_text";
 
-// 按鈕的可讀名稱；介面語言缺字時退回英文。直接讀字典，不經過設定 Hook（這顆按鈕不在 SettingProvider 裡）
-const getLabel = (uiLang) =>
-  newI18n(uiLang)(LABEL_KEY) || newI18n("en")(LABEL_KEY);
+// 按鈕的可讀名稱；缺字時由 newI18n 依序退回繁中、英文。直接讀字典，不經過設定 Hook（這顆按鈕不在 SettingProvider 裡）
+const getLabel = (uiLang) => newI18n(uiLang)(LABEL_KEY);
 
 // 圓角比例跟品牌標記一致，鍵盤焦點環才會貼著圖示外形
 const BTN_RADIUS = Math.round(

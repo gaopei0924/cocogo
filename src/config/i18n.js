@@ -4,6 +4,7 @@
  */
 
 import { DOM_PREFIX } from "./brand";
+import { resolveI18nText } from "../libs/uiLanguage";
 
 export const UI_LANGS = [
   ["en", "English"],
@@ -4444,4 +4445,14 @@ export const I18N = {
   },
 };
 
-export const newI18n = (lang) => (key) => I18N[key]?.[lang] || "";
+/**
+ * 頁面內（內容腳本、字幕、油猴選單等不在設定頁 Hook 裡的地方）取得文案的函式。
+ * 缺字時與設定頁的 getI18n 相同：目前語言 → zh_TW → en → defaultText，空字串視同缺字。
+ *
+ * @param {string} [lang] 介面語言；缺少或不認得時會落到 zh_TW
+ * @returns {(key: string, defaultText?: string) => string}
+ */
+export const newI18n =
+  (lang) =>
+  (key, defaultText = "") =>
+    resolveI18nText(I18N, lang, key, defaultText);
