@@ -70,6 +70,29 @@ describe("formatPageErrorText", () => {
     );
   });
 
+  // 先截短再遮金鑰的話，被截斷的金鑰前半段就對不上、會漏出來
+  test("redacts a configured key before cutting the provider message", () => {
+    const text = formatPageErrorText(
+      legacyHttpError(401, {
+        error: { message: `${"x".repeat(185)} ${OPENAI_KEY}` },
+      }),
+      { uiLang: "en", secrets: [OPENAI_KEY] }
+    );
+
+    expect(text).not.toContain(OPENAI_KEY.slice(0, 10));
+    expect(text).toContain(REDACTED);
+  });
+
+  test("redacts a configured key before cutting a non-HTTP message", () => {
+    const text = formatPageErrorText(
+      new Error(`${"y".repeat(185)} ${OPENAI_KEY}`),
+      { uiLang: "en", secrets: [OPENAI_KEY] }
+    );
+
+    expect(text).not.toContain(OPENAI_KEY.slice(0, 10));
+    expect(text).toContain(REDACTED);
+  });
+
   test("never shows a raw HTML error page", () => {
     const text = formatPageErrorText(
       legacyHttpError(

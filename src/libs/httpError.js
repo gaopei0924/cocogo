@@ -49,6 +49,9 @@ const SECRET_NAME_RE = /key|token|secret|auth|sign|pass|cred|session|cookie/i;
 // 「Bearer xxx」「DeepL-Auth-Key xxx」這類標頭值，去掉前面的驗證方式只留憑證本身
 const AUTH_SCHEME_RE = /^[\w-]+\s+(\S[\s\S]*)$/;
 
+// 只有驗證方式、沒有憑證的標頭值（金鑰沒填時送出的「Bearer 」）
+const AUTH_SCHEME_ONLY_RE = /^(?:bearer|basic|digest|token|deepl-auth-key)$/i;
+
 // 網址裡的帳密（https://user:pass@host）
 const USERINFO_RE = /^([a-z][a-z\d+.-]*:\/\/)[^/@]*@/i;
 
@@ -132,8 +135,12 @@ const collectHeaderSecrets = (headers) =>
       ([name, value]) => SECRET_NAME_RE.test(name) && typeof value === "string"
     )
     .flatMap(([, value]) => {
-      const credential = value.trim().match(AUTH_SCHEME_RE)?.[1];
-      return credential ? [value, credential] : [value];
+      const trimmed = value.trim();
+      if (AUTH_SCHEME_ONLY_RE.test(trimmed)) {
+        return [];
+      }
+      const credential = trimmed.match(AUTH_SCHEME_RE)?.[1];
+      return credential ? [trimmed, credential] : [trimmed];
     });
 
 // 走訪 JSON 請求體，取出名稱像金鑰的字串欄位（例如小牛翻譯的 apikey）
@@ -229,6 +236,16 @@ const redactDeep = (value, secrets, depth = 0) => {
     ])
   );
 };
+
+/**
+ * 遮掉回應內容（物件或文字）裡的憑證，回傳新的值、不改動原本的物件。
+ *
+ * @param {*} body parseHttpError 讀回的回應內容
+ * @param {string[]} [secrets=[]] 要遮掉的憑證
+ * @returns {*} 遮掉憑證後的回應內容
+ */
+export const redactErrorBody = (body, secrets = []) =>
+  redactDeep(body, secrets);
 
 /**
  * 讀取失敗回應的內容：能解析成 JSON 就回傳物件，否則回傳原始文字。

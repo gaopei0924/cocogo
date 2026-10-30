@@ -145,6 +145,39 @@ describe("collectRequestSecrets", () => {
   });
 });
 
+describe("collectRequestSecrets with an empty key", () => {
+  // 金鑰沒填時標頭只剩「Bearer 」，不能把 Bearer 這個字當成金鑰，否則服務商的提示會被改壞
+  test("does not treat a bare auth scheme as a secret", () => {
+    expect(
+      collectRequestSecrets({
+        input: "https://api.openai.com/v1/chat/completions",
+        init: {
+          headers: {
+            Authorization: "Bearer ",
+            "x-goog-api-key": "",
+            Auth: "DeepL-Auth-Key ",
+          },
+        },
+      })
+    ).toEqual([]);
+  });
+
+  test("keeps the provider hint readable", async () => {
+    const hint =
+      "You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY).";
+    const error = await createHttpError(
+      fakeResponse({ status: 401, body: { error: { message: hint } } }),
+      {
+        secrets: collectRequestSecrets({
+          init: { headers: { Authorization: "Bearer " } },
+        }),
+      }
+    );
+
+    expect(parseHttpError(error).response.error.message).toBe(hint);
+  });
+});
+
 describe("createHttpError redaction", () => {
   test("drops the Gemini ?key= query string from the error URL", async () => {
     const error = await createHttpError(

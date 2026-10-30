@@ -11,6 +11,7 @@ import {
   PROVIDER_MESSAGE_MAX_LENGTH,
   extractProviderMessage,
   parseHttpError,
+  redactErrorBody,
   redactSecrets,
   redactUrl,
 } from "./httpError";
@@ -65,9 +66,12 @@ const pickPlainMessage = (error) => {
   return "";
 };
 
-const formatHttpLines = (detail, i18n) => {
+// 金鑰要在截短前遮掉：截斷後的半把金鑰就對不上了
+const formatHttpLines = (detail, i18n, secrets) => {
   const head = fillTemplate(i18n("page_error_http"), { status: detail.status });
-  const providerMessage = extractProviderMessage(detail.response);
+  const providerMessage = extractProviderMessage(
+    redactErrorBody(detail.response, secrets)
+  );
   return providerMessage
     ? [
         head,
@@ -76,18 +80,22 @@ const formatHttpLines = (detail, i18n) => {
     : [head];
 };
 
-const formatPlainLines = (error, i18n) => {
-  const message = truncate(toOneLine(scrubUrls(pickPlainMessage(error))));
+const formatPlainLines = (error, i18n, secrets) => {
+  const message = truncate(
+    toOneLine(redactSecrets(scrubUrls(pickPlainMessage(error)), secrets))
+  );
   const head = i18n("page_error_generic");
   return message && !looksLikeJson(message) ? [head, message] : [head];
 };
 
-const pageErrorLines = (error, i18n) => {
+const pageErrorLines = (error, i18n, secrets) => {
   if (error?.name === MODEL_UNAVAILABLE_ERROR && error.message) {
     return [toOneLine(error.message)];
   }
   const detail = parseHttpError(error);
-  return detail ? formatHttpLines(detail, i18n) : formatPlainLines(error, i18n);
+  return detail
+    ? formatHttpLines(detail, i18n, secrets)
+    : formatPlainLines(error, i18n, secrets);
 };
 
 /**
@@ -103,7 +111,7 @@ const pageErrorLines = (error, i18n) => {
  */
 export const formatPageErrorText = (error, { uiLang, secrets = [] } = {}) => {
   const i18n = newI18n(uiLang || DEFAULT_UI_LANG);
-  const text = pageErrorLines(error, i18n).join("\n");
+  const text = pageErrorLines(error, i18n, secrets).join("\n");
   return redactSecrets(scrubUrls(text), secrets);
 };
 
