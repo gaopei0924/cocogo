@@ -3730,6 +3730,13 @@ export const I18N = {
     ja: `この入力候補ソースには対応していません`,
     ko: `지원하지 않는 추천어 소스입니다`,
   },
+  subtitle_vocab_empty: {
+    zh: `还没有生词，可以从字幕中添加`,
+    en: `No words yet. Add them from the subtitles.`,
+    zh_TW: `還沒有生詞，可以從字幕加入`,
+    ja: `単語はまだありません。字幕から追加できます。`,
+    ko: `아직 단어가 없습니다. 자막에서 추가하세요.`,
+  },
 };
 
 export const newI18n = (lang) => (key) => I18N[key]?.[lang] || "";

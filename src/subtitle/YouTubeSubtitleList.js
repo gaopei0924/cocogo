@@ -8,6 +8,41 @@ import {
   WordTooltipController,
   wrapWordsWithSpans,
 } from "./wordHover.js";
+import { alpha, darken } from "@mui/material/styles";
+import { BRAND_COLOR, BRAND_COLOR_STRONG } from "../config/brand";
+
+// 字幕清單面板的主題變數。強調色一律取自品牌色票：
+// 亮色用 BRAND_COLOR_STRONG（白底 5.36:1），暗色用 BRAND_COLOR（深底約 5.1:1），都過 WCAG AA。
+const LIGHT_THEME_VARS = {
+  "--kt-bg": "rgba(255, 255, 255, 0.9)",
+  "--kt-border": "1px solid rgba(0, 0, 0, 0.1)",
+  "--kt-text": "#333",
+  "--kt-subtext": "#666",
+  "--kt-primary": BRAND_COLOR_STRONG,
+  "--kt-time-bg": alpha(BRAND_COLOR, 0.1),
+  "--kt-divider": "rgba(240,240,240,0.6)",
+  "--kt-active-bg": alpha(BRAND_COLOR, 0.1),
+  "--kt-btn-bg": "var(--kt-primary)",
+  "--kt-btn-color": "white",
+  "--kt-btn-border": "none",
+  // hover 改成更深一階，白字對比不降反升
+  "--kt-btn-hover-bg": darken(BRAND_COLOR_STRONG, 0.15),
+};
+
+const DARK_THEME_VARS = {
+  "--kt-bg": "rgba(18,18,18,0.85)",
+  "--kt-border": "1px solid rgba(255, 255, 255, 0.06)",
+  "--kt-text": "#e6e6e6",
+  "--kt-subtext": "#bdbdbd",
+  "--kt-primary": BRAND_COLOR,
+  "--kt-time-bg": alpha(BRAND_COLOR, 0.1),
+  "--kt-divider": "rgba(255,255,255,0.06)",
+  "--kt-active-bg": alpha(BRAND_COLOR, 0.12),
+  "--kt-btn-bg": "linear-gradient(180deg,#0f0f0f,#1b1b1b)",
+  "--kt-btn-color": "#e6e6e6",
+  "--kt-btn-border": "1px solid rgba(255,255,255,0.04)",
+  "--kt-btn-hover-bg": "linear-gradient(180deg,#141414,#262626)",
+};
 
 /**
  * YouTube 字幕列表管理器
@@ -738,37 +773,7 @@ export class YouTubeSubtitleList {
           const isDark =
             darkMode === "dark" || (darkMode === "auto" && prefersDark);
 
-          const lightVars = {
-            "--kt-bg": "rgba(255, 255, 255, 0.9)",
-            "--kt-border": "1px solid rgba(0, 0, 0, 0.1)",
-            "--kt-text": "#333",
-            "--kt-subtext": "#666",
-            "--kt-primary": "#1e88e5",
-            "--kt-time-bg": "rgba(30, 136, 229, 0.1)",
-            "--kt-divider": "rgba(240,240,240,0.6)",
-            "--kt-active-bg": "rgba(30, 136, 229, 0.1)",
-            "--kt-btn-bg": "var(--kt-primary)",
-            "--kt-btn-color": "white",
-            "--kt-btn-border": "none",
-            "--kt-btn-hover-bg": "rgba(30,136,229,0.85)",
-          };
-
-          const darkVars = {
-            "--kt-bg": "rgba(18,18,18,0.85)",
-            "--kt-border": "1px solid rgba(255, 255, 255, 0.06)",
-            "--kt-text": "#e6e6e6",
-            "--kt-subtext": "#bdbdbd",
-            "--kt-primary": "#90caf9",
-            "--kt-time-bg": "rgba(144,202,249,0.08)",
-            "--kt-divider": "rgba(255,255,255,0.06)",
-            "--kt-active-bg": "rgba(144,202,249,0.12)",
-            "--kt-btn-bg": "linear-gradient(180deg,#0f0f0f,#1b1b1b)",
-            "--kt-btn-color": "#e6e6e6",
-            "--kt-btn-border": "1px solid rgba(255,255,255,0.04)",
-            "--kt-btn-hover-bg": "linear-gradient(180deg,#141414,#262626)",
-          };
-
-          const vars = isDark ? darkVars : lightVars;
+          const vars = isDark ? DARK_THEME_VARS : LIGHT_THEME_VARS;
           Object.keys(vars).forEach((k) =>
             this.container.style.setProperty(k, vars[k])
           );
@@ -828,7 +833,7 @@ export class YouTubeSubtitleList {
 
     // 动态控制 Tab 激活态与未激活态 CSS 的映射函数
     const styleTab = (tab, isActive) => {
-      tab.style.cssText = `padding: 12px 16px; cursor: pointer; border: none; background: transparent; font-size: 15px; font-weight: ${isActive ? "600" : "500"}; color: ${isActive ? "var(--kt-primary)" : "var(--kt-text)"}; border-bottom: 2px solid ${isActive ? "var(--kt-primary)" : "transparent"}; margin-bottom: -1px; outline: none;`;
+      tab.style.cssText = `padding: 12px 16px; cursor: pointer; border: none; background: transparent; font-size: 15px; font-weight: ${isActive ? "600" : "500"}; color: ${isActive ? "var(--kt-primary)" : "var(--kt-text)"}; border-bottom: 2px solid ${isActive ? "var(--kt-primary)" : "transparent"}; margin-bottom: -1px;`; // 不寫 outline:none，保留瀏覽器的鍵盤焦點環
     };
 
     // 关闭侧边列表栏的“×”小按钮
@@ -1024,7 +1029,7 @@ export class YouTubeSubtitleList {
     // 字幕原文
     const textSpan = document.createElement("div");
     textSpan.className = "kiss-youtube-original";
-    textSpan.style.cssText = `color: var(--kt-text); font-size: 14px; line-height: 1.4; margin-bottom: 4px;`;
+    textSpan.style.cssText = `color: var(--kt-text); font-size: 14px; line-height: 1.6; margin-bottom: 4px;`;
     if (this.enableHoverLookup) {
       textSpan.innerHTML = trustedTypesHelper.createHTML(
         wrapWordsWithSpans(sub.text || "")
@@ -1037,12 +1042,14 @@ export class YouTubeSubtitleList {
       textSpan.textContent = sub.text || "";
     }
 
-    // 字幕译文（在翻译未返回前默认隐藏 display: none）
+    // 字幕譯文：台灣使用者最需要讀的是這一行，所以跟原文一樣大、用主文字色，不再斜體
+    // （中文沒有斜體字形，瀏覽器只會硬把字壓斜）。翻譯回來前先隱藏。
     const translationEl = document.createElement("div");
     translationEl.className = "kiss-youtube-translation";
     translationEl.textContent = sub.translation || "";
+    // cssText 會整個覆寫行內樣式，所以必須先設 cssText 再設 display，否則隱藏會失效
+    translationEl.style.cssText = `color: var(--kt-text); font-size: 14px; line-height: 1.6; font-style: normal; min-height: 18px;`;
     translationEl.style.display = sub.translation ? "block" : "none";
-    translationEl.style.cssText = `color: var(--kt-subtext); font-size: 13px; line-height: 1.4; font-style: italic; min-height: 18px;`;
 
     li.addEventListener("mouseenter", () => {
       if (!li.classList.contains("active-subtitle")) li.style.opacity = 1;
@@ -1157,30 +1164,35 @@ export class YouTubeSubtitleList {
 
     // 如果生词本不为空，显示格式导出按钮
     if (this.vocabulary.length > 0) {
+      const exportLabel = this._t("export", "匯出");
       const createBtn = (text, handler) => {
         const btn = document.createElement("button");
         btn.textContent = text;
-        btn.style.cssText = `padding: 6px 12px; background: var(--kt-primary); color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 12px;`;
+        // 與下載按鈕共用主題變數，深色模式不會變成亮青底配白字
+        btn.style.cssText = `padding: 6px 12px; background: var(--kt-btn-bg); color: var(--kt-btn-color); border: var(--kt-btn-border); border-radius: 4px; cursor: pointer; font-size: 12px;`;
         if (handler) btn.addEventListener("click", handler.bind(this));
         return btn;
       };
 
       exportContainer.appendChild(
-        createBtn("导出JSON", this.exportVocabularyAsJson)
+        createBtn(`${exportLabel} JSON`, this.exportVocabularyAsJson)
       );
       exportContainer.appendChild(
-        createBtn("导出CSV", this.exportVocabularyAsCsv)
+        createBtn(`${exportLabel} CSV`, this.exportVocabularyAsCsv)
       );
       exportContainer.appendChild(
-        createBtn("导出TXT", this.exportVocabularyAsTxt)
+        createBtn(`${exportLabel} TXT`, this.exportVocabularyAsTxt)
       );
       exportContainer.appendChild(
-        createBtn("导出MD", this.exportVocabularyAsMd)
+        createBtn(`${exportLabel} MD`, this.exportVocabularyAsMd)
       );
     } else {
       // 提示暂无生词
       const emptyTip = document.createElement("span");
-      emptyTip.textContent = "暂无生词，在字幕中添加";
+      emptyTip.textContent = this._t(
+        "subtitle_vocab_empty",
+        "還沒有生詞，可以從字幕加入"
+      );
       emptyTip.style.color = "var(--kt-subtext)";
       emptyTip.style.fontSize = "12px";
       exportContainer.appendChild(emptyTip);
