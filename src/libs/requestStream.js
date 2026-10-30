@@ -9,6 +9,7 @@ import { isExt, isGm } from "./client";
 import { isBg } from "./browser";
 import { PORT_STREAM_FETCH } from "../config";
 import { createSSEParser, createAsyncQueue } from "./stream";
+import { createHttpError } from "./httpError";
 import {
   createTimeoutSignal,
   mergeAbortSignals,
@@ -238,7 +239,8 @@ export async function* fetchStreamNative(input, init = {}, opts = {}) {
   const response = await fetch(input, { ...init, signal });
 
   if (!response.ok) {
-    throw new Error(`HTTP error! status: ${response.status}`);
+    // 讀出回應內容，上層才分辨得出「模型已停用」這類可處理的錯誤
+    throw await createHttpError(response);
   }
 
   const reader = response.body.getReader();

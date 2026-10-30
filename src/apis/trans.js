@@ -96,9 +96,39 @@ import {
 import { getMsgHistory } from "./history";
 import { parseBilingualVtt } from "../subtitle/vtt";
 import { getDocInfo } from "../libs/docInfo";
+import { toFriendlyApiError } from "./apiErrors";
 
 const keyMap = new Map();
 const urlMap = new Map();
+
+/**
+ * 等待請求完成；失敗時把「模型已停用」這類錯誤轉成可操作的提示，其餘錯誤原樣丟出。
+ *
+ * @param {Promise<*>} request 請求 Promise
+ * @param {Object} apiSetting 本次使用的翻譯服務設定
+ * @returns {Promise<*>} 請求結果
+ */
+const withFriendlyApiError = async (request, apiSetting) => {
+  try {
+    return await request;
+  } catch (err) {
+    throw await toFriendlyApiError(err, apiSetting);
+  }
+};
+
+/**
+ * 串流失敗時判斷要不要改走非串流：模型已停用時重送只會得到同樣的錯誤，直接丟出提示。
+ *
+ * @param {Error} err 串流錯誤
+ * @param {Object} apiSetting 本次使用的翻譯服務設定
+ * @returns {Promise<void>} 可以降級時正常結束
+ */
+const throwIfModelUnavailable = async (err, apiSetting) => {
+  const friendly = await toFriendlyApiError(err, apiSetting);
+  if (friendly !== err) {
+    throw friendly;
+  }
+};
 
 // 轮询key/url
 // 轮询 Key / URL 负载均衡。
@@ -1542,6 +1572,7 @@ export const handleDict = async ({
       if (err?.name === "AbortError") {
         throw err;
       }
+      await throwIfModelUnavailable(err, apiSetting);
 
       kissLog("dictionary stream failed, fallback to non-stream", err);
     }
@@ -1561,14 +1592,17 @@ export const handleDict = async ({
       },
     });
 
-    const fallbackRes = await fetchData(fallbackInput, fallbackInit, {
-      useCache: false,
-      usePool: true,
-      fetchInterval,
-      fetchLimit,
-      httpTimeout,
-      signal,
-    });
+    const fallbackRes = await withFriendlyApiError(
+      fetchData(fallbackInput, fallbackInit, {
+        useCache: false,
+        usePool: true,
+        fetchInterval,
+        fetchLimit,
+        httpTimeout,
+        signal,
+      }),
+      apiSetting
+    );
     if (!fallbackRes) {
       throw new Error("dictionary got empty response");
     }
@@ -1581,14 +1615,17 @@ export const handleDict = async ({
     return fallbackMarkdown;
   }
 
-  const res = await fetchData(input, init, {
-    useCache: false,
-    usePool: true,
-    fetchInterval,
-    fetchLimit,
-    httpTimeout,
-    signal,
-  });
+  const res = await withFriendlyApiError(
+    fetchData(input, init, {
+      useCache: false,
+      usePool: true,
+      fetchInterval,
+      fetchLimit,
+      httpTimeout,
+      signal,
+    }),
+    apiSetting
+  );
   if (!res) {
     throw new Error("dictionary got empty response");
   }
@@ -1661,14 +1698,17 @@ export async function* handleTranslate(
     });
 
   const runNonStream = async function* (input, init, userMsg) {
-    const response = await fetchData(input, init, {
-      useCache: false,
-      usePool,
-      fetchInterval,
-      fetchLimit,
-      httpTimeout,
-      signal,
-    });
+    const response = await withFriendlyApiError(
+      fetchData(input, init, {
+        useCache: false,
+        usePool,
+        fetchInterval,
+        fetchLimit,
+        httpTimeout,
+        signal,
+      }),
+      apiSetting
+    );
     if (!response) {
       throw new Error("translate got empty response");
     }
@@ -1714,6 +1754,7 @@ export async function* handleTranslate(
       if (err?.name === "AbortError") {
         throw err;
       }
+      await throwIfModelUnavailable(err, apiSetting);
       kissLog("translate stream failed, fallback to non-stream", err);
     }
 
@@ -1922,6 +1963,7 @@ export const handleSubtitle = async ({
       if (err?.name === "AbortError") {
         throw err;
       }
+      await throwIfModelUnavailable(err, apiSetting);
       kissLog("subtitle stream failed, fallback to non-stream", err);
     }
 
@@ -1937,14 +1979,17 @@ export const handleSubtitle = async ({
     });
   }
 
-  const res = await fetchData(input, init, {
-    useCache: false,
-    usePool: true,
-    fetchInterval,
-    fetchLimit,
-    httpTimeout,
-    signal,
-  });
+  const res = await withFriendlyApiError(
+    fetchData(input, init, {
+      useCache: false,
+      usePool: true,
+      fetchInterval,
+      fetchLimit,
+      httpTimeout,
+      signal,
+    }),
+    apiSetting
+  );
   if (!res) {
     kissLog("subtitle got empty response");
     return [];

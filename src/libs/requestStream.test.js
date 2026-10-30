@@ -71,6 +71,45 @@ describe("fetchStreamNative", () => {
 
     expect(cancel).toHaveBeenCalled();
   });
+
+  // 串流失敗時要保留回應內容，才分辨得出是不是模型已停用
+  test("includes the status and response body when the request fails", async () => {
+    global.fetch = jest.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              message: "The model `gpt-4` does not exist",
+              code: "model_not_found",
+            },
+          }),
+          {
+            status: 404,
+            statusText: "Not Found",
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      )
+    );
+
+    const iterator = fetchStreamNative("https://example.test", {}, 1000);
+    const error = await iterator.next().catch((err) => err);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.status).toBe(404);
+    expect(JSON.parse(error.message)).toEqual(
+      expect.objectContaining({
+        status: 404,
+        statusText: "Not Found",
+        response: {
+          error: {
+            message: "The model `gpt-4` does not exist",
+            code: "model_not_found",
+          },
+        },
+      })
+    );
+  });
 });
 
 describe("requestStream in userscript", () => {
