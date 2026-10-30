@@ -47,6 +47,33 @@ describe("modelList", () => {
     ).toEqual(["llama3.1", "qwen2.5:7b"]);
   });
 
+  test("keeps only the id when a public list also carries a display name", () => {
+    // Cerebras 公開清單與 OpenRouter 的實際格式：name 是顯示名稱，不是模型 ID
+    expect(
+      parseModelListResponse({
+        data: [
+          { id: "gpt-oss-120b", name: "OpenAI GPT OSS" },
+          { id: "openai/gpt-6-luna", name: "OpenAI: GPT-6 Luna" },
+        ],
+      })
+    ).toEqual(["gpt-oss-120b", "openai/gpt-6-luna"]);
+  });
+
+  test("takes one identifier per Gemini or Ollama entry", () => {
+    expect(
+      parseModelListResponse({
+        models: [
+          {
+            name: "models/gemini-2.5-flash-001",
+            baseModelId: "gemini-2.5-flash",
+            displayName: "Gemini 2.5 Flash",
+          },
+          { name: "qwen2.5:7b", model: "qwen2.5:7b" },
+        ],
+      })
+    ).toEqual(["gemini-2.5-flash-001", "qwen2.5:7b"]);
+  });
+
   test("returns an empty list for invalid responses", () => {
     expect(parseModelListResponse(null)).toEqual([]);
     expect(parseModelListResponse({ data: "invalid" })).toEqual([]);

@@ -51,7 +51,7 @@ const addUniqueModel = (models, seen, model) => {
  * 从不同供应商的模型列表响应中提取可填入 `model` 字段的模型名称。
  *
  * 目前兼容三类常见结构：
- * - OpenAI 兼容接口：`{ data: [{ id: "model-id" }] }`
+ * - OpenAI 兼容接口：`{ data: [{ id: "model-id", name?: "顯示名稱" }] }`
  * - Gemini 原生接口：`{ models: [{ name: "models/xxx", baseModelId: "xxx" }] }`
  * - Ollama 本地接口：`{ models: [{ name: "model:tag" }] }`
  *
@@ -80,10 +80,10 @@ export function parseModelListResponse(data) {
         return;
       }
 
-      // 按常见字段依次尝试；去重逻辑会避免同一模型被重复加入。
-      addUniqueModel(models, seen, item.id);
-      addUniqueModel(models, seen, item.name);
-      addUniqueModel(models, seen, item.baseModelId);
+      // 每個項目只取一個識別碼：OpenAI 相容格式的 `name` 是顯示名稱
+      // （Cerebras 公開清單、OpenRouter），選了會讓翻譯請求找不到模型；
+      // 沒有 `id` 的 Gemini 原生與 Ollama 格式，`name` 才是模型 ID。
+      addUniqueModel(models, seen, item.id ?? item.name ?? item.baseModelId);
     });
   });
 

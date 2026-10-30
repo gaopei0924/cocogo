@@ -132,7 +132,10 @@ describe("model list URLs", () => {
   test.each([
     [OPT_TRANS_OPENCODEGO, "https://opencode.ai/inference/go/v1/models"],
     [OPT_TRANS_EPHONEAI, "https://api.ephone.ai/v1/models"],
-    [OPT_TRANS_SILICONFLOW, "https://api.siliconflow.cn/v1/models?sub_type=chat"],
+    [
+      OPT_TRANS_SILICONFLOW,
+      "https://api.siliconflow.cn/v1/models?sub_type=chat",
+    ],
     [OPT_TRANS_CLAUDE, "https://api.anthropic.com/v1/models?limit=1000"],
   ])("%s defaults to %s", (apiType, url) => {
     expect(defaultOf(apiType).modelListUrl).toBe(url);
@@ -149,14 +152,17 @@ describe("model list URLs", () => {
       "https://api.siliconflow.cn/v1/models",
       "https://api.siliconflow.cn/v1/models?sub_type=chat",
     ],
-  ])("the old built-in %s list URL is upgraded once", (apiType, oldUrl, newUrl) => {
-    const transApis = [{ apiSlug: apiType, apiType, modelListUrl: oldUrl }];
+  ])(
+    "the old built-in %s list URL is upgraded once",
+    (apiType, oldUrl, newUrl) => {
+      const transApis = [{ apiSlug: apiType, apiType, modelListUrl: oldUrl }];
 
-    const nextApis = normalizeApiModelListUrls(transApis);
+      const nextApis = normalizeApiModelListUrls(transApis);
 
-    expect(nextApis[0].modelListUrl).toBe(newUrl);
-    expect(normalizeApiModelListUrls(nextApis)).toBe(nextApis);
-  });
+      expect(nextApis[0].modelListUrl).toBe(newUrl);
+      expect(normalizeApiModelListUrls(nextApis)).toBe(nextApis);
+    }
+  );
 
   test("a stale URL of one service is not rewritten on another service", () => {
     const transApis = [
@@ -178,12 +184,63 @@ describe("model list URLs", () => {
     expect(next.modelListUrl).toBe("https://api.ephone.ai/v1/models");
   });
 
-  test("an explicitly empty ePhone list URL stays empty", () => {
-    const transApis = [
+  // 這兩個服務舊版的內建值就是空字串（#854 起存進每位使用者的設定），
+  // 不是使用者自己清空的，所以要升級一次
+  test.each([
+    [OPT_TRANS_EPHONEAI, "https://api.ephone.ai/v1/models"],
+    [OPT_TRANS_OPENCODEGO, "https://opencode.ai/inference/go/v1/models"],
+  ])("the old empty built-in %s list URL is upgraded once", (apiType, url) => {
+    const transApis = [{ apiSlug: apiType, apiType, modelListUrl: "" }];
+
+    const nextApis = normalizeApiModelListUrls(transApis);
+
+    expect(nextApis[0].modelListUrl).toBe(url);
+    expect(normalizeApiModelListUrls(nextApis)).toBe(nextApis);
+  });
+
+  test("clearing the ePhone list URL after the upgrade is respected", () => {
+    const [upgraded] = normalizeApiModelListUrls([
       { apiSlug: "ePhoneAI", apiType: OPT_TRANS_EPHONEAI, modelListUrl: "" },
+    ]);
+    const cleared = [{ ...upgraded, modelListUrl: "" }];
+
+    expect(normalizeApiModelListUrls(cleared)).toBe(cleared);
+  });
+
+  test("clearing a filled-in old ePhone entry is respected too", () => {
+    const [filled] = normalizeApiModelListUrls([
+      { apiSlug: "ePhoneAI", apiType: OPT_TRANS_EPHONEAI },
+    ]);
+    const cleared = [{ ...filled, modelListUrl: "" }];
+
+    expect(normalizeApiModelListUrls(cleared)).toBe(cleared);
+  });
+
+  test("a custom ePhone list URL is kept, and clearing it later stays cleared", () => {
+    const custom = "https://proxy.example.com/v1/models";
+    const [kept] = normalizeApiModelListUrls([
+      {
+        apiSlug: "ePhoneAI",
+        apiType: OPT_TRANS_EPHONEAI,
+        modelListUrl: custom,
+      },
+    ]);
+    expect(kept.modelListUrl).toBe(custom);
+
+    const cleared = [{ ...kept, modelListUrl: "" }];
+    expect(normalizeApiModelListUrls(cleared)).toBe(cleared);
+  });
+
+  test("other services with an empty list URL are not touched", () => {
+    const transApis = [
+      { apiSlug: "Custom", apiType: OPT_TRANS_CLOUDFLAREAI, modelListUrl: "" },
     ];
 
     expect(normalizeApiModelListUrls(transApis)).toBe(transApis);
+  });
+
+  test("fresh defaults need no migration", () => {
+    expect(normalizeApiModelListUrls(DEFAULT_API_LIST)).toBe(DEFAULT_API_LIST);
   });
 });
 
@@ -194,7 +251,6 @@ describe("THINKING_PARAM_MAP", () => {
     ).toEqual(["max", "high", "low"]);
   });
 });
-
 
 describe("unavailable engines", () => {
   test.each([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO])(

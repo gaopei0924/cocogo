@@ -812,6 +812,9 @@ const defaultResponseHook = `async ({ res, ...args }) => {
   // return { translations, modelMsg };
 };`;
 
+// 模型列表網址的資料版本。舊版內建值是空字串的服務，升級時以它標記「已升級過」
+const MODEL_LIST_URL_REV = 1;
+
 // 翻译接口默认参数
 const defaultApi = {
   apiSlug: "", // 唯一标识
@@ -821,6 +824,7 @@ const defaultApi = {
   key: "",
   model: "", // 模型名称
   modelListUrl: "", // 模型列表接口地址
+  modelListUrlRev: MODEL_LIST_URL_REV, // 模型列表網址的資料版本（見 EMPTY_MODEL_LIST_URL_UPGRADES）
   systemPrompt: "",
   batchPromptSlug: "batch-translation-json",
   subtitlePrompt: "",
@@ -875,6 +879,8 @@ const CEREBRAS_MODEL_LIST_URL = "https://api.cerebras.ai/v1/models";
 // Cerebras 另提供免金鑰的公開清單（含價格與 context 長度）
 const CEREBRAS_PUBLIC_MODEL_LIST_URL =
   "https://api.cerebras.ai/public/v1/models";
+const EPHONE_MODEL_LIST_URL = "https://api.ephone.ai/v1/models";
+const OPENCODEGO_MODEL_LIST_URL = "https://opencode.ai/inference/go/v1/models";
 
 // 舊版內建、實際無法使用或不完整的模型列表 URL → 修正後的 URL。
 // 只比對完全相同的舊預設值；使用者自己改過的網址不會被動到。
@@ -889,6 +895,33 @@ const STALE_MODEL_LIST_URLS = {
   [OPT_TRANS_SILICONFLOW]: {
     "https://api.siliconflow.cn/v1/models": SILICONFLOW_MODEL_LIST_URL,
   },
+};
+
+// 舊版內建的模型列表網址是空字串、這一版才補上的服務。
+// 空字串分不出是「舊預設」還是「使用者自己清空」，所以只在沒有 modelListUrlRev 標記時升級一次；
+// 標記之後使用者再清空，就照使用者的意思保留空白。
+const EMPTY_MODEL_LIST_URL_UPGRADES = {
+  [OPT_TRANS_EPHONEAI]: EPHONE_MODEL_LIST_URL,
+  [OPT_TRANS_OPENCODEGO]: OPENCODEGO_MODEL_LIST_URL,
+};
+
+/**
+ * 對還沒有版本標記的 ePhone、OpenCodeGo 項目做一次性升級：
+ * 空白（或缺欄位）換成新的內建網址，自訂網址保留，兩者都補上標記。
+ *
+ * @param {object} apiSetting 單個翻譯接口配置
+ * @returns {object} 需要升級時回傳新物件，否則回傳原物件引用
+ */
+const upgradeEmptyModelListUrl = (apiSetting) => {
+  const upgradeUrl = EMPTY_MODEL_LIST_URL_UPGRADES[apiSetting.apiType];
+  if (!upgradeUrl || apiSetting.modelListUrlRev >= MODEL_LIST_URL_REV) {
+    return apiSetting;
+  }
+  return {
+    ...apiSetting,
+    modelListUrl: apiSetting.modelListUrl || upgradeUrl,
+    modelListUrlRev: MODEL_LIST_URL_REV,
+  };
 };
 
 // 模型清單本身公開（或在本機）的服務：沒填金鑰也能直接拉取
@@ -973,7 +1006,7 @@ const defaultApiOpts = {
   [OPT_TRANS_OPENCODEGO]: {
     ...defaultApi,
     url: "https://opencode.ai/zen/go/v1/chat/completions",
-    modelListUrl: "https://opencode.ai/inference/go/v1/models",
+    modelListUrl: OPENCODEGO_MODEL_LIST_URL,
     model: "deepseek-v4-flash",
     ...defaultAiApiOpts,
     ...unavailableApiOpts,
@@ -1020,7 +1053,7 @@ const defaultApiOpts = {
   [OPT_TRANS_EPHONEAI]: {
     ...defaultApi,
     url: "https://api.ephone.ai/v1/chat/completions",
-    modelListUrl: "https://api.ephone.ai/v1/models",
+    modelListUrl: EPHONE_MODEL_LIST_URL,
   },
   [OPT_TRANS_OPENAI]: {
     ...defaultApi,
@@ -1096,6 +1129,10 @@ export const DEFAULT_API_LIST = OPT_ALL_TRANS_TYPES.map((apiType) => ({
 export function fillDefaultApiModelListUrl(apiSetting) {
   if (!apiSetting || typeof apiSetting !== "object") {
     return apiSetting;
+  }
+  const upgradedSetting = upgradeEmptyModelListUrl(apiSetting);
+  if (upgradedSetting !== apiSetting) {
+    return upgradedSetting;
   }
   // 只有 undefined 才代表旧数据缺字段；空字符串或自定义 URL 都应原样保留。
   if (apiSetting.modelListUrl !== undefined) {

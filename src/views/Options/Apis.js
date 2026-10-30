@@ -48,6 +48,7 @@ import ReusableAutocomplete from "./ReusableAutocomplete";
 import ApiActionBar from "./ApiActionBar";
 import { ApiFormAccordion, ApiFormSection } from "./ApiFormSection";
 import UnsavedChangesDialog from "./UnsavedChangesDialog";
+import useInAppLinkGuard from "./useInAppLinkGuard";
 import {
   OPT_TRANS_DEEPLX,
   // OPT_TRANS_OLLAMA,
@@ -450,7 +451,13 @@ const ApiFields = forwardRef(function ApiFields(
     }
   };
 
+  // 無法使用的引擎已從新增選單隱藏，也不能用複製產生新的項目
+  const canCopy = !isUnavailableApi(activeFormData?.apiType);
+
   const handleCopy = () => {
+    if (!canCopy) {
+      return;
+    }
     copyApi(activeFormData);
   };
 
@@ -1270,6 +1277,7 @@ const ApiFields = forwardRef(function ApiFields(
             sortOrder: e.target.checked ? -1 : 0,
           }));
         }}
+        canCopy={canCopy}
         onCopy={handleCopy}
         onReset={handleReset}
         onDelete={handleDelete}
@@ -1461,6 +1469,19 @@ export default function Apis() {
   const handlePendingCancel = () => {
     closePendingAction();
   };
+
+  // 側欄等頁內連結會直接卸載這一頁，表單有未儲存的修改時同樣先詢問
+  const guardInAppLink = useCallback(
+    (proceed) => {
+      if (!apiFieldsRef.current?.isModified()) {
+        return false;
+      }
+      runAfterUnsavedCheck(proceed);
+      return true;
+    },
+    [runAfterUnsavedCheck]
+  );
+  useInAppLinkGuard(guardInAppLink);
 
   // 目前無法使用的引擎不提供新增；已存在的項目仍會出現在清單中
   const apiTypes = useMemo(
@@ -1656,14 +1677,15 @@ export default function Apis() {
       const activeSlug =
         draggingApiSlug || event.dataTransfer.getData("text/plain");
 
+      // 重排會重建每個 api 物件，右側表單隨之重設，未儲存的修改要先詢問
       if (activeSlug && activeSlug !== apiSlug) {
-        reorderApis(activeSlug, apiSlug);
+        runAfterUnsavedCheck(() => reorderApis(activeSlug, apiSlug));
       }
 
       setDraggingApiSlug("");
       setDragOverApiSlug("");
     },
-    [draggingApiSlug, reorderApis]
+    [draggingApiSlug, reorderApis, runAfterUnsavedCheck]
   );
 
   const handleDragEnd = useCallback(() => {

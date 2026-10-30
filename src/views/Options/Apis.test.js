@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { Simulate } from "react-dom/test-utils";
+import { HashRouter, NavLink, Route, Routes } from "react-router-dom";
 import Apis from "./Apis";
 import {
   OPT_TRANS_AZUREAI,
@@ -410,9 +411,13 @@ describe("Apis field labels", () => {
     const view = await renderApis();
     const text = view.container.textContent;
 
-    ["api_url", "api_key", "api_model", "api_temperature", "api_max_tokens"].forEach(
-      (key) => expect(text).toContain(key)
-    );
+    [
+      "api_url",
+      "api_key",
+      "api_model",
+      "api_temperature",
+      "api_max_tokens",
+    ].forEach((key) => expect(text).toContain(key));
     ["Temperature", "Max Tokens"].forEach((label) =>
       expect(text).not.toContain(label)
     );
@@ -438,7 +443,9 @@ describe("Apis field labels", () => {
     );
     expect(custom.container.textContent).toContain("api_request_hook");
     expect(custom.container.textContent).toContain("api_response_hook");
-    expect(custom.container.textContent).not.toMatch(/Request Hook|Response Hook/);
+    expect(custom.container.textContent).not.toMatch(
+      /Request Hook|Response Hook/
+    );
     custom.unmount();
   });
 
@@ -646,6 +653,179 @@ describe("Apis unsaved changes", () => {
     view.unmount();
   });
 
+  describe("leaving through an in-app link", () => {
+    beforeEach(() => {
+      followedLinks = [];
+      window.history.replaceState(null, "", "#/apis");
+    });
+
+    afterEach(() => {
+      window.history.replaceState(null, "", "/");
+    });
+
+    // 模擬 react-router 的 NavLink：點擊到達連結本身時才切換頁面
+    let followedLinks = [];
+
+    function addSidebarLink(href = "#/rules") {
+      const link = document.createElement("a");
+      link.setAttribute("href", href);
+      link.textContent = "rules";
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        followedLinks = [...followedLinks, href];
+      });
+      document.body.appendChild(link);
+      return link;
+    }
+
+    async function clickLink(link, init = {}) {
+      let event;
+      await act(async () => {
+        event = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          ...init,
+        });
+        link.dispatchEvent(event);
+      });
+      return event;
+    }
+
+    test("navigates right away when nothing was edited", async () => {
+      const view = await renderTwoApis();
+      const link = addSidebarLink();
+
+      await clickLink(link);
+
+      expect(getDialog()).toBeNull();
+      expect(followedLinks).toEqual(["#/rules"]);
+
+      view.unmount();
+    });
+
+    test("asks first and stays on cancel", async () => {
+      const view = await renderTwoApis();
+      const link = addSidebarLink();
+      await editApiName(view.container, "My OpenAI");
+
+      const event = await clickLink(link);
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(getDialog().textContent).toContain("save_and_continue");
+      expect(followedLinks).toEqual([]);
+
+      await act(async () => {
+        Simulate.click(getDialogButton("cancel"));
+      });
+
+      expect(followedLinks).toEqual([]);
+      expect(getInput(view.container, "apiName").value).toBe("My OpenAI");
+
+      view.unmount();
+    });
+
+    test("discard follows the link without saving", async () => {
+      const view = await renderTwoApis();
+      const link = addSidebarLink();
+      await editApiName(view.container, "My OpenAI");
+      await clickLink(link);
+
+      await act(async () => {
+        Simulate.click(getDialogButton("discard_changes"));
+      });
+
+      expect(view.update).not.toHaveBeenCalled();
+      expect(followedLinks).toEqual(["#/rules"]);
+
+      view.unmount();
+    });
+
+    test("save and continue saves, then follows the link", async () => {
+      const view = await renderTwoApis();
+      const link = addSidebarLink();
+      await editApiName(view.container, "My OpenAI");
+      await clickLink(link);
+
+      await act(async () => {
+        Simulate.click(getDialogButton("save_and_continue"));
+      });
+
+      expect(view.update).toHaveBeenCalledWith(
+        expect.objectContaining({ apiSlug: "OpenAI", apiName: "My OpenAI" })
+      );
+      expect(followedLinks).toEqual(["#/rules"]);
+
+      view.unmount();
+    });
+
+    test("leaves new-tab clicks, external links and the current page alone", async () => {
+      const view = await renderTwoApis();
+      await editApiName(view.container, "My OpenAI");
+
+      await clickLink(addSidebarLink(), { metaKey: true });
+      await clickLink(addSidebarLink("https://example.com/help"));
+      await clickLink(addSidebarLink("#/apis"));
+
+      expect(followedLinks).toEqual([
+        "#/rules",
+        "https://example.com/help",
+        "#/apis",
+      ]);
+      expect(getDialog()).toBeNull();
+
+      view.unmount();
+    });
+
+    // 側欄實際用的是 react-router 的 NavLink：確認重新點擊後真的會切換頁面
+    async function renderInHashRouter() {
+      const view = await renderApis();
+      await act(async () => {
+        view.root.render(
+          <HashRouter>
+            <NavLink to="/rules">rules link</NavLink>
+            <Routes>
+              <Route path="/apis" element={<Apis />} />
+              <Route path="/rules" element={<p>rules page</p>} />
+            </Routes>
+          </HashRouter>
+        );
+      });
+      return view;
+    }
+
+    test("works with the real NavLink inside a HashRouter", async () => {
+      const view = await renderInHashRouter();
+      await editApiName(view.container, "My OpenAI");
+      const link = Array.from(view.container.querySelectorAll("a")).find(
+        (node) => node.textContent === "rules link"
+      );
+
+      await clickLink(link);
+      expect(view.container.textContent).not.toContain("rules page");
+      expect(getDialog()).not.toBeNull();
+
+      await act(async () => {
+        Simulate.click(getDialogButton("discard_changes"));
+      });
+
+      expect(window.location.hash).toBe("#/rules");
+      expect(view.container.textContent).toContain("rules page");
+
+      view.unmount();
+    });
+
+    test("stops guarding once the page is gone", async () => {
+      const view = await renderTwoApis();
+      await editApiName(view.container, "My OpenAI");
+      view.unmount();
+
+      await clickLink(addSidebarLink());
+
+      expect(followedLinks).toEqual(["#/rules"]);
+    });
+  });
+
   test("warns before the page is closed with unsaved edits", async () => {
     const view = await renderTwoApis();
     const clean = new Event("beforeunload", { cancelable: true });
@@ -668,7 +848,9 @@ describe("Apis form layout", () => {
   });
 
   function getToolbar(container) {
-    const toolbar = container.querySelector('[role="toolbar"]');
+    const toolbar = container.querySelector(
+      '[role="group"][aria-label="api_actions"]'
+    );
     if (!toolbar) {
       throw new Error("Unable to find the action toolbar");
     }
@@ -722,6 +904,16 @@ describe("Apis form layout", () => {
 
     expect(view.container.textContent).not.toContain("api_section_translation");
     expect(view.container.textContent).toContain("api_section_performance");
+
+    view.unmount();
+  });
+
+  test("the action bar is a labelled group, not an arrow-key toolbar", async () => {
+    // 每個控制項都是獨立的 Tab 停駐點，宣告 toolbar 會讓讀屏以為可以用方向鍵切換
+    const view = await renderApis();
+
+    expect(getToolbar(view.container)).toBeTruthy();
+    expect(view.container.querySelector('[role="toolbar"]')).toBeNull();
 
     view.unmount();
   });
@@ -792,6 +984,28 @@ describe("Apis form layout", () => {
     view.unmount();
   });
 
+  test.each([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO])(
+    "an unavailable %s entry cannot be copied into a new entry",
+    async (apiType) => {
+      const view = await renderApis(
+        createApi({ apiSlug: apiType, apiName: apiType, apiType })
+      );
+
+      await openMoreActions(view.container);
+      const copyItem = getMenuItem("copy_api");
+      expect(copyItem.getAttribute("aria-disabled")).toBe("true");
+
+      await clickMenuItem("copy_api");
+      expect(view.copyApi).not.toHaveBeenCalled();
+      // 其他操作照常可用
+      expect(getMenuItem("delete").getAttribute("aria-disabled")).not.toBe(
+        "true"
+      );
+
+      view.unmount();
+    }
+  );
+
   test("performance fields stay in the page while their section is collapsed", async () => {
     const view = await renderApis();
 
@@ -813,7 +1027,9 @@ describe("Apis form layout", () => {
     });
 
     expect(view.container.querySelector('[name="aiTerms"]')).not.toBeNull();
-    expect(view.container.querySelector('[name="customHeader"]')).not.toBeNull();
+    expect(
+      view.container.querySelector('[name="customHeader"]')
+    ).not.toBeNull();
 
     view.unmount();
   });

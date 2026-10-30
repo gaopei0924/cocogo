@@ -29,6 +29,7 @@ const MORE_ACTIONS_MENU_ID = "api-more-actions-menu";
  * @param {boolean} props.isPinned 是否置頂
  * @param {Function} props.onDisabledChange 停用開關的 change 事件（name="isDisabled"）
  * @param {Function} props.onPinnedChange 置頂開關的 change 事件
+ * @param {boolean} [props.canCopy] 是否允許複製（無法使用的引擎不允許）
  * @param {Function} props.onCopy 複製此服務
  * @param {Function} props.onReset 恢復預設（呼叫端負責確認）
  * @param {Function} props.onDelete 刪除（呼叫端負責確認）
@@ -41,6 +42,7 @@ export default function ApiActionBar({
   isPinned,
   onDisabledChange,
   onPinnedChange,
+  canCopy = true,
   onCopy,
   onReset,
   onDelete,
@@ -56,9 +58,10 @@ export default function ApiActionBar({
     action();
   };
 
+  // 用 group 而非 toolbar：每個控制項都是獨立的 Tab 停駐點，沒有方向鍵切換
   return (
     <Box
-      role="toolbar"
+      role="group"
       aria-label={i18n("api_actions")}
       sx={{
         position: "sticky",
@@ -127,7 +130,7 @@ export default function ApiActionBar({
         open={menuOpen}
         onClose={closeMenu}
       >
-        <MenuItem onClick={closeMenuThen(onCopy)}>
+        <MenuItem onClick={closeMenuThen(onCopy)} disabled={!canCopy}>
           <ListItemIcon>
             <ContentCopyIcon fontSize="small" />
           </ListItemIcon>
@@ -139,7 +142,10 @@ export default function ApiActionBar({
           </ListItemIcon>
           {i18n("restore_default")}
         </MenuItem>
-        <MenuItem onClick={closeMenuThen(onDelete)} sx={{ color: "error.main" }}>
+        <MenuItem
+          onClick={closeMenuThen(onDelete)}
+          sx={{ color: "error.main" }}
+        >
           <ListItemIcon sx={{ color: "inherit" }}>
             <DeleteIcon fontSize="small" />
           </ListItemIcon>
