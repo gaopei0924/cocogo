@@ -16,6 +16,70 @@ import { useAllTextStyles, useStyleList } from "../../hooks/CustomStyles";
 import { css } from "@emotion/css";
 import { getRandomQuote } from "../../config/quotes";
 import { useSetting } from "../../hooks/Setting";
+import { useRules } from "../../hooks/Rules";
+import Chip from "@mui/material/Chip";
+import { GLOBAL_KEY, GLOBLA_RULE } from "../../config";
+
+// 介面語言對應範例譯文的 lang 屬性，讓瀏覽器挑對中文字形（繁中用 zh-TW）
+const PREVIEW_LANGS = {
+  zh_TW: "zh-TW",
+  zh: "zh-CN",
+  en: "en",
+  ja: "ja",
+  ko: "ko",
+};
+
+/**
+ * 範例的原文與譯文語言：英文介面時原文是中文、譯文是英文，其他介面都是英文原文配該語言譯文
+ * @param {string} uiLang 介面語言
+ * @returns {{ source: string, translation: string }}
+ */
+const getPreviewLangs = (uiLang) => ({
+  source: uiLang === "en" ? PREVIEW_LANGS.zh_TW : PREVIEW_LANGS.en,
+  translation: PREVIEW_LANGS[uiLang] || PREVIEW_LANGS.zh_TW,
+});
+
+/**
+ * 樣式即時預覽：模擬網頁上「英文段落 + 換行 + 譯文」的實際插入方式，
+ * 譯文那一行套用該樣式的 CSS。純視覺示意，對螢幕閱讀器隱藏，避免每個項目都唸一次範例句。
+ *
+ * @param {Object} props
+ * @param {string} props.styleSlug - 樣式代號
+ * @param {string} props.styleCode - 樣式 CSS
+ */
+function StylePreview({ styleSlug, styleCode }) {
+  const i18n = useI18n();
+  const {
+    setting: { uiLang },
+  } = useSetting();
+  const langs = getPreviewLangs(uiLang);
+  const previewClass = useMemo(
+    () => css`
+      ${styleCode}
+    `,
+    [styleCode]
+  );
+
+  return (
+    <Box
+      data-style-preview={styleSlug}
+      aria-hidden="true"
+      sx={{
+        mt: 1,
+        fontSize: 15,
+        lineHeight: 1.5,
+        color: "text.primary",
+        overflowWrap: "anywhere",
+      }}
+    >
+      <span lang={langs.source}>{i18n("style_preview_source")}</span>
+      <br />
+      <span lang={langs.translation} className={previewClass}>
+        {i18n("style_preview_translation")}
+      </span>
+    </Box>
+  );
+}
 
 /**
  * 单个自定义 CSS 样式编辑表单区域
@@ -160,8 +224,16 @@ function StyleFields({ customStyle, deleteStyle, updateStyle, isBuiltin }) {
 
 /**
  * 样式的折叠手风琴壳组件
+ * 摺疊時就顯示樣式名稱與即時預覽；目前全域規則使用中的樣式加上「全域預設」標記
  */
-function StyleAccordion({ customStyle, deleteStyle, updateStyle, isBuiltin }) {
+function StyleAccordion({
+  customStyle,
+  deleteStyle,
+  updateStyle,
+  isBuiltin,
+  isGlobalDefault,
+}) {
+  const i18n = useI18n();
   const [expanded, setExpanded] = useState(false);
 
   const handleChange = (e) => {
@@ -171,13 +243,30 @@ function StyleAccordion({ customStyle, deleteStyle, updateStyle, isBuiltin }) {
   return (
     <Accordion expanded={expanded} onChange={handleChange}>
       <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-        <Typography
-          sx={{
-            overflowWrap: "anywhere",
-          }}
-        >
-          {`${customStyle.styleName}`}
-        </Typography>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Typography
+              sx={{
+                overflowWrap: "anywhere",
+              }}
+            >
+              {`${customStyle.styleName}`}
+            </Typography>
+            {isGlobalDefault && (
+              <Chip
+                size="small"
+                color="primary"
+                variant="outlined"
+                label={i18n("style_global_default")}
+                data-style-default={customStyle.styleSlug}
+              />
+            )}
+          </Stack>
+          <StylePreview
+            styleSlug={customStyle.styleSlug}
+            styleCode={customStyle.styleCode}
+          />
+        </Box>
       </AccordionSummary>
       <AccordionDetails>
         {expanded && (
@@ -202,6 +291,11 @@ export default function StylesSetting() {
   const { customStyles, addStyle, deleteStyle, updateStyle } = useStyleList();
   // 系统内置的只读样式配置列表
   const { builtinStyles } = useAllTextStyles();
+  // 全域規則目前使用的樣式；還沒存過規則時就是新安裝的預設
+  const { list: rules = [] } = useRules();
+  const globalTextStyle =
+    rules.find((rule) => rule.pattern === GLOBAL_KEY)?.textStyle ??
+    GLOBLA_RULE.textStyle;
 
   // 添加新 CSS 样式
   const handleClick = (e) => {
@@ -233,6 +327,7 @@ export default function StylesSetting() {
               customStyle={customStyle}
               deleteStyle={deleteStyle}
               updateStyle={updateStyle}
+              isGlobalDefault={customStyle.styleSlug === globalTextStyle}
             />
           ))}
         </Box>
@@ -245,6 +340,7 @@ export default function StylesSetting() {
               deleteStyle={deleteStyle}
               updateStyle={updateStyle}
               isBuiltin={true}
+              isGlobalDefault={customStyle.styleSlug === globalTextStyle}
             />
           ))}
         </Box>
