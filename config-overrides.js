@@ -5,7 +5,9 @@ const MiniCssExtractPlugin = require("mini-css-extract-plugin");
 const TerserPlugin = require("terser-webpack-plugin");
 // const webpack = require("webpack");
 
-console.log("process.env.REACT_APP_CLIENT", process.env.REACT_APP_CLIENT);
+// 擴充功能 Popup 與設定頁專用範本：lang="zh-Hant-TW"、標題為品牌名、不載入遠端資源。
+// public/index.html 帶有 SEO 與社群分享標記，只留給 web 版首頁與油猴版使用。
+const extensionHtml = paths.appPublic + "/extension.html";
 
 // 方案 A：浏览器扩展的 Webpack 覆盖配置 (Popup, Options, Background, Content Scripts)
 const extWebpack = (config, env) => {
@@ -59,7 +61,7 @@ const extWebpack = (config, env) => {
     new HtmlWebpackPlugin({
       inject: true,
       chunks: ["options"],
-      template: paths.appHtml,
+      template: extensionHtml,
       filename: "options.html",
       minify,
     }),
@@ -67,7 +69,7 @@ const extWebpack = (config, env) => {
     new HtmlWebpackPlugin({
       inject: true,
       chunks: ["popup"],
-      template: paths.appHtml,
+      template: extensionHtml,
       filename: "popup.html",
       minify,
     }),
