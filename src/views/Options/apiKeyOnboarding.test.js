@@ -15,7 +15,12 @@ import {
   OPT_TRANS_DEEPLX,
   OPT_TRANS_GOOGLE_2,
   OPT_TRANS_OLLAMA,
+  OPT_TRANS_OPENAI,
 } from "../../config";
+import {
+  API_TYPES_REQUIRING_KEY,
+  needsKeyFallback,
+} from "../../apis/keyFallback";
 import { kissLog } from "../../libs/log";
 
 // 真的 libs/storage 會載入只能在擴充功能裡跑的 polyfill；這裡的測試都直接傳入 store
@@ -96,7 +101,9 @@ describe("hasConfiguredAiService", () => {
       hasConfiguredAiService([{ ...custom, url: "https://my.proxy/translate" }])
     ).toBe(true);
     expect(
-      hasConfiguredAiService([{ ...deeplx, url: "https://deeplx.me/translate" }])
+      hasConfiguredAiService([
+        { ...deeplx, url: "https://deeplx.me/translate" },
+      ])
     ).toBe(true);
   });
 
@@ -130,6 +137,72 @@ describe("hasConfiguredAiService", () => {
     expect(hasConfiguredAiService(undefined)).toBe(false);
     expect(hasConfiguredAiService(null)).toBe(false);
   });
+});
+
+// 引導和翻譯引擎（apis/keyFallback.js）要用同一套標準判斷「這個服務能不能用」：
+// 引擎直接使用的服務不能還提示「尚未設定」，引擎改用 Google 翻譯的也不能算已設定
+describe("hasConfiguredAiService agrees with the translation engine", () => {
+  const openai = findDefault(OPT_TRANS_OPENAI);
+
+  test("counts a key-requiring service pointed at a custom proxy without a key", () => {
+    expect(
+      hasConfiguredAiService([
+        {
+          ...openai,
+          key: "",
+          url: "https://my-proxy.example/v1/chat/completions",
+        },
+      ])
+    ).toBe(true);
+  });
+
+  test.each([
+    ["a custom header", { customHeader: '{"Authorization":"Bearer abc"}' }],
+    ["a request hook", { reqHook: "async (args) => args.req" }],
+  ])("counts %s that carries the credentials", (_, update) => {
+    expect(hasConfiguredAiService([{ ...openai, key: "", ...update }])).toBe(
+      true
+    );
+  });
+
+  test.each([",\n", " , \n , ", "\n\n"])(
+    "does not count a key made only of separators (%p)",
+    (key) => {
+      expect(hasConfiguredAiService([{ ...openai, key }])).toBe(false);
+      expect(
+        hasConfiguredAiService([{ ...findDefault(OPT_TRANS_CUSTOMIZE), key }])
+      ).toBe(false);
+    }
+  );
+
+  test("tolerates fields that are not strings", () => {
+    expect(
+      hasConfiguredAiService([
+        { ...openai, key: 42, customHeader: 1, reqHook: {}, url: 7 },
+      ])
+    ).toBe(false);
+  });
+
+  const scenarios = [
+    ["no key", { key: "" }],
+    ["separators only", { key: ",\n" }],
+    ["a key", { key: "sk-test" }],
+    ["a proxy URL", { key: "", url: "https://proxy.example/v1" }],
+    ["a custom header", { key: "", customHeader: '{"x-api-key":"k"}' }],
+    ["a request hook", { key: "", reqHook: "async () => {}" }],
+  ];
+  const cases = Array.from(API_TYPES_REQUIRING_KEY).flatMap((apiType) =>
+    scenarios.map(([label, update]) => [apiType, label, update])
+  );
+
+  // 有些服務預設是停用的；這裡比的是啟用後兩邊的判斷
+  test.each(cases)(
+    "%s with %s matches needsKeyFallback",
+    (apiType, _, update) => {
+      const api = { ...findDefault(apiType), isDisabled: false, ...update };
+      expect(hasConfiguredAiService([api])).toBe(!needsKeyFallback(api));
+    }
+  );
 });
 
 describe("getActiveApiSlug", () => {

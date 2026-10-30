@@ -34,6 +34,7 @@ import { debounce, scheduleIdle, genEventName, parseAITerms } from "./utils";
 import { escapeHTML } from "./html";
 import { apiTranslate } from "../apis";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "../apis/textFormat";
+import { isKeyFallbackEnabled } from "../config/setting";
 import { kissLog } from "./log";
 import { clearAllBatchQueue } from "./batchQueue";
 import { genTextClass } from "./style";
@@ -2686,7 +2687,12 @@ overflow-wrap: anywhere !important;`;
       }
     }
 
-    return apiTranslate({ ...args, textFormat });
+    // 沒填金鑰時要不要改用 Google 翻譯由基本設定決定，放在最後，hook 改不掉
+    return apiTranslate({
+      ...args,
+      textFormat,
+      fallbackOnMissingKey: isKeyFallbackEnabled(this.#setting),
+    });
   }
 
   // 查找指定节点下所有译文节点
@@ -3211,6 +3217,8 @@ overflow-wrap: anywhere !important;`;
             textFormat: TEXT_FORMAT_HTML,
             ...params,
             apiSetting,
+            // 腳本也不能繞過基本設定，把沒有金鑰的翻譯改送 Google
+            fallbackOnMissingKey: isKeyFallbackEnabled(this.#setting),
           });
         };
         interpreter.import({

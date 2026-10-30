@@ -3,6 +3,7 @@ import { truncateWords, throttle } from "../libs/utils.js";
 import { decodeHTMLEntities } from "../libs/html.js";
 import { apiTranslate } from "../apis/index.js";
 import { resolveApiPromptSettings } from "../config/prompt.js";
+import { isKeyFallbackEnabled } from "../config/setting.js";
 import { trustedTypesHelper } from "../libs/trustedTypes.js";
 import { isSubtitleModeEnabled } from "./modes.js";
 import {
@@ -680,6 +681,8 @@ export class BilingualSubtitleManager {
         apiSetting,
         docInfo,
         signal,
+        // 由 runSubtitle 帶入基本設定的開關；關閉時沒填金鑰就報錯，不改送 Google
+        fallbackOnMissingKey: isKeyFallbackEnabled(this.#setting),
         onStreamChunk: ({ text }) => {
           // 字幕单句翻译的流式 chunk 只更新当前字幕对象，不改时间轴结构。
           updateSubtitleTranslation(normalizeStreamText(text));

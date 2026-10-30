@@ -250,6 +250,35 @@ describe("BilingualSubtitleManager", () => {
     manager.destroy();
   });
 
+  // 基本設定關掉「沒有金鑰時改用 Google 翻譯」後，字幕也不能把文字送給 Google
+  test.each([
+    ["an old setting without the switch", {}, true],
+    ["the switch on", { fallbackOnMissingKey: true }, true],
+    ["the switch off", { fallbackOnMissingKey: false }, false],
+  ])("follows the key fallback switch with %s", async (_, update, expected) => {
+    const deferred = createDeferred();
+    apiTranslate.mockReturnValue(deferred.promise);
+
+    const videoEl = createVideoElement();
+    const failedSubtitle = {
+      ...subtitle,
+      translation: "[Translation failed]",
+    };
+    const manager = new BilingualSubtitleManager({
+      videoEl,
+      formattedSubtitles: [failedSubtitle],
+      setting: { ...setting, ...update },
+    });
+
+    manager.repairChunkTranslations([failedSubtitle]);
+
+    expect(apiTranslate.mock.calls[0][0].fallbackOnMissingKey).toBe(expected);
+
+    deferred.resolve({ trText: "譯文" });
+    await deferred.promise;
+    manager.destroy();
+  });
+
   test("does not repair untranslated chunk subtitles immediately", () => {
     const videoEl = createVideoElement();
     const untranslatedSubtitle = {

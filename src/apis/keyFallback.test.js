@@ -7,6 +7,10 @@ import {
   API_TYPES_REQUIRING_KEY,
   adaptFallbackParams,
   adaptFallbackResult,
+  apiDisplayName,
+  getKeyFallbackInfo,
+  hasApiKey,
+  markKeyFallbackResult,
   needsKeyFallback,
   resolveKeyFallbackSetting,
 } from "./keyFallback";
@@ -149,6 +153,36 @@ describe("needsKeyFallback", () => {
     expect(needsKeyFallback(undefined)).toBe(false);
     expect(needsKeyFallback(null)).toBe(false);
   });
+
+  // 匯入或同步來的設定可能帶著不是字串的欄位；設定頁的引導也會呼叫這裡，不能因此拋錯
+  test.each([
+    ["header", { customHeader: 123 }],
+    ["hook", { reqHook: { run: true } }],
+    ["url", { url: 42 }],
+  ])("tolerates a non-string %s", (_, update) => {
+    expect(() =>
+      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: "", ...update }))
+    ).not.toThrow();
+    expect(
+      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: "", ...update }))
+    ).toBe(true);
+  });
+});
+
+describe("hasApiKey", () => {
+  test.each([
+    ["sk-test", true],
+    [" sk-a ,\n sk-b ", true],
+    ["", false],
+    ["   ", false],
+    [",\n", false],
+    [" , \n , ", false],
+    [undefined, false],
+    [null, false],
+    [42, false],
+  ])("treats %p as having a key: %p", (key, expected) => {
+    expect(hasApiKey(key)).toBe(expected);
+  });
 });
 
 describe("resolveKeyFallbackSetting", () => {
@@ -184,6 +218,104 @@ describe("resolveKeyFallbackSetting", () => {
 
     expect(kissLog).toHaveBeenCalledTimes(1);
     expect(kissLog.mock.calls[0][0]).toContain("claude_nokey_once");
+  });
+});
+
+// 劃詞翻譯框要標出實際翻譯的服務，否則使用者不知道文字其實送到了 Google
+describe("markKeyFallbackResult", () => {
+  const selected = builtin(OPT_TRANS_OPENAI, {
+    apiSlug: "openai_work",
+    apiName: "公司 OpenAI",
+    key: "",
+  });
+
+  test("records the service the user picked and the one that translated", () => {
+    const result = Object.freeze({
+      trText: "你好",
+      srLang: "en",
+      isSame: false,
+    });
+
+    expect(
+      markKeyFallbackResult(result, selected, DEFAULT_API_SETTING)
+    ).toEqual({
+      trText: "你好",
+      srLang: "en",
+      isSame: false,
+      keyFallback: {
+        fromApiSlug: "openai_work",
+        fromApiName: "公司 OpenAI",
+        apiSlug: DEFAULT_API_SETTING.apiSlug,
+        apiName: DEFAULT_API_SETTING.apiName,
+      },
+    });
+    expect(result).not.toHaveProperty("keyFallback");
+  });
+
+  test("uses the slug when a service has no display name", () => {
+    const marked = markKeyFallbackResult(
+      { trText: "x" },
+      { ...selected, apiName: "  " },
+      { ...DEFAULT_API_SETTING, apiName: "" }
+    );
+
+    expect(marked.keyFallback.fromApiName).toBe("openai_work");
+    expect(marked.keyFallback.apiName).toBe(DEFAULT_API_SETTING.apiSlug);
+  });
+
+  test("tolerates a non-string display name from imported settings", () => {
+    const marked = markKeyFallbackResult(
+      { trText: "x" },
+      { ...selected, apiName: 42 },
+      DEFAULT_API_SETTING
+    );
+
+    expect(marked.keyFallback.fromApiName).toBe("openai_work");
+  });
+});
+
+// 劃詞翻譯框在送出前就要知道文字會不會改送 Google，載入中與翻譯失敗時才標得對
+describe("getKeyFallbackInfo", () => {
+  const selected = builtin(OPT_TRANS_OPENAI, {
+    apiSlug: "openai_work",
+    apiName: "公司 OpenAI",
+    key: "",
+  });
+
+  test("describes the switch the same way apiTranslate reports it", () => {
+    expect(getKeyFallbackInfo(selected)).toEqual(
+      markKeyFallbackResult({}, selected, DEFAULT_API_SETTING).keyFallback
+    );
+  });
+
+  test("is null when the switch is off", () => {
+    expect(getKeyFallbackInfo(selected, false)).toBeNull();
+  });
+
+  test.each([
+    ["a service with a key", { ...selected, key: "sk-test" }],
+    ["a keyless service", builtin(OPT_TRANS_GOOGLE_2)],
+    ["a missing service", undefined],
+  ])("is null for %s", (_, apiSetting) => {
+    expect(getKeyFallbackInfo(apiSetting)).toBeNull();
+  });
+
+  test("does not log, since nothing is sent yet", () => {
+    kissLog.mockClear();
+    getKeyFallbackInfo({ ...selected, apiSlug: "openai_label_only" });
+    expect(kissLog).not.toHaveBeenCalled();
+  });
+});
+
+describe("apiDisplayName", () => {
+  test.each([
+    [{ apiName: " 公司 OpenAI ", apiSlug: "openai_work" }, "公司 OpenAI"],
+    [{ apiName: "  ", apiSlug: "openai_work" }, "openai_work"],
+    [{ apiName: 42, apiSlug: "openai_work" }, "openai_work"],
+    [{ apiName: { zh: "x" }, apiSlug: "openai_work" }, "openai_work"],
+    [{ apiSlug: "openai_work" }, "openai_work"],
+  ])("shows %p as %p", (apiSetting, expected) => {
+    expect(apiDisplayName(apiSetting)).toBe(expected);
   });
 });
 

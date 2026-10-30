@@ -39,6 +39,7 @@ import { sendBgMsg } from "../../libs/msg";
 import { kissLog, LogLevel } from "../../libs/log";
 import SettingBackup from "./SettingBackup";
 import NetworkListField from "./NetworkListField";
+import KeyFallbackSwitch from "./KeyFallbackSwitch";
 import ValidationInput from "../../hooks/ValidationInput";
 
 /**
@@ -404,6 +405,9 @@ export default function Settings() {
             </Grid>
           </Grid>
         </Box>
+
+        {/* 沒填 API 金鑰時是否改用 Google 翻譯（關閉後文字不會改送 Google） */}
+        <KeyFallbackSwitch />
 
         {/* 翻译跳过语言：遇到选中的目标语言时跳过自动网页翻译 */}
         <TextField
