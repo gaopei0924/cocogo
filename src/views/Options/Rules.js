@@ -9,6 +9,7 @@ import {
   GLOBAL_KEY,
   DEFAULT_RULE,
   GLOBLA_RULE,
+  INSTALL_DEFAULT_RULES,
   OPT_LANGS_FROM_REVERSED as OPT_LANGS_FROM,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
   URL_KISS_RULES_NEW_ISSUE,
@@ -70,6 +71,12 @@ import { useApiList } from "../../hooks/Api";
 import ShowMoreButton from "./ShowMoreButton";
 import { useConfirm } from "../../hooks/Confirm";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
+
+// 全域規則按「恢復預設」時套用新安裝的預設（閱讀（推薦）樣式），而不是程式內退路 GLOBLA_RULE 的「無」。
+// GLOBLA_RULE 仍是表單補缺欄位的基底，因為執行期合併規則用的也是它
+const GLOBAL_RESTORE_RULE =
+  INSTALL_DEFAULT_RULES.find((item) => item.pattern === GLOBAL_KEY) ||
+  GLOBLA_RULE;
 
 // 计算规则的初始表单值
 const calculateInitialValues = (rule) => {
@@ -209,12 +216,11 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
     setFormValues(initialFormValues);
   };
 
-  // 恢复默认设置处理器：将当前规则配置内容还原为系统预置规则
+  // 恢复默认设置处理器：将当前规则配置内容还原为系统预置规则（保留 pattern）
   const handleRestore = (e) => {
     e.preventDefault();
     setFormValues(({ pattern }) => ({
-      // REVIEW: GLOBLA_RULE 存在拼写错误。此处继续沿用。
-      ...(pattern === "*" ? GLOBLA_RULE : DEFAULT_RULE),
+      ...(pattern === GLOBAL_KEY ? GLOBAL_RESTORE_RULE : DEFAULT_RULE),
       pattern,
     }));
   };
