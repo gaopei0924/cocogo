@@ -7,6 +7,7 @@ import {
   API_TYPES_REQUIRING_KEY,
   adaptFallbackParams,
   adaptFallbackResult,
+  hasApiKey,
   needsKeyFallback,
   resolveKeyFallbackSetting,
 } from "./keyFallback";
@@ -148,6 +149,36 @@ describe("needsKeyFallback", () => {
   test("ignores a missing setting", () => {
     expect(needsKeyFallback(undefined)).toBe(false);
     expect(needsKeyFallback(null)).toBe(false);
+  });
+
+  // 匯入或同步來的設定可能帶著不是字串的欄位；設定頁的引導也會呼叫這裡，不能因此拋錯
+  test.each([
+    ["header", { customHeader: 123 }],
+    ["hook", { reqHook: { run: true } }],
+    ["url", { url: 42 }],
+  ])("tolerates a non-string %s", (_, update) => {
+    expect(() =>
+      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: "", ...update }))
+    ).not.toThrow();
+    expect(
+      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: "", ...update }))
+    ).toBe(true);
+  });
+});
+
+describe("hasApiKey", () => {
+  test.each([
+    ["sk-test", true],
+    [" sk-a ,\n sk-b ", true],
+    ["", false],
+    ["   ", false],
+    [",\n", false],
+    [" , \n , ", false],
+    [undefined, false],
+    [null, false],
+    [42, false],
+  ])("treats %p as having a key: %p", (key, expected) => {
+    expect(hasApiKey(key)).toBe(expected);
   });
 });
 

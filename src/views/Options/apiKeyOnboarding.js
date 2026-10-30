@@ -19,6 +19,12 @@ import {
 } from "../../config";
 import { storage } from "../../libs/storage";
 import { kissLog } from "../../libs/log";
+// 背景頁也會載入這個檔案：keyFallback.js 只依賴設定常數與文字工具，不會帶進 React／MUI
+import {
+  API_TYPES_REQUIRING_KEY,
+  hasApiKey,
+  needsKeyFallback,
+} from "../../apis/keyFallback";
 
 export const APIKEY_NOTICE_STORAGE_KEY = `${STORAGE_PREFIX}_apikey_notice`;
 
@@ -43,10 +49,9 @@ const KEYLESS_CONFIG_FIELDS = ["url", "model"];
 
 const trimText = (value) => (typeof value === "string" ? value.trim() : "");
 
-const hasUserKey = (api, builtinKeys) => {
-  const key = trimText(api.key);
-  return key !== "" && key !== builtinKeys.get(api.apiType);
-};
+// 只有分隔符號的金鑰不算（與翻譯引擎相同）；內建的公開金鑰也不算
+const hasUserKey = (api, builtinKeys) =>
+  hasApiKey(api.key) && trimText(api.key) !== builtinKeys.get(api.apiType);
 
 const hasCustomizedKeylessSetup = (api, defaultsByType) => {
   if (!KEYLESS_TYPES.has(api.apiType)) {
@@ -59,16 +64,35 @@ const hasCustomizedKeylessSetup = (api, defaultsByType) => {
   });
 };
 
+const isActiveKeylessService = (api, activeApiSlug) =>
+  Boolean(activeApiSlug) &&
+  api.apiSlug === activeApiSlug &&
+  KEYLESS_TYPES.has(api.apiType);
+
+// 需要金鑰的服務（OpenAI、Claude、DeepL…）直接沿用翻譯引擎的判斷：引擎不必改用 Google 翻譯就算設定好了，
+// 包括改成自架或代理網址、在自訂標頭或請求 hook 帶驗證資訊；只填分隔符號的金鑰則仍算沒填
+const isConfiguredService = (
+  api,
+  { builtinKeys, defaultsByType, activeApiSlug }
+) =>
+  API_TYPES_REQUIRING_KEY.has(api.apiType)
+    ? !needsKeyFallback(api)
+    : hasUserKey(api, builtinKeys) ||
+      hasCustomizedKeylessSetup(api, defaultsByType) ||
+      isActiveKeylessService(api, activeApiSlug);
+
 /**
  * 使用者是否已經設定好一個 AI（或自架）翻譯服務。
  *
- * 算數的情況：任一啟用中的服務填了自己的金鑰（內建的公開金鑰不算）；
- * Ollama、Custom、DeepLX 改過網址或模型；或目前使用中的服務本來就不需要金鑰（例如瀏覽器內建 AI）。
+ * 算數的情況：需要金鑰的服務在翻譯引擎眼中可以直接使用（見 apis/keyFallback.js 的 needsKeyFallback）；
+ * 其他服務填了自己的金鑰（內建的公開金鑰不算）；Ollama、Custom、DeepLX 改過網址或模型；
+ * 或目前使用中的服務本來就不需要金鑰（例如瀏覽器內建 AI）。
  *
  * @param {Array<Object>} transApis 設定裡的翻譯服務清單
  * @param {Object} [options]
  * @param {string} [options.activeApiSlug] 全域規則目前使用的服務
  * @param {Array<Object>} [options.defaultApis] 內建服務預設值，用來排除內建金鑰與預設網址
+ *   （需要金鑰的服務以翻譯引擎內建的預設網址為準，不看這個參數）
  * @returns {boolean}
  */
 export function hasConfiguredAiService(
@@ -83,14 +107,8 @@ export function hasConfiguredAiService(
     (api) => api && !api.isDisabled
   );
 
-  return enabled.some(
-    (api) =>
-      hasUserKey(api, builtinKeys) ||
-      hasCustomizedKeylessSetup(api, defaultsByType) ||
-      (Boolean(activeApiSlug) &&
-        api.apiSlug === activeApiSlug &&
-        KEYLESS_TYPES.has(api.apiType))
-  );
+  const context = { builtinKeys, defaultsByType, activeApiSlug };
+  return enabled.some((api) => isConfiguredService(api, context));
 }
 
 /**

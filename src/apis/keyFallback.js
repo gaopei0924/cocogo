@@ -45,22 +45,32 @@ const BUILTIN_URLS = new Map(
   DEFAULT_API_LIST.map(({ apiType, url }) => [apiType, url || ""])
 );
 
-// 多組金鑰以換行或逗號分隔，只剩分隔符號時視同沒填
-const hasApiKey = (key) =>
+// 匯入或同步來的設定可能帶著非字串欄位，一律當成空字串，避免 .trim() 拋錯
+const trimText = (value) => (typeof value === "string" ? value.trim() : "");
+
+/**
+ * 是否填了金鑰。多組金鑰以換行或逗號分隔，只剩分隔符號時視同沒填（與送出請求時挑金鑰的規則一致）。
+ * 設定頁的首次使用引導也用這個判斷，兩邊才不會一個說已設定、一個卻改用 Google 翻譯。
+ *
+ * @param {*} key 設定裡的 key 欄位
+ * @returns {boolean}
+ */
+export const hasApiKey = (key) =>
   typeof key === "string" && key.split(/\n|,/).some((item) => item.trim());
 
 // 使用者改過網址（自架或代理服務）就可能不需要金鑰，不替換
 const usesBuiltinUrl = ({ apiType, url }) => {
-  const trimmed = typeof url === "string" ? url.trim() : "";
+  const trimmed = trimText(url);
   return !trimmed || trimmed === BUILTIN_URLS.get(apiType);
 };
 
 // 自訂 header 或請求 hook 可能自行帶上驗證資訊，不替換
 const hasCustomAuth = ({ customHeader, reqHook }) =>
-  Boolean(customHeader?.trim() || reqHook?.trim());
+  Boolean(trimText(customHeader) || trimText(reqHook));
 
 /**
  * 判斷這個服務設定是否因缺少金鑰而需要改用預設服務。
+ * 這也是「需要金鑰的服務算不算設定好了」的唯一標準：設定頁的首次使用引導直接沿用。
  *
  * @param {Object|null|undefined} apiSetting 翻譯服務設定
  * @returns {boolean}
