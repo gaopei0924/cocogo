@@ -4,6 +4,7 @@
  */
 
 import { DOM_PREFIX } from "./brand";
+import { resolveI18nText } from "../libs/uiLanguage";
 
 export const UI_LANGS = [
   ["en", "English"],
@@ -2980,27 +2981,6 @@ export const I18N = {
     ja: `単語をインポートするには、1行に1単語ずつ記述したtxtファイルを使用してください。`,
     ko: `단어를 가져오려면 한 줄에 한 단어씩 .txt 파일을 사용하세요.`,
   },
-  btn_tip_click_away: {
-    zh: `失焦隐藏/显示`,
-    en: `Loss of focus hide/show`,
-    zh_TW: `失焦隱藏/顯示`,
-    ja: `フォーカスを失った時に非表示/表示`,
-    ko: `포커스 잃을 시 숨기기/표시`,
-  },
-  btn_tip_follow_selection: {
-    zh: `跟随/固定模式`,
-    en: `Follow/Fixed Mode`,
-    zh_TW: `跟隨/固定模式`,
-    ja: `追従/固定モード`,
-    ko: `따라가기/고정 모드`,
-  },
-  btn_tip_simple_style: {
-    zh: `迷你/常规模式`,
-    en: `Mini/Regular Mode`,
-    zh_TW: `迷你/常規模式`,
-    ja: `ミニ/通常モード`,
-    ko: `미니/일반 모드`,
-  },
   btn_tip_dark_mode: {
     zh: `亮色/暗色/跟随系统`,
     en: `Light/Dark/Auto`,
@@ -4463,6 +4443,38 @@ export const I18N = {
     ja: `翻訳キャッシュを消去できませんでした。しばらくしてからもう一度お試しください。`,
     ko: `번역 캐시를 지우지 못했습니다. 잠시 후 다시 시도하세요.`,
   },
+  // ---- int/polish ----
+  share_string_replace_sync_title: {
+    zh: `要替换当前的同步设置吗？`,
+    en: `Replace your current sync settings?`,
+    zh_TW: `要取代目前的同步設定嗎？`,
+    ja: `現在の同期設定を置き換えますか？`,
+    ko: `현재 동기화 설정을 바꿀까요?`,
+  },
+  share_string_replace_sync_message: {
+    zh: `这个分享字符串会把同步改连到下面的位置，替换你当前的同步设置。之后同步时，你的设置和规则会上传到那里，请确认这是你信任的服务器。`,
+    en: `This share string points sync to the location below and replaces your current sync settings. When you sync, your settings and rules will be uploaded there, so make sure it's a server you trust.`,
+    zh_TW: `這個分享字串會把同步改連到下面的位置，取代你目前的同步設定。之後同步時，你的設定和規則會上傳到那裡，請確認這是你信任的伺服器。`,
+    ja: `この共有文字列は同期先を下記に切り替え、現在の同期設定を置き換えます。同期すると設定とルールがそこにアップロードされるので、信頼できるサーバーか確認してください。`,
+    ko: `이 공유 문자열은 동기화 대상을 아래 위치로 바꾸고 현재 동기화 설정을 대체합니다. 동기화하면 설정과 규칙이 그곳에 업로드되므로 신뢰할 수 있는 서버인지 확인하세요.`,
+  },
+  share_string_replace_sync_action: {
+    zh: `替换`,
+    en: `Replace`,
+    zh_TW: `取代`,
+    ja: `置き換える`,
+    ko: `바꾸기`,
+  },
 };
 
-export const newI18n = (lang) => (key) => I18N[key]?.[lang] || "";
+/**
+ * 頁面內（內容腳本、字幕、油猴選單等不在設定頁 Hook 裡的地方）取得文案的函式。
+ * 缺字時與設定頁的 getI18n 相同：目前語言 → zh_TW → en → defaultText，空字串視同缺字。
+ *
+ * @param {string} [lang] 介面語言；缺少或不認得時會落到 zh_TW
+ * @returns {(key: string, defaultText?: string) => string}
+ */
+export const newI18n =
+  (lang) =>
+  (key, defaultText = "") =>
+    resolveI18nText(I18N, lang, key, defaultText);

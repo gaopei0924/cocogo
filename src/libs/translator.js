@@ -46,6 +46,7 @@ import { injectInternalCss } from "./injector";
 import { isExt } from "./client";
 import { sendBgMsg } from "./msg";
 import { getDocInfo } from "./docInfo";
+import { DEFAULT_UI_LANG } from "./uiLanguage";
 
 /**
  * @class Translator
@@ -1800,7 +1801,7 @@ export class Translator {
 
   // 创建带错误信息浮层的重试按钮，浮层内支持直接复制错误内容
   #createRetryErrorNode(errorText, onRetry) {
-    const i18n = newI18n(this.#setting.uiLang || "zh");
+    const i18n = newI18n(this.#setting.uiLang || DEFAULT_UI_LANG);
     const copyText = i18n("copy") || "Copy";
     const isDarkMode =
       this.#setting.darkMode === "dark" ||
@@ -3169,16 +3170,6 @@ overflow-wrap: anywhere !important;`;
     this.#isJsInjected = true;
 
     try {
-      // const { injectJs, injectCss } = this.#rule;
-      // if (isExt) {
-      //   injectJs && sendBgMsg(MSG_INJECT_JS, injectJs);
-      //   injectCss && sendBgMsg(MSG_INJECT_CSS, injectCss);
-      // } else {
-      //   injectJs &&
-      //     injectInlineJs(injectJs, "kiss-translator-userinit-injector");
-      //   injectCss && injectInternalCss(injectCss);
-      // }
-
       const { injectJs, injectCss, toLang } = this.#rule;
 
       if (isExt) {

@@ -2,41 +2,13 @@ import { useEffect } from "react";
 import { useSetting } from "./Setting";
 import { I18N, URL_RAW_PREFIX } from "../config";
 import { useGet } from "./Fetch";
-import { applyDocumentLang } from "../libs/uiLanguage";
-
-// 目前語言缺字時的備援順序：先用繁體中文（主要使用者），再用英文
-const FALLBACK_UI_LANGS = ["zh_TW", "en"];
+import { applyDocumentLang, resolveI18nText } from "../libs/uiLanguage";
 
 // 中日文介面用全形括號，其他語言用半形括號加空格
 const FULLWIDTH_BRACKET_LANGS = new Set(["zh", "zh_TW", "ja"]);
 
-const hasText = (value) => typeof value === "string" && value !== "";
-
 /**
- * 從字典取出指定語言的文案；缺字時依序退回 zh_TW、en，最後才用 defaultText。
- *
- * 空字串視同缺字，避免畫面上出現空白標籤。
- *
- * @param {Object} messages 字典，形如 { key: { zh_TW: "...", en: "..." } }
- * @param {string} uiLang 目前介面語言，例如 "zh_TW"
- * @param {string} key 翻譯鍵名
- * @param {string} [defaultText=""] 所有語言都缺字時的備用文字
- * @returns {string} 本地化後的文字
- */
-export const resolveI18nText = (messages, uiLang, key, defaultText = "") => {
-  const entry = messages?.[key];
-  if (!entry) {
-    return defaultText;
-  }
-
-  const text = [uiLang, ...FALLBACK_UI_LANGS]
-    .map((lang) => entry[lang])
-    .find(hasText);
-  return text ?? defaultText;
-};
-
-/**
- * 取得多語言文字的工具函式
+ * 取得多語言文字的工具函式（缺字時的備援規則見 libs/uiLanguage.js 的 resolveI18nText）
  * @param {string} uiLang 目前介面語言（如 "zh_TW"、"en"）
  * @param {string} key 翻譯鍵名
  * @param {string} defaultText 預設備用文字

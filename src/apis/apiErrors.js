@@ -34,9 +34,9 @@ const resolveUiLang = async () => {
   }
 };
 
-// 讀取介面語言的文案，缺少時回退繁體中文，並代入 {name} 參數
+// 讀取介面語言的文案（缺字時由 newI18n 退回繁體中文、再退回英文），並代入 {name} 參數
 const formatI18n = (uiLang, key, values) => {
-  const template = newI18n(uiLang)(key) || newI18n(DEFAULT_UI_LANG)(key);
+  const template = newI18n(uiLang)(key);
   // 用函式替換，避免模型名稱或服務商訊息裡的 $& 之類字元被當成替換語法
   return template.replace(/\{(\w+)\}/g, (match, name) =>
     Object.prototype.hasOwnProperty.call(values, name) ? values[name] : match

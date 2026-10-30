@@ -412,3 +412,100 @@ describe("Options Rules personal import", () => {
     view.unmount();
   });
 });
+
+describe("Options Rules restore default", () => {
+  const {
+    DEFAULT_RULE,
+    GLOBLA_RULE,
+    INSTALL_DEFAULT_RULES,
+    OPT_STYLE_NONE,
+    OPT_STYLE_READING,
+  } = jest.requireActual("../../config");
+
+  const buttonByText = (container, text) => {
+    const button = [...container.querySelectorAll("button")].find(
+      (item) => item.textContent.trim() === text
+    );
+    if (!button) {
+      throw new Error(`Unable to find button ${text}`);
+    }
+    return button;
+  };
+
+  const clickButton = async (container, text) => {
+    await act(async () => {
+      buttonByText(container, text).click();
+    });
+  };
+
+  // 進入編輯、恢復預設、儲存，回傳寫回去的規則
+  const restoreAndSave = async (container) => {
+    await clickButton(container, "edit");
+    await clickButton(container, "restore_default");
+    await clickButton(container, "save");
+    expect(mockPutRule).toHaveBeenCalledTimes(1);
+    return mockPutRule.mock.calls[0];
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSubRules = createSubRules({ selectedRules: [] });
+    useSubRules.mockImplementation(() => mockSubRules);
+    useSyncCaches.mockReturnValue({
+      dataCaches: {},
+      updateDataCache: mockUpdateDataCache,
+      deleteDataCache: mockDeleteDataCache,
+      reloadSync: mockReloadSync,
+    });
+  });
+
+  test("restoring the global rule gives the new-install default (reading style), not 無", async () => {
+    useRules.mockReturnValue({
+      list: [
+        {
+          ...GLOBLA_RULE,
+          textStyle: OPT_STYLE_NONE,
+          selector: "p",
+          toLang: "ja",
+        },
+      ],
+      put: mockPutRule,
+    });
+    const view = renderRules();
+    await flushEffects();
+
+    const [pattern, saved] = await restoreAndSave(view.container);
+
+    expect(pattern).toBe("*");
+    expect(saved).toEqual({ ...INSTALL_DEFAULT_RULES[0], pattern: "*" });
+    expect(saved.textStyle).toBe(OPT_STYLE_READING);
+
+    view.unmount();
+  });
+
+  test("restoring a personal rule still uses the per-site default and keeps its pattern", async () => {
+    useRules.mockReturnValue({
+      list: [
+        { ...DEFAULT_RULE, pattern: "example.com", selector: "article" },
+        { ...GLOBLA_RULE },
+      ],
+      put: mockPutRule,
+    });
+    const view = renderRules();
+    await openPersonalTab(view);
+
+    const summary = [...view.container.querySelectorAll("p")].find(
+      (item) => item.textContent === "example.com"
+    );
+    await act(async () => {
+      summary.click();
+    });
+
+    const [pattern, saved] = await restoreAndSave(view.container);
+
+    expect(pattern).toBe("example.com");
+    expect(saved).toEqual({ ...DEFAULT_RULE, pattern: "example.com" });
+
+    view.unmount();
+  });
+});

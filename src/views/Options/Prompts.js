@@ -49,6 +49,7 @@ import {
 } from "../../config";
 import { usePromptList } from "../../hooks/Prompt";
 import CodeField from "./CodeField";
+import { FILL_COLUMN_SX, FILL_ITEM_SX } from "./fillViewport";
 
 const TRANSLATION_PROMPT_PLACEHOLDERS = [
   INPUT_PLACE_TEXT,
@@ -445,8 +446,9 @@ export default function Prompts() {
   };
 
   return (
-    <Box>
-      <Stack spacing={3}>
+    // md 以上撐滿 ContentShell 的外框（見 fillViewport.js），md 以下維持整頁捲動
+    <Box sx={FILL_COLUMN_SX}>
+      <Stack spacing={3} sx={FILL_ITEM_SX}>
         <Box>
           <Stack
             direction="row"
@@ -508,8 +510,8 @@ export default function Prompts() {
             borderColor: "divider",
             borderRadius: 1,
             overflow: "hidden",
-            height: { md: "calc(100vh - 140px)" },
-            minHeight: { md: 450 },
+            // 高度交給 ContentShell 的外框：吃下剩餘高度，左右兩欄各自捲動
+            ...FILL_ITEM_SX,
           }}
         >
           <Box

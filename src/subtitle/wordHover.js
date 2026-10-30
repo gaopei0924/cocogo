@@ -135,6 +135,14 @@ export function wrapWordsWithSpans(text) {
   );
 }
 
+// 氣泡標題列：單字與關閉鈕。
+// 不能寫行內 onclick：HTML 會先經過 DOMPurify（trustedTypesHelper.createHTML），事件屬性會被拿掉，
+// 關閉鈕的點擊改由 #setTooltipContent 在寫入內容後另外綁定
+const tooltipHeaderHtml = (word) => `<div class="kiss-word-tooltip-header">
+          <span>${word}</span>
+          <button type="button" class="kiss-word-tooltip-close">×</button>
+        </div>`;
+
 export class WordTooltipController {
   constructor({ getVideoContainer, getTimestamp }) {
     this.getVideoContainer = getVideoContainer;
@@ -264,14 +272,8 @@ export class WordTooltipController {
         timestamp,
       });
 
-      if (this.tooltipEl) {
-        this.tooltipEl.innerHTML =
-          trustedTypesHelper.createHTML(`<div class="kiss-word-tooltip-header">
-        <span>${word}</span>
-        <button class="kiss-word-tooltip-close" onclick="this.closest('.kiss-word-tooltip').remove()">×</button>
-      </div>
+      this.#setTooltipContent(`${tooltipHeaderHtml(word)}
       <div class="kiss-word-definition">Failed to load definition</div>`);
-      }
     }
   }
 
@@ -321,10 +323,7 @@ export class WordTooltipController {
       dictResult &&
       (dictResult.trs || dictResult.aus || dictResult.sentences)
     ) {
-      let content = `<div class="kiss-word-tooltip-header">
-          <span>${word}</span>
-          <button class="kiss-word-tooltip-close" onclick="this.closest('.kiss-word-tooltip').remove()">×</button>
-        </div>`;
+      let content = tooltipHeaderHtml(word);
 
       if (dictResult.aus && dictResult.aus.length > 0) {
         content += "<div>";
@@ -352,19 +351,20 @@ export class WordTooltipController {
         content += "</div>";
       }
 
-      if (this.tooltipEl) {
-        this.tooltipEl.innerHTML = trustedTypesHelper.createHTML(content);
-      }
+      this.#setTooltipContent(content);
       return;
     }
 
-    if (this.tooltipEl) {
-      this.tooltipEl.innerHTML =
-        trustedTypesHelper.createHTML(`<div class="kiss-word-tooltip-header">
-          <span>${word}</span>
-          <button class="kiss-word-tooltip-close" onclick="this.closest('.kiss-word-tooltip').remove()">×</button>
-        </div>
+    this.#setTooltipContent(`${tooltipHeaderHtml(word)}
         <div class="kiss-word-definition">No definition found</div>`);
-    }
+  }
+
+  // 寫入氣泡內容並綁定關閉鈕；查詢期間氣泡已被關閉（tooltipEl 為 null）時直接略過
+  #setTooltipContent(html) {
+    if (!this.tooltipEl) return;
+    this.tooltipEl.innerHTML = trustedTypesHelper.createHTML(html);
+    this.tooltipEl
+      .querySelector(".kiss-word-tooltip-close")
+      ?.addEventListener("click", () => this.hideWordTooltip());
   }
 }

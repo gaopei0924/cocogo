@@ -55,7 +55,8 @@ jest.mock("../../components/Logo", () => {
 
   return {
     __esModule: true,
-    default: () => React.createElement("span", { "data-testid": "logo" }),
+    default: ({ alt }) =>
+      React.createElement("span", { "data-testid": "logo", "data-alt": alt }),
   };
 });
 
@@ -288,5 +289,12 @@ describe("TranBoxHeader", () => {
     Array.from(logoWrapper.classList).forEach((className) => {
       expect(css).not.toContain(`.${className}:hover`);
     });
+  });
+
+  test("Logo 旁邊已經寫出品牌名，圖片設為裝飾，螢幕閱讀器不會念兩次", () => {
+    rendered = renderHeader();
+    const logo = rendered.container.querySelector('[data-testid="logo"]');
+
+    expect(logo.getAttribute("data-alt")).toBe("");
   });
 });

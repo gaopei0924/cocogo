@@ -2,6 +2,7 @@ import {
   DEFAULT_UI_LANG,
   applyDocumentLang,
   mapBrowserLangToUiLang,
+  resolveI18nText,
   toDocumentLang,
 } from "./uiLanguage";
 
@@ -105,5 +106,34 @@ describe("applyDocumentLang", () => {
   test("ignores a missing document instead of throwing", () => {
     expect(() => applyDocumentLang("en", undefined)).not.toThrow();
     expect(() => applyDocumentLang("en", {})).not.toThrow();
+  });
+});
+
+describe("resolveI18nText", () => {
+  const messages = {
+    full: { zh: "简", en: "En", zh_TW: "繁", ja: "日", ko: "한" },
+    only_tw: { zh_TW: "繁", en: "En" },
+    only_en: { en: "En" },
+    empty_ja: { zh_TW: "繁", ja: "" },
+  };
+
+  test("uses the current language when it has a value", () => {
+    expect(resolveI18nText(messages, "ja", "full")).toBe("日");
+    expect(resolveI18nText(messages, "zh", "full")).toBe("简");
+  });
+
+  test("falls back to zh_TW, then en, when the current language is missing", () => {
+    expect(resolveI18nText(messages, "ja", "only_tw")).toBe("繁");
+    expect(resolveI18nText(messages, "ko", "only_en")).toBe("En");
+  });
+
+  test("treats an empty string as missing so labels never render blank", () => {
+    expect(resolveI18nText(messages, "ja", "empty_ja")).toBe("繁");
+  });
+
+  test("returns the default text only when no language has the key", () => {
+    expect(resolveI18nText(messages, "ja", "missing", "預設")).toBe("預設");
+    expect(resolveI18nText(messages, "ja", "missing")).toBe("");
+    expect(resolveI18nText(undefined, "ja", "full", "預設")).toBe("預設");
   });
 });

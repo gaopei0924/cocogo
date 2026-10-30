@@ -174,7 +174,7 @@ pnpm build
 // `toggle_transbox`    打开/关闭翻译弹窗
 // `toggle_hover_node`  翻译鼠标悬停段落
 // `input_translate`    翻译输入框
-window.dispatchEvent(new CustomEvent("kiss_translator", {detail: { action: "toggle_translate" }}));
+window.dispatchEvent(new CustomEvent("cocogo_translator", {detail: { action: "toggle_translate" }}));
 ```
 
 ## 交流

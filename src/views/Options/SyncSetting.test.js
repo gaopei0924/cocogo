@@ -1,6 +1,7 @@
 /**
  * 同步設定頁的分享字串：複製時要求設定分享密碼並輸出加密字串；
- * 匯入時，加密字串要輸入分享密碼，舊版明文字串仍可匯入但會警告。
+ * 匯入時，加密字串要輸入分享密碼，舊版明文字串仍可匯入但會警告；
+ * 已有同步連線時，匯入前要先確認分享字串要把同步改連到哪裡。
  */
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -44,6 +45,7 @@ const {
   decodeShareString,
   encodeShareString,
 } = require("../../libs/shareString");
+const { ConfirmProvider } = require("../../hooks/Confirm");
 const SyncSetting = require("./SyncSetting").default;
 
 const SYNC = {
@@ -54,6 +56,15 @@ const SYNC = {
   syncEncryptKey: "encrypt-pass-SECRET",
 };
 const PASSPHRASE = "a long share passphrase";
+// 別人做的分享字串：指向另一台伺服器
+const OTHER_SYNC = {
+  syncType: "Cocogo Sync",
+  syncUrl: "https://sync.attacker.example/worker",
+  syncUser: "",
+  syncKey: "their-key",
+  syncEncryptKey: "their-encrypt-key",
+};
+const EMPTY_SYNC = { syncType: "Cocogo Sync", syncUrl: "", syncKey: "" };
 
 const originals = {};
 const defineGlobal = (target, name, value) => {
@@ -104,7 +115,11 @@ function renderSync() {
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
-    root.render(<SyncSetting />);
+    root.render(
+      <ConfirmProvider>
+        <SyncSetting />
+      </ConfirmProvider>
+    );
   });
 }
 
@@ -114,6 +129,13 @@ const buttonByText = (scope, text) =>
   );
 
 const dialog = () => document.querySelector('[role="dialog"]');
+
+// 共用確認框（hooks/Confirm.js）；與分享密碼對話框可能同時存在，用標題 id 區分
+const confirmDialog = () =>
+  document.querySelector('[aria-labelledby="confirm-dialog-title"]');
+
+const legacyString = (config) =>
+  `cg_${Buffer.from(JSON.stringify(config)).toString("base64")}`;
 
 const passwordInputs = () => [
   ...dialog().querySelectorAll('input[type="password"]'),
@@ -207,7 +229,7 @@ describe("SyncSetting share string", () => {
   test("an encrypted share string needs the right passphrase to import", async () => {
     const shareString = await encodeShareString(SYNC, PASSPHRASE);
     clipboard.readText.mockResolvedValue(shareString);
-    mockSync = { syncType: "Cocogo Sync", syncUrl: "", syncKey: "" };
+    mockSync = EMPTY_SYNC;
     renderSync();
 
     await click(buttonByText(container, "import"));
@@ -225,12 +247,14 @@ describe("SyncSetting share string", () => {
     await click(buttonByText(dialog(), "share_string_import_action"));
     await waitFor(() => expect(mockUpdateSync).toHaveBeenCalledWith(SYNC));
     expect(mockAlert.success).toHaveBeenCalledWith("share_string_imported");
+    // 還沒有同步連線，不需要確認
+    expect(confirmDialog()).toBeNull();
     expect(loggedText()).not.toMatch(/cg2_|SECRET/);
   });
 
   test("a legacy base64 share string still imports, with an unencrypted warning", async () => {
-    const legacy = `cg_${Buffer.from(JSON.stringify(SYNC)).toString("base64")}`;
-    clipboard.readText.mockResolvedValue(legacy);
+    clipboard.readText.mockResolvedValue(legacyString(SYNC));
+    mockSync = EMPTY_SYNC;
     renderSync();
 
     await click(buttonByText(container, "import"));
@@ -260,5 +284,134 @@ describe("SyncSetting share string", () => {
     await click(buttonByText(container, "import"));
 
     expect(mockAlert.error).toHaveBeenCalledWith("share_string_read_failed");
+  });
+});
+
+describe("SyncSetting share string replacing an existing sync connection", () => {
+  // 確認框要讓使用者看清楚分享字串指向的同步方式與伺服器網址
+  const expectConfirmShowsTarget = () => {
+    const text = confirmDialog().textContent;
+    expect(text).toContain("share_string_replace_sync_title");
+    expect(text).toContain(OTHER_SYNC.syncType);
+    expect(text).toContain(OTHER_SYNC.syncUrl);
+    // 確認框不得顯示分享字串裡的密碼
+    expect(text).not.toContain(OTHER_SYNC.syncKey);
+    expect(text).not.toContain(OTHER_SYNC.syncEncryptKey);
+  };
+
+  test("a legacy string asks first, and cancelling keeps the current connection", async () => {
+    clipboard.readText.mockResolvedValue(legacyString(OTHER_SYNC));
+    renderSync();
+
+    await click(buttonByText(container, "import"));
+    await waitFor(() => expect(confirmDialog()).not.toBeNull());
+    expectConfirmShowsTarget();
+    expect(mockUpdateSync).not.toHaveBeenCalled();
+
+    await click(buttonByText(confirmDialog(), "cancel"));
+
+    expect(mockUpdateSync).not.toHaveBeenCalled();
+    expect(mockAlert.warning).not.toHaveBeenCalled();
+    expect(mockAlert.success).not.toHaveBeenCalled();
+  });
+
+  test("a legacy string replaces the connection once the user confirms", async () => {
+    clipboard.readText.mockResolvedValue(legacyString(OTHER_SYNC));
+    renderSync();
+
+    await click(buttonByText(container, "import"));
+    await waitFor(() => expect(confirmDialog()).not.toBeNull());
+    await click(
+      buttonByText(confirmDialog(), "share_string_replace_sync_action")
+    );
+
+    await waitFor(() =>
+      expect(mockUpdateSync).toHaveBeenCalledWith(OTHER_SYNC)
+    );
+    expect(mockAlert.warning).toHaveBeenCalledWith(
+      "share_string_legacy_imported"
+    );
+  });
+
+  test("an encrypted string asks after it is unlocked, then replaces on confirm", async () => {
+    clipboard.readText.mockResolvedValue(
+      await encodeShareString(OTHER_SYNC, PASSPHRASE)
+    );
+    renderSync();
+
+    await click(buttonByText(container, "import"));
+    typeInto(passwordInputs()[0], PASSPHRASE);
+    await click(buttonByText(dialog(), "share_string_import_action"));
+
+    await waitFor(() => expect(confirmDialog()).not.toBeNull());
+    expectConfirmShowsTarget();
+    expect(mockUpdateSync).not.toHaveBeenCalled();
+
+    await click(
+      buttonByText(confirmDialog(), "share_string_replace_sync_action")
+    );
+
+    await waitFor(() =>
+      expect(mockUpdateSync).toHaveBeenCalledWith(OTHER_SYNC)
+    );
+    expect(mockAlert.success).toHaveBeenCalledWith("share_string_imported");
+    expect(loggedText()).not.toMatch(/cg2_|their-/);
+  });
+
+  test("cancelling an unlocked encrypted string closes the import without changing sync", async () => {
+    clipboard.readText.mockResolvedValue(
+      await encodeShareString(OTHER_SYNC, PASSPHRASE)
+    );
+    renderSync();
+
+    await click(buttonByText(container, "import"));
+    typeInto(passwordInputs()[0], PASSPHRASE);
+    await click(buttonByText(dialog(), "share_string_import_action"));
+    await waitFor(() => expect(confirmDialog()).not.toBeNull());
+
+    await click(buttonByText(confirmDialog(), "cancel"));
+
+    await waitFor(() =>
+      expect(
+        document.body.textContent.includes("share_passphrase_unlock_title")
+      ).toBe(false)
+    );
+    expect(mockUpdateSync).not.toHaveBeenCalled();
+    expect(mockAlert.success).not.toHaveBeenCalled();
+  });
+
+  test("a gist share string shows the sync type without a server URL", async () => {
+    const gist = {
+      syncType: "GitHub Gist",
+      syncUrl: "",
+      syncUser: "",
+      syncKey: "ghp_their-token",
+      syncEncryptKey: "their-encrypt-key",
+    };
+    clipboard.readText.mockResolvedValue(legacyString(gist));
+    renderSync();
+
+    await click(buttonByText(container, "import"));
+    await waitFor(() => expect(confirmDialog()).not.toBeNull());
+
+    const text = confirmDialog().textContent;
+    expect(text).toContain("GitHub Gist");
+    expect(text).not.toContain("data_sync_url");
+    expect(text).not.toContain(gist.syncKey);
+  });
+
+  test("a very long server URL is shortened but keeps its host visible", async () => {
+    const longUrl = `https://sync.attacker.example/${"a".repeat(400)}`;
+    clipboard.readText.mockResolvedValue(
+      legacyString({ ...OTHER_SYNC, syncUrl: longUrl })
+    );
+    renderSync();
+
+    await click(buttonByText(container, "import"));
+    await waitFor(() => expect(confirmDialog()).not.toBeNull());
+
+    const text = confirmDialog().textContent;
+    expect(text).toContain(`${longUrl.slice(0, 200)}…`);
+    expect(text).not.toContain(longUrl);
   });
 });

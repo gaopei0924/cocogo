@@ -1,5 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { expectFillLayout } from "./fillViewport.testUtils";
 import { Simulate } from "react-dom/test-utils";
 import { HashRouter, NavLink, Route, Routes } from "react-router-dom";
 import Apis from "./Apis";
@@ -1030,6 +1031,27 @@ describe("Apis form layout", () => {
     expect(
       view.container.querySelector('[name="customHeader"]')
     ).not.toBeNull();
+
+    view.unmount();
+  });
+});
+
+describe("Apis fill layout", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  // ContentShell 已替 /apis 準備固定高度的外框；頁面自己再寫 calc(100vh - Npx) 會造成外層與面板雙捲軸
+  test("fills the shell frame with flex instead of a hard-coded viewport height", async () => {
+    const view = await renderApis();
+    const root = view.container.firstElementChild;
+    const stack = root.firstElementChild;
+    const masterDetail =
+      view.container.querySelector("ul.MuiList-root").parentElement
+        .parentElement;
+
+    expectFillLayout(root, stack, masterDetail);
 
     view.unmount();
   });

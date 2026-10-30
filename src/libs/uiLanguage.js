@@ -1,13 +1,16 @@
 /**
  * @file uiLanguage.js
  * @description 將瀏覽器語系對應到設定介面支援的語言代碼（見 config/i18n.js 的 UI_LANGS），
- * 以及把介面語言轉成 <html lang> 用的 BCP 47 標籤。
+ * 把介面語言轉成 <html lang> 用的 BCP 47 標籤，以及介面文案缺字時的備援規則。
  *
- * 刻意保持零依賴，讓 background、設定預設值與測試都能直接引用。
+ * 刻意保持零依賴，讓 background、設定預設值（config）、Hook 與測試都能直接引用而不形成循環引用。
  */
 
 // 產品以台灣使用者為主：無法取得瀏覽器語系時一律回退繁體中文
 export const DEFAULT_UI_LANG = "zh_TW";
+
+// 目前語言缺字時的備援順序：先用繁體中文（主要使用者），再用英文
+const FALLBACK_UI_LANGS = ["zh_TW", "en"];
 
 // 只有這些中文地區預設用簡體字；其他地區（含只寫「zh」）一律用繁體
 const SIMPLIFIED_CHINESE_REGIONS = new Set(["cn", "sg"]);
@@ -66,6 +69,32 @@ export function mapBrowserLangToUiLang(lang) {
 
   return "en";
 }
+
+const hasText = (value) => typeof value === "string" && value !== "";
+
+/**
+ * 從字典取出指定語言的文案；缺字時依序退回 zh_TW、en，最後才用 defaultText。
+ *
+ * 空字串視同缺字，避免畫面上出現空白標籤。設定頁的 getI18n（hooks/I18n.js）與
+ * 頁面內使用的 newI18n（config/i18n.js）都走這一條規則。
+ *
+ * @param {Object} messages 字典，形如 { key: { zh_TW: "...", en: "..." } }
+ * @param {string} uiLang 目前介面語言，例如 "zh_TW"
+ * @param {string} key 翻譯鍵名
+ * @param {string} [defaultText=""] 所有語言都缺字時的備用文字
+ * @returns {string} 本地化後的文字
+ */
+export const resolveI18nText = (messages, uiLang, key, defaultText = "") => {
+  const entry = messages?.[key];
+  if (!entry) {
+    return defaultText;
+  }
+
+  const text = [uiLang, ...FALLBACK_UI_LANGS]
+    .map((lang) => entry[lang])
+    .find(hasText);
+  return text ?? defaultText;
+};
 
 /**
  * 介面語言代碼轉成 <html lang> 用的 BCP 47 標籤。
