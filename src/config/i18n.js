@@ -3793,6 +3793,41 @@ export const I18N = {
     ja: `サービスから訳文が返されませんでした`,
     ko: `서비스에서 번역 결과를 반환하지 않았습니다`,
   },
+  unsaved_changes_title: {
+    zh: `有尚未保存的修改`,
+    en: `Unsaved changes`,
+    zh_TW: `有尚未儲存的變更`,
+    ja: `保存されていない変更があります`,
+    ko: `저장하지 않은 변경 사항이 있습니다`,
+  },
+  unsaved_changes_message: {
+    zh: `「{name}」的修改还没保存。不保存的话，刚才填写的内容（例如 API 密钥）会丢失。`,
+    en: `Your changes to "{name}" haven't been saved. If you don't save them, what you just entered (such as an API key) will be lost.`,
+    zh_TW: `「{name}」的變更還沒儲存。不儲存的話，剛才填的內容（例如 API 金鑰）會不見。`,
+    ja: `「{name}」の変更はまだ保存されていません。保存しないと、入力した内容（API キーなど）は失われます。`,
+    ko: `"{name}"의 변경 사항이 아직 저장되지 않았습니다. 저장하지 않으면 방금 입력한 내용(API 키 등)이 사라집니다.`,
+  },
+  save_and_switch: {
+    zh: `保存并切换`,
+    en: `Save and switch`,
+    zh_TW: `儲存並切換`,
+    ja: `保存して切り替え`,
+    ko: `저장 후 전환`,
+  },
+  save_and_continue: {
+    zh: `保存并继续`,
+    en: `Save and continue`,
+    zh_TW: `儲存並繼續`,
+    ja: `保存して続行`,
+    ko: `저장 후 계속`,
+  },
+  discard_changes: {
+    zh: `放弃修改`,
+    en: `Discard changes`,
+    zh_TW: `捨棄變更`,
+    ja: `変更を破棄`,
+    ko: `변경 사항 취소`,
+  },
 };
 
 export const newI18n = (lang) => (key) => I18N[key]?.[lang] || "";

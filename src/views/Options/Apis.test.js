@@ -131,11 +131,11 @@ async function renderApis(
     alphaSortApis: jest.fn(),
     reorderApis: jest.fn(),
   });
-  useApiItem.mockReturnValue({
-    api,
+  useApiItem.mockImplementation((apiSlug) => ({
+    api: transApis.find((item) => item.apiSlug === apiSlug),
     update,
     reset: jest.fn(),
-  });
+  }));
 
   await act(async () => {
     root.render(<Apis />);
@@ -144,6 +144,7 @@ async function renderApis(
 
   return {
     container,
+    root,
     update,
     addApi,
     unmount: () => {
@@ -463,6 +464,170 @@ describe("Apis field labels", () => {
     expect(content.textContent).toContain("test_empty_result");
     expect(content.textContent).not.toContain("empty result");
     act(() => root.unmount());
+
+    view.unmount();
+  });
+});
+
+describe("Apis unsaved changes", () => {
+  const openAI = createApi();
+  const deepSeek = createApi({
+    apiSlug: "DeepSeek",
+    apiName: "DeepSeek",
+    apiType: "DeepSeek",
+    url: "https://api.deepseek.com/chat/completions",
+    modelListUrl: "https://api.deepseek.com/models",
+    model: "deepseek-flash",
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  async function renderTwoApis() {
+    const update = jest.fn();
+    const view = await renderApis(openAI, update, {
+      transApis: [openAI, deepSeek],
+    });
+    return view;
+  }
+
+  function getListItem(container, name) {
+    const item = Array.from(
+      container.querySelectorAll('li [role="button"]')
+    ).find((node) => node.textContent.includes(name));
+    if (!item) {
+      throw new Error(`Unable to find list item ${name}`);
+    }
+    return item;
+  }
+
+  function getDialog() {
+    return document.body.querySelector('[role="dialog"]');
+  }
+
+  function getDialogButton(text) {
+    const button = Array.from(getDialog().querySelectorAll("button")).find(
+      (item) => item.textContent === text
+    );
+    if (!button) {
+      throw new Error(`Unable to find dialog button ${text}`);
+    }
+    return button;
+  }
+
+  async function editApiName(container, value) {
+    await act(async () => {
+      Simulate.change(getInput(container, "apiName"), {
+        target: { name: "apiName", value },
+      });
+    });
+  }
+
+  async function clickListItem(container, name) {
+    await act(async () => {
+      Simulate.click(getListItem(container, name));
+    });
+  }
+
+  test("switches right away when nothing was edited", async () => {
+    const view = await renderTwoApis();
+
+    await clickListItem(view.container, "DeepSeek");
+
+    expect(getDialog()).toBeNull();
+    expect(getInput(view.container, "apiName").value).toBe("DeepSeek");
+
+    view.unmount();
+  });
+
+  test("asks before dropping edits and stays put on cancel", async () => {
+    const view = await renderTwoApis();
+    await editApiName(view.container, "My OpenAI");
+
+    await clickListItem(view.container, "DeepSeek");
+
+    expect(getDialog()).not.toBeNull();
+    expect(getDialog().textContent).toContain("unsaved_changes_title");
+    expect(getDialog().textContent).toContain("save_and_switch");
+    expect(getDialog().textContent).toContain("discard_changes");
+
+    await act(async () => {
+      Simulate.click(getDialogButton("cancel"));
+    });
+
+    expect(getInput(view.container, "apiName").value).toBe("My OpenAI");
+    expect(view.update).not.toHaveBeenCalled();
+
+    view.unmount();
+  });
+
+  test("discard switches without saving", async () => {
+    const view = await renderTwoApis();
+    await editApiName(view.container, "My OpenAI");
+    await clickListItem(view.container, "DeepSeek");
+
+    await act(async () => {
+      Simulate.click(getDialogButton("discard_changes"));
+    });
+
+    expect(view.update).not.toHaveBeenCalled();
+    expect(getInput(view.container, "apiName").value).toBe("DeepSeek");
+
+    view.unmount();
+  });
+
+  test("save and switch keeps the edits, then switches", async () => {
+    const view = await renderTwoApis();
+    await editApiName(view.container, "My OpenAI");
+    await clickListItem(view.container, "DeepSeek");
+
+    await act(async () => {
+      Simulate.click(getDialogButton("save_and_switch"));
+    });
+
+    expect(view.update).toHaveBeenCalledTimes(1);
+    expect(view.update).toHaveBeenCalledWith(
+      expect.objectContaining({ apiSlug: "OpenAI", apiName: "My OpenAI" })
+    );
+    expect(getInput(view.container, "apiName").value).toBe("DeepSeek");
+
+    view.unmount();
+  });
+
+  test("re-sorting the list also asks first while there are edits", async () => {
+    const view = await renderTwoApis();
+    const { alphaSortApis } = useApiList.mock.results[0].value;
+    await editApiName(view.container, "My OpenAI");
+
+    await act(async () => {
+      Simulate.click(getButton(view.container, "sort_alphabetically"));
+    });
+
+    expect(alphaSortApis).not.toHaveBeenCalled();
+    expect(getDialog().textContent).toContain("save_and_continue");
+
+    await act(async () => {
+      Simulate.click(getDialogButton("save_and_continue"));
+    });
+
+    expect(view.update).toHaveBeenCalledTimes(1);
+    expect(alphaSortApis).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  });
+
+  test("warns before the page is closed with unsaved edits", async () => {
+    const view = await renderTwoApis();
+    const clean = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+
+    await editApiName(view.container, "My OpenAI");
+    const dirty = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
 
     view.unmount();
   });

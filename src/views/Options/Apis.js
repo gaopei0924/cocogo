@@ -1,6 +1,8 @@
 import {
+  forwardRef,
   useState,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useCallback,
   useLayoutEffect,
@@ -46,6 +48,7 @@ import { canFetchModelList, fetchModelList } from "../../libs/modelList";
 import Box from "@mui/material/Box";
 import ReusableAutocomplete from "./ReusableAutocomplete";
 import ShowMoreButton from "./ShowMoreButton";
+import UnsavedChangesDialog from "./UnsavedChangesDialog";
 import {
   OPT_TRANS_DEEPLX,
   // OPT_TRANS_OLLAMA,
@@ -304,7 +307,10 @@ function SensitiveTextField({ value = "", onChange, inputProps, ...props }) {
   );
 }
 
-function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
+const ApiFields = forwardRef(function ApiFields(
+  { apiSlug, deleteApi, copyApi, onCollapse },
+  ref
+) {
   const { api, update, reset } = useApiItem(apiSlug);
   const { prompts } = usePromptList();
   const i18n = useI18n();
@@ -408,6 +414,27 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
       onCollapse?.();
     }
   };
+
+  // 讓外層在切換服務、重排清單前，先確認有沒有未儲存的修改
+  useImperativeHandle(ref, () => ({
+    isModified: () => isModified,
+    save: handleSave,
+    apiName: activeFormData?.apiName || activeFormData?.apiType || "",
+  }));
+
+  // 有未儲存的修改時，關閉或重新整理頁面前先讓瀏覽器詢問
+  useEffect(() => {
+    if (!isModified) {
+      return undefined;
+    }
+    const handleBeforeUnload = (event) => {
+      event.preventDefault();
+      // 舊版 Chrome 需要設定 returnValue 才會跳出詢問
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [isModified]);
 
   const handleReset = () => {
     reset();
@@ -1320,7 +1347,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
       {/* {apiType === OPT_TRANS_CUSTOMIZE && <pre>{i18n("custom_api_help")}</pre>} */}
     </Stack>
   );
-}
+});
 
 function ApiListItem({
   api,
@@ -1464,7 +1491,34 @@ export default function Apis() {
   const [checkedApiSlugs, setCheckedApiSlugs] = useState([]);
   const [draggingApiSlug, setDraggingApiSlug] = useState("");
   const [dragOverApiSlug, setDragOverApiSlug] = useState("");
+  const [pendingAction, setPendingAction] = useState(null);
   const detailPanelRef = useRef(null);
+  const apiFieldsRef = useRef(null);
+
+  // 表單有未儲存的修改時，先詢問「儲存並繼續／捨棄／取消」，再執行會重載表單的操作
+  const runAfterUnsavedCheck = useCallback((action, kind = "continue") => {
+    const fields = apiFieldsRef.current;
+    if (!fields?.isModified()) {
+      action();
+      return;
+    }
+    setPendingAction({ action, kind, apiName: fields.apiName });
+  }, []);
+
+  const handlePendingSave = () => {
+    apiFieldsRef.current?.save();
+    pendingAction?.action();
+    setPendingAction(null);
+  };
+
+  const handlePendingDiscard = () => {
+    pendingAction?.action();
+    setPendingAction(null);
+  };
+
+  const handlePendingCancel = () => {
+    setPendingAction(null);
+  };
 
   // 目前無法使用的引擎不提供新增；已存在的項目仍會出現在清單中
   const apiTypes = useMemo(
@@ -1533,6 +1587,16 @@ export default function Apis() {
     detailPanelRef.current?.scrollTo({ top: 0 });
   }, [selectedApiSlug]);
 
+  const handleSelectApi = useCallback(
+    (apiSlug) => {
+      if (apiSlug === selectedApiSlug) {
+        return;
+      }
+      runAfterUnsavedCheck(() => setSelectedApiSlug(apiSlug), "switch");
+    },
+    [runAfterUnsavedCheck, selectedApiSlug]
+  );
+
   const [anchorEl, setAnchorEl] = useState(null);
   const open = Boolean(anchorEl);
 
@@ -1576,22 +1640,29 @@ export default function Apis() {
     });
   }, []);
 
+  // 批次操作會重載右側表單，未儲存的修改要先詢問
   const handlePinCheckedApis = useCallback(() => {
-    pinApis(checkedApiSlugs);
-    setDetailKey((key) => key + 1);
-  }, [checkedApiSlugs, pinApis]);
+    runAfterUnsavedCheck(() => {
+      pinApis(checkedApiSlugs);
+      setDetailKey((key) => key + 1);
+    });
+  }, [checkedApiSlugs, pinApis, runAfterUnsavedCheck]);
 
   const handleEnableCheckedApis = useCallback(() => {
-    enableApis(checkedApiSlugs);
-    setDetailKey((key) => key + 1);
-  }, [checkedApiSlugs, enableApis]);
+    runAfterUnsavedCheck(() => {
+      enableApis(checkedApiSlugs);
+      setDetailKey((key) => key + 1);
+    });
+  }, [checkedApiSlugs, enableApis, runAfterUnsavedCheck]);
 
   const handleDisableCheckedApis = useCallback(() => {
-    disableApis(checkedApiSlugs);
-    setDetailKey((key) => key + 1);
-  }, [checkedApiSlugs, disableApis]);
+    runAfterUnsavedCheck(() => {
+      disableApis(checkedApiSlugs);
+      setDetailKey((key) => key + 1);
+    });
+  }, [checkedApiSlugs, disableApis, runAfterUnsavedCheck]);
 
-  const handleDeleteCheckedApis = useCallback(async () => {
+  const confirmDeleteCheckedApis = useCallback(async () => {
     const isConfirmed = await confirm({
       message: i18n(
         "delete_selected_apis_confirm",
@@ -1607,6 +1678,19 @@ export default function Apis() {
       setDetailKey((key) => key + 1);
     }
   }, [checkedApiCount, checkedApiSlugs, confirm, deleteApis, i18n]);
+
+  const handleDeleteCheckedApis = useCallback(() => {
+    runAfterUnsavedCheck(confirmDeleteCheckedApis);
+  }, [confirmDeleteCheckedApis, runAfterUnsavedCheck]);
+
+  const handleAlphaSort = useCallback(() => {
+    runAfterUnsavedCheck(() => {
+      const newDir = alphaSortDir === "asc" ? "desc" : "asc";
+      setAlphaSortDir(newDir);
+      setDetailKey((k) => k + 1);
+      alphaSortApis(newDir);
+    });
+  }, [alphaSortApis, alphaSortDir, runAfterUnsavedCheck]);
 
   const handleDragStart = useCallback((event, apiSlug) => {
     event.dataTransfer.effectAllowed = "move";
@@ -1686,12 +1770,7 @@ export default function Apis() {
             <Button
               size="small"
               variant="outlined"
-              onClick={() => {
-                const newDir = alphaSortDir === "asc" ? "desc" : "asc";
-                setAlphaSortDir(newDir);
-                setDetailKey((k) => k + 1);
-                alphaSortApis(newDir);
-              }}
+              onClick={handleAlphaSort}
               startIcon={<SwapVertIcon />}
             >
               {i18n("sort_alphabetically")}
@@ -1817,7 +1896,7 @@ export default function Apis() {
                   checked={checkedApiSlugSet.has(api.apiSlug)}
                   dragging={api.apiSlug === draggingApiSlug}
                   dragOver={api.apiSlug === dragOverApiSlug}
-                  onSelect={() => setSelectedApiSlug(api.apiSlug)}
+                  onSelect={() => handleSelectApi(api.apiSlug)}
                   onCheck={handleCheckApi}
                   onDragStart={(event) => handleDragStart(event, api.apiSlug)}
                   onDragOver={(event) => handleDragOver(event, api.apiSlug)}
@@ -1842,6 +1921,7 @@ export default function Apis() {
           >
             {selectedApiItem && (
               <ApiFields
+                ref={apiFieldsRef}
                 key={detailKey}
                 apiSlug={selectedApiItem.api.apiSlug}
                 deleteApi={deleteApi}
@@ -1851,6 +1931,14 @@ export default function Apis() {
           </Box>
         </Box>
       </Stack>
+      <UnsavedChangesDialog
+        open={Boolean(pendingAction)}
+        apiName={pendingAction?.apiName}
+        kind={pendingAction?.kind}
+        onSave={handlePendingSave}
+        onDiscard={handlePendingDiscard}
+        onCancel={handlePendingCancel}
+      />
     </Box>
   );
 }
