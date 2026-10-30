@@ -186,3 +186,12 @@ describe("model list URLs", () => {
     expect(normalizeApiModelListUrls(transApis)).toBe(transApis);
   });
 });
+
+describe("THINKING_PARAM_MAP", () => {
+  test("DeepSeek offers the documented low effort after max and high", () => {
+    expect(
+      THINKING_PARAM_MAP[OPT_TRANS_DEEPSEEK].efforts.map(({ value }) => value)
+    ).toEqual(["max", "high", "low"]);
+  });
+});
+

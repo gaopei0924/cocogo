@@ -242,11 +242,13 @@ export const API_SPE_TYPES = {
 // type: 对应的厂商/平台类型；efforts: 思考强度级别列表 (如 max, high 等)，null 表示仅支持开启/关闭，无多档强度可选。
 // disableSupported: 是否允许用户手动关闭思考模式，默认 true。若为 false 则说明该模型强制开启思考（如 Claude 的部分高推理模型）。
 export const THINKING_PARAM_MAP = {
+  // DeepSeek 官方 reasoning_effort 支援 low / high / max（2026-10-30 查證 API 文件）
   [OPT_TRANS_DEEPSEEK]: {
     type: "deepseek",
     efforts: [
       { value: "max", label: "Max" },
       { value: "high", label: "High" },
+      { value: "low", label: "Low" },
     ],
   },
   [OPT_TRANS_OPENCODEGO]: {
