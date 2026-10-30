@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import TranForm from "./TranForm";
 import { apiDict } from "../../apis";
+import { subscribeAddWord } from "../../libs/addWordChannel";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -284,6 +285,51 @@ describe("TranForm translation service selection", () => {
       )
     ).toEqual(["google", "openai"]);
 
+    act(() => {
+      root.unmount();
+    });
+  });
+});
+
+describe("TranForm added words", () => {
+  beforeEach(() => {
+    apiDict.mockReset();
+    apiDict.mockResolvedValue("## library");
+    document.body.innerHTML = "";
+  });
+
+  test("a valid word goes out on the add-word channel, not as a document event", async () => {
+    const listener = jest.fn();
+    const unsubscribe = subscribeAddWord(listener);
+    const documentDispatch = jest.spyOn(document, "dispatchEvent");
+
+    const { root } = renderTranForm({ text: "library" });
+    await flushEffects();
+
+    expect(listener).toHaveBeenCalledWith({ word: "library" });
+    expect(
+      documentDispatch.mock.calls.filter(
+        ([event]) => event.type === "kiss-add-word"
+      )
+    ).toEqual([]);
+
+    documentDispatch.mockRestore();
+    unsubscribe();
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("text that is not a word is not published", async () => {
+    const listener = jest.fn();
+    const unsubscribe = subscribeAddWord(listener);
+
+    const { root } = renderTranForm({ text: "The library is open." });
+    await flushEffects();
+
+    expect(listener).not.toHaveBeenCalled();
+
+    unsubscribe();
     act(() => {
       root.unmount();
     });

@@ -8,6 +8,7 @@ import SharePassphraseDialog, {
   SHARE_DIALOG_CREATE,
   SHARE_DIALOG_UNLOCK,
 } from "./SharePassphraseDialog";
+import { ShareStringError } from "../../libs/shareString";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -164,8 +165,8 @@ describe("SharePassphraseDialog", () => {
     const onSubmit = jest.fn().mockResolvedValue(undefined);
     renderDialog({ mode: SHARE_DIALOG_CREATE, onSubmit });
     const [passphrase, confirmation] = passwordInputs();
-    // "ﬃ"（U+FB03）正規化後是 "ffi"：6 個 → 18 個字元
-    const ligatures = "ﬃ".repeat(6);
+    // 連字（U+FB01～U+FB04）正規化後會展開：原本 7 個字元 → 13 個字元
+    const ligatures = "\ufb01\ufb02\ufb03\ufb04 ox";
 
     typeInto(passphrase, ligatures);
     typeInto(confirmation, ligatures);
@@ -173,5 +174,68 @@ describe("SharePassphraseDialog", () => {
 
     expect(dialog().textContent).not.toContain("share_passphrase_too_short");
     expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  test("the create form explains the passphrase rules next to the first field", () => {
+    renderDialog({ mode: SHARE_DIALOG_CREATE });
+    const [passphrase] = passwordInputs();
+
+    const describedBy = passphrase.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy).textContent).toBe(
+      "share_passphrase_requirements"
+    );
+  });
+
+  test("a passphrase shorter than 12 characters is refused", async () => {
+    const onSubmit = jest.fn();
+    renderDialog({ mode: SHARE_DIALOG_CREATE, onSubmit });
+    const [passphrase, confirmation] = passwordInputs();
+
+    typeInto(passphrase, "Tr0ub4dor&3");
+    typeInto(confirmation, "Tr0ub4dor&3");
+    await pressEnterToSubmit();
+
+    expect(dialog().textContent).toContain("share_passphrase_too_short");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  test("a long but obviously weak passphrase is refused", async () => {
+    const onSubmit = jest.fn();
+    renderDialog({ mode: SHARE_DIALOG_CREATE, onSubmit });
+    const [passphrase, confirmation] = passwordInputs();
+
+    typeInto(passphrase, "Password1234");
+    typeInto(confirmation, "Password1234");
+    await pressEnterToSubmit();
+
+    expect(dialog().textContent).toContain("share_passphrase_too_weak");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  test("a too-weak error from encoding shows the weak-passphrase message", async () => {
+    const onSubmit = jest
+      .fn()
+      .mockRejectedValue(new ShareStringError("passphrase_too_weak"));
+    renderDialog({ mode: SHARE_DIALOG_CREATE, onSubmit });
+    const [passphrase, confirmation] = passwordInputs();
+
+    typeInto(passphrase, PASSPHRASE);
+    typeInto(confirmation, PASSPHRASE);
+    await pressEnterToSubmit();
+
+    expect(dialog().textContent).toContain("share_passphrase_too_weak");
+  });
+
+  // 舊版只要求 8 個字元：用短密碼產生的舊字串仍要能解開，解鎖時不套用新規則
+  test("unlocking accepts a short passphrase from an older share string", async () => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined);
+    renderDialog({ mode: SHARE_DIALOG_UNLOCK, onSubmit });
+
+    typeInto(passwordInputs()[0], "12345678");
+    await pressEnterToSubmit();
+
+    expect(onSubmit).toHaveBeenCalledWith("12345678");
+    expect(dialog().textContent).not.toContain("share_passphrase_requirements");
   });
 });

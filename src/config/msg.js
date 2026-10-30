@@ -46,7 +46,6 @@ export const MSG_SYNC_RULES = "sync_rules"; // 請背景頁同步個人規則（
 export const MSG_SYNC_DATA = "sync_data"; // 請背景頁同步單一設定檔並回傳結果（設定頁的 useStorage）
 
 // --- 用于 Window.postMessage 与自定义事件通信的事件名称 ---
-export const EVENT_KISS_INNER = "cocogo_inner"; // 插件沙箱/内容脚本内部事件
 export const EVENT_KISS_TRANSLATOR = "cocogo_translator"; // 暴露给网页环境的外部交互事件
 
 // --- 视频与字幕翻译特定消息类型 ---

@@ -13,7 +13,7 @@ import { kissLog } from "../../libs/log";
 import {
   SHARE_PASSPHRASE_MIN_LENGTH,
   ShareStringError,
-  isSharePassphraseLongEnough,
+  getSharePassphraseProblem,
   normalizeSharePassphrase,
 } from "../../libs/shareString";
 
@@ -25,6 +25,7 @@ const ERROR_MESSAGE_KEYS = {
   [SHARE_DIALOG_CREATE]: {
     invalid: "share_string_config_incomplete",
     passphrase_too_short: "share_passphrase_too_short",
+    passphrase_too_weak: "share_passphrase_too_weak",
   },
   [SHARE_DIALOG_UNLOCK]: {
     invalid: "share_string_invalid",
@@ -42,8 +43,9 @@ const FALLBACK_ERROR_KEYS = {
  * - create：設定分享密碼（輸入兩次）後產生加密的分享字串
  * - unlock：輸入分享密碼以解開加密的分享字串
  *
- * 欄位包在表單裡，按 Enter 即可送出；長度與兩次輸入的比對都以正規化後的密碼計算，
- * 與 libs/shareString.js 加解密時的處理一致。
+ * 欄位包在表單裡，按 Enter 即可送出；長度、強度與兩次輸入的比對都以正規化後的密碼計算，
+ * 與 libs/shareString.js 加解密時的處理一致。長度與強度只在 create 檢查，
+ * 解鎖時照常接受舊版（只要求 8 個字元）產生的字串。
  *
  * @param {Object} props
  * @param {"create"|"unlock"|null} props.mode 為 null 時關閉
@@ -62,6 +64,8 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
   const isCreate = view === SHARE_DIALOG_CREATE;
   const titleId = useId();
   const descriptionId = useId();
+  // TextField 有 id 才會把 helperText 綁到 aria-describedby
+  const passphraseId = useId();
 
   // 每次開啟或關閉都清空，密碼不留在畫面狀態裡
   useEffect(() => {
@@ -71,16 +75,15 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
     if (mode) setLastMode(mode);
   }, [mode]);
 
-  const tooShortMessage = () =>
-    i18n("share_passphrase_too_short").replace(
-      "{0}",
-      SHARE_PASSPHRASE_MIN_LENGTH
-    );
+  // 帶有 {0} 的文案都填入最低字元數
+  const withMinLength = (key) =>
+    i18n(key).replace("{0}", SHARE_PASSPHRASE_MIN_LENGTH);
 
   const validate = () => {
     if (!isCreate) return "";
-    if (!isSharePassphraseLongEnough(passphrase)) {
-      return tooShortMessage();
+    const problem = getSharePassphraseProblem(passphrase);
+    if (problem) {
+      return withMinLength(ERROR_MESSAGE_KEYS[SHARE_DIALOG_CREATE][problem]);
     }
     return normalizeSharePassphrase(passphrase) ===
       normalizeSharePassphrase(confirmation)
@@ -90,9 +93,8 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
 
   const errorMessage = (err) => {
     const code = err instanceof ShareStringError ? err.code : "";
-    if (code === "passphrase_too_short") return tooShortMessage();
     const key = ERROR_MESSAGE_KEYS[view]?.[code] || FALLBACK_ERROR_KEYS[view];
-    return i18n(key);
+    return withMinLength(key);
   };
 
   const handleSubmit = async (e) => {
@@ -151,6 +153,7 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
           </DialogContentText>
           <TextField
             autoFocus
+            id={passphraseId}
             size="small"
             type="password"
             autoComplete={isCreate ? "new-password" : "off"}
@@ -158,7 +161,11 @@ export default function SharePassphraseDialog({ mode, onClose, onSubmit }) {
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
             error={!!error && !isCreate}
-            helperText={!isCreate ? error : undefined}
+            helperText={
+              isCreate
+                ? withMinLength("share_passphrase_requirements")
+                : error || undefined
+            }
           />
           {isCreate && (
             <TextField

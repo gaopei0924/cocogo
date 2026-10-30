@@ -2,6 +2,7 @@ import { YouTubeSubtitleList } from "./YouTubeSubtitleList";
 import { apiMicrosoftDict } from "../apis/index.js";
 import { getSettingWithDefault } from "../libs/storage.js";
 import { BRAND_COLOR, BRAND_COLOR_STRONG } from "../config/brand";
+import { publishAddWord, subscribeAddWord } from "../libs/addWordChannel";
 
 jest.mock("../libs/storage.js", () => ({
   getSettingWithDefault: jest.fn(() => Promise.resolve({ darkMode: "light" })),
@@ -157,7 +158,7 @@ describe("YouTubeSubtitleList", () => {
       enableHoverLookup: true,
     });
     const addWordHandler = jest.fn();
-    document.addEventListener("kiss-add-word", addWordHandler);
+    const unsubscribe = subscribeAddWord(addWordHandler);
 
     manager.initialize(
       [{ ...subtitle, start: 33000, text: "ready to go" }],
@@ -176,15 +177,16 @@ describe("YouTubeSubtitleList", () => {
     expect(apiMicrosoftDict).toHaveBeenCalledWith("ready");
     expect(addWordHandler).toHaveBeenCalledWith(
       expect.objectContaining({
-        detail: expect.objectContaining({
-          word: "ready",
-          timestamp: 33000,
-          definition: "adj. 准备好的",
-        }),
+        word: "ready",
+        timestamp: 33000,
+        definition: "adj. 准备好的",
       })
     );
+    expect(manager.vocabulary).toEqual([
+      expect.objectContaining({ word: "ready", timestamp: 33000 }),
+    ]);
 
-    document.removeEventListener("kiss-add-word", addWordHandler);
+    unsubscribe();
     manager.destroy();
     jest.useRealTimers();
   });
@@ -237,6 +239,106 @@ describe("YouTubeSubtitleList", () => {
     await Promise.resolve();
     manager.destroy();
   });
+
+  describe("added words", () => {
+    test("words published on the add-word channel go into the vocabulary", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+
+      publishAddWord({ word: "ready", definition: "adj. 準備好的" });
+
+      expect(manager.vocabulary).toEqual([
+        expect.objectContaining({ word: "ready", definition: "adj. 準備好的" }),
+      ]);
+      manager.destroy();
+    });
+
+    test("a page-dispatched kiss-add-word event does not add a word", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+
+      document.dispatchEvent(
+        new CustomEvent("kiss-add-word", {
+          detail: { word: "forged", definition: "fake" },
+        })
+      );
+
+      expect(manager.vocabulary).toEqual([]);
+      manager.destroy();
+    });
+
+    test("malformed word details are ignored", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+
+      [undefined, null, {}, { word: "" }, { word: 42 }].forEach((detail) =>
+        publishAddWord(detail)
+      );
+
+      expect(manager.vocabulary).toEqual([]);
+      manager.destroy();
+    });
+
+    test("a destroyed list stops receiving words", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+      const addWord = jest.spyOn(manager, "addWord");
+
+      manager.destroy();
+      publishAddWord({ word: "ready" });
+
+      expect(addWord).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("jump-to-time window messages", () => {
+    const jumpEvent = (data, source = window) =>
+      new MessageEvent("message", { data, source });
+    const jump = (time) => ({ type: "KISS_TRANSLATOR_JUMP_TO_TIME", time });
+
+    test("a same-window jump message seeks the video", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+
+      window.dispatchEvent(jumpEvent(jump(12000)));
+
+      expect(videoEl.currentTime).toBe(12);
+      manager.destroy();
+    });
+
+    test("jump messages from another window are ignored", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+      const frame = document.createElement("iframe");
+      document.body.appendChild(frame);
+
+      window.dispatchEvent(jumpEvent(jump(12000), frame.contentWindow));
+      window.dispatchEvent(jumpEvent(jump(12000), null));
+
+      expect(videoEl.currentTime).toBe(0);
+      expect(videoEl.play).not.toHaveBeenCalled();
+      manager.destroy();
+    });
+
+    test("malformed jump messages are ignored", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+
+      [
+        jump("12000"),
+        jump(-5000),
+        jump(Number.MAX_SAFE_INTEGER),
+        { type: "KISS_TRANSLATOR_JUMP_TO_TIME" },
+        "KISS_TRANSLATOR_JUMP_TO_TIME",
+        null,
+      ].forEach((data) => window.dispatchEvent(jumpEvent(data)));
+
+      expect(videoEl.currentTime).toBe(0);
+      expect(videoEl.play).not.toHaveBeenCalled();
+      manager.destroy();
+    });
+  });
+
   test("清單的譯文行改成正體、14px，兩行行高都是 1.6", async () => {
     const videoEl = createVideoElement();
     const manager = new YouTubeSubtitleList(videoEl);

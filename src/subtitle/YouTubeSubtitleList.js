@@ -10,6 +10,8 @@ import {
 } from "./wordHover.js";
 import { alpha, darken } from "@mui/material/styles";
 import { BRAND_COLOR, BRAND_COLOR_STRONG } from "../config/brand";
+import { parseJumpMessage } from "./youtubeMessages.js";
+import { subscribeAddWord } from "../libs/addWordChannel.js";
 
 // 字幕清單面板的主題變數。強調色一律取自品牌色票：
 // 亮色用 BRAND_COLOR_STRONG（白底 5.36:1），暗色用 BRAND_COLOR（深底約 5.1:1），都過 WCAG AA。
@@ -116,8 +118,9 @@ export class YouTubeSubtitleList {
     this.handleVideoPause = this.handleVideoPause.bind(this);
     this.handleVideoPlay = this.handleVideoPlay.bind(this);
     this.handleWindowResize = this.handleWindowResize.bind(this);
-    // 监听在视频字幕上 hover 或划词翻译触发后，弹窗模块向外广播的自定义 "kiss-add-word" 事件
-    document.addEventListener("kiss-add-word", this.handleWordAdded);
+    // 訂閱字幕 hover 查詞或劃詞翻譯查到的生詞。
+    // 🔒 走模組內的通道而不是 document 事件，網頁無法偽造生詞（見 libs/addWordChannel.js）
+    this._unsubscribeAddWord = subscribeAddWord(this.handleWordAdded);
 
     // 监听来自扩展配置选项页面等第三方发送的消息，用以点击生词时同步跳转视频进度
     window.addEventListener("message", this.handleJumpMessage);
@@ -134,10 +137,14 @@ export class YouTubeSubtitleList {
   /**
    * 响应外部页面发送的跳转消息，例如从生词本链接跳回视频对应时间点。
    * 使用具名 handler 是为了 destroy 时可以准确 removeEventListener，避免匿名函数残留。
+   *
+   * 🔒 只收同一個視窗送出、time 為合理毫秒數的訊息（見 youtubeMessages.js）。
+   * 網頁腳本仍能送出同視窗訊息讓影片跳轉，影響只限 youtube.com 的播放位置。
    */
   handleJumpMessage(event) {
-    if (event.data && event.data.type === "KISS_TRANSLATOR_JUMP_TO_TIME") {
-      this.jumpToTime(event.data.time);
+    const message = parseJumpMessage(event);
+    if (message) {
+      this.jumpToTime(message.time);
     }
   }
 
@@ -270,7 +277,8 @@ export class YouTubeSubtitleList {
     this._playerSizeListenerAttached = false;
     this._wordTooltipController?.destroy();
     this._wordTooltipController = null;
-    document.removeEventListener("kiss-add-word", this.handleWordAdded);
+    this._unsubscribeAddWord?.();
+    this._unsubscribeAddWord = null;
     window.removeEventListener("message", this.handleJumpMessage);
     if (this.container) {
       this.container.remove();
@@ -601,18 +609,18 @@ export class YouTubeSubtitleList {
   }
 
   /**
-   * 查词自定义事件响应句柄
+   * 收到查到的生詞（生詞通道的訂閱者）；word 必須是非空字串，其餘欄位缺少時用預設值
+   * @param {{word: string, phonetic?: string, definition?: string, examples?: object[], timestamp?: number|null}} detail
    */
-  handleWordAdded(event) {
-    if (event.detail && event.detail.word) {
-      this.addWord(
-        event.detail.word,
-        event.detail.phonetic || "",
-        event.detail.definition || "",
-        event.detail.examples || [],
-        event.detail.timestamp || null
-      );
-    }
+  handleWordAdded(detail) {
+    if (typeof detail?.word !== "string" || !detail.word) return;
+    this.addWord(
+      detail.word,
+      detail.phonetic || "",
+      detail.definition || "",
+      detail.examples || [],
+      detail.timestamp || null
+    );
   }
 
   /**

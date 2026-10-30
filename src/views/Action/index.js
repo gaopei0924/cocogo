@@ -6,14 +6,11 @@ import Header from "../Popup/Header";
 import Box from "@mui/material/Box";
 import Divider from "@mui/material/Divider";
 import useWindowSize from "../../hooks/WindowSize";
-import {
-  EVENT_KISS_INNER,
-  MSG_OPEN_OPTIONS,
-  MSG_POPUP_TOGGLE,
-} from "../../config";
+import { MSG_OPEN_OPTIONS, MSG_POPUP_TOGGLE } from "../../config";
 import PopupCont from "../Popup/PopupCont";
 import { isExt } from "../../libs/client";
 import { sendBgMsg } from "../../libs/msg";
+import { subscribeInnerAction } from "../../libs/innerChannel";
 
 /**
  * 内容页悬浮控制面板的主入口视图组件
@@ -45,19 +42,17 @@ export default function Action({ translator, processActions }) {
     };
   }, []);
 
-  // 订阅扩展的自定义内部广播消息，用以接收点击悬浮球等动作触发的展开/收起面板信号
-  useEffect(() => {
-    const handleStatusUpdate = (event) => {
-      if (event.detail?.action === MSG_POPUP_TOGGLE) {
-        setShowPopup((pre) => !pre);
-      }
-    };
-
-    document.addEventListener(EVENT_KISS_INNER, handleStatusUpdate);
-    return () => {
-      document.removeEventListener(EVENT_KISS_INNER, handleStatusUpdate);
-    };
-  }, []);
+  // 订阅扩展的内部指令，用以接收点击悬浮球等动作触发的展开/收起面板信号。
+  // 🔒 走模組內的通道而不是 document 事件，網頁無法偽造（見 libs/innerChannel.js）
+  useEffect(
+    () =>
+      subscribeInnerAction((message) => {
+        if (message?.action === MSG_POPUP_TOGGLE) {
+          setShowPopup((pre) => !pre);
+        }
+      }),
+    []
+  );
 
   // 当面板被打开时，拉取并同步 Translator 最新生效的规则与设置状态数据
   useEffect(() => {

@@ -5,13 +5,13 @@ import { TransboxManager } from "./tranbox";
 import { shortcutRegister } from "./shortcut";
 import { sendIframeMsg } from "./iframe";
 import {
-  EVENT_KISS_INNER,
   EVENT_KISS_TRANSLATOR,
   MSG_HOVERNODE_TOGGLE,
   MSG_INPUT_TRANSLATE,
   newI18n,
 } from "../config";
 import { touchTapListener } from "./touch";
+import { publishInnerAction } from "./innerChannel";
 import { PopupManager } from "./popupManager";
 import { FabManager } from "./fabManager";
 import {
@@ -743,11 +743,10 @@ export default class TranslatorManager {
         this.#applyRulePatch(args);
         break;
       case MSG_OPEN_TRANBOX:
-        document.dispatchEvent(
-          new CustomEvent(EVENT_KISS_INNER, {
-            detail: { action: MSG_OPEN_TRANBOX, args },
-          })
-        );
+        // 走模組內的通道而不是 document 事件，網頁無法直接偽造 cocogo_inner（見 libs/innerChannel.js）。
+        // 注意：公開事件 cocogo_translator 經 #handleWindowMessage 仍會走到這裡、帶著網頁給的文字
+        // 打開劃詞翻譯框；要不要在 parsePageMessage 擋掉 open_tranbox／popup_toggle 尚待決定
+        publishInnerAction({ action: MSG_OPEN_TRANBOX, args });
         break;
       case MSG_POPUP_TOGGLE:
         this._popupManager?.toggle();

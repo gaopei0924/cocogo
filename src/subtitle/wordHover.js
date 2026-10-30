@@ -2,6 +2,7 @@ import { apiMicrosoftDict } from "../apis/index.js";
 import { logger } from "../libs/log.js";
 import { trustedTypesHelper } from "../libs/trustedTypes.js";
 import { BRAND_COLOR } from "../config/brand.js";
+import { publishAddWord } from "../libs/addWordChannel.js";
 
 /**
  * 动态向网页 document.head 中注入生词 hover 及详情气泡弹窗所需的 CSS 样式
@@ -314,8 +315,9 @@ export class WordTooltipController {
     return { phonetic, definition, examples };
   }
 
+  // 🔒 走模組內的生詞通道，不在 document 上派送事件（見 libs/addWordChannel.js）
   #dispatchAddWord(detail) {
-    document.dispatchEvent(new CustomEvent("kiss-add-word", { detail }));
+    publishAddWord(detail);
   }
 
   #renderDictionaryResult(word, dictResult) {
