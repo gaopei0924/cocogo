@@ -31,6 +31,11 @@ import {
   PORT_STREAM_FETCH,
   MSG_UPDATE_ICON,
   MSG_SHA256,
+  MSG_SYNC_RULES,
+  MSG_SYNC_DATA,
+  KV_SETTING_KEY,
+  KV_RULES_KEY,
+  KV_WORDS_KEY,
 } from "./config";
 import {
   getSettingWithDefault,
@@ -38,7 +43,7 @@ import {
   runDataMigration,
   migrateStoredTransApis,
 } from "./libs/storage";
-import { trySyncSettingAndRules } from "./libs/sync";
+import { trySyncSettingAndRules, trySyncRules, syncData } from "./libs/sync";
 import { fetchHandle, fetchStreamNative } from "./libs/fetch";
 import { tryClearCaches, getHttpCache, putHttpCache } from "./libs/cache";
 import { sendTabMsg } from "./libs/msg";
@@ -512,18 +517,55 @@ browser.runtime.onStartup.addListener(async () => {
 });
 
 /**
- * 辅助函数：向前台当前活动标签页的所有框架 (Frames) 中注入指定的 JS 脚本或样式逻辑。
+ * 決定注入目標：發出訊息的分頁與 frame，而不是目前作用中的分頁（發送的分頁可能在背景）。
+ * 每個 frame 的翻譯器各自比對規則、各自送出注入請求，與油猴版在自己的文件裡注入相同，
+ * 所以只注入發送的那個 frame；沒有 frameId 才涵蓋該分頁所有 frame。
+ * 不是從分頁送來的（例如擴充功能頁面）才退回目前作用中的分頁。
+ * @param {Object} [sender] runtime.onMessage 的 sender
+ * @returns {Promise<Object>} scripting.executeScript 的 target
+ */
+const getSenderTarget = async (sender) => {
+  const tabId = sender?.tab?.id;
+  if (!Number.isInteger(tabId)) {
+    return { tabId: await getCurTabId(), allFrames: true };
+  }
+  // frameId 0 是頂層 frame，不能用真假值判斷
+  if (Number.isInteger(sender.frameId)) {
+    return { tabId, frameIds: [sender.frameId] };
+  }
+  return { tabId, allFrames: true };
+};
+
+/**
+ * 輔助函式：在發出訊息的分頁（與 frame）中注入指定的 JS 函式或樣式邏輯。
  * @param {Function} func 待注入的函数
  * @param {*} args 传递给注入函数的入参
+ * @param {Object} [sender] runtime.onMessage 的 sender
  */
-const injectToCurrentTab = async (func, args) => {
-  const tabId = await getCurTabId();
-  return browser.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: func,
+const injectToSender = async (func, args, sender) =>
+  browser.scripting.executeScript({
+    target: await getSenderTarget(sender),
+    func,
     args: [args],
     world: "MAIN", // 运行在前台页面的真实主环境 (MAIN world)，而非隔离环境 (ISOLATED)
   });
+
+// 前台可以請背景頁同步的設定檔：hooks/Setting、FavWords、Rules 傳給 useStorage 的 syncKey
+const PAGE_SYNC_KEYS = new Set([KV_SETTING_KEY, KV_RULES_KEY, KV_WORDS_KEY]);
+
+/**
+ * 代前台頁面同步單一設定檔，回傳 sync.js syncData 的結果（錯誤原樣交回前台）。
+ * 只接受已知的同步檔名，避免任意鍵名在雲端寫出多餘的檔案。
+ * @param {Object} [params]
+ * @param {string} params.key 同步檔名
+ * @param {*} params.value 前台的本地最新資料
+ * @returns {Promise<{value: *, isNew: boolean}|undefined>}
+ */
+const syncDataForPage = async ({ key, value } = {}) => {
+  if (!PAGE_SYNC_KEYS.has(key)) {
+    throw new Error(`sync key is not allowed: ${key}`);
+  }
+  return syncData(key, value);
 };
 
 // 后台消息指令与对应处理器映射表
@@ -533,8 +575,11 @@ const messageHandlers = {
   [MSG_PUT_HTTPCACHE]: (args) => putHttpCache(args), // 存入翻译 HTTP 缓存
   [MSG_SHA256]: ({ text = "", salt = "" } = {}) => sha256(text, salt), // 代算缓存签名
   [MSG_OPEN_OPTIONS]: () => browser.runtime.openOptionsPage(), // 打开设置选项页
-  [MSG_SAVE_RULE]: (args) => saveRule(args), // 写入/保存规则
-  [MSG_INJECT_CSS]: (args) => injectToCurrentTab(injectInternalCss, args), // 注入 CSS 样式到前台
+  [MSG_SAVE_RULE]: (args) => saveRule(args, trySyncRules), // 写入/保存规则，並由背景頁直接同步
+  [MSG_SYNC_RULES]: () => trySyncRules(), // 代前台同步個人規則
+  [MSG_SYNC_DATA]: (args) => syncDataForPage(args), // 代設定頁同步單一設定檔
+  [MSG_INJECT_CSS]: (args, sender) =>
+    injectToSender(injectInternalCss, args, sender), // 注入 CSS 样式到发送消息的 frame
   [MSG_UPDATE_CSP]: (args) => updateCspRules(args), // 触发 CSP 重写规则变更
   [MSG_CONTEXT_MENUS]: (args) => addContextMenus(args), // 切换右键菜单样式
   [MSG_COMMAND_SHORTCUTS]: () => browser.commands.getAll(), // 获取 manifest 注册的所有快捷键

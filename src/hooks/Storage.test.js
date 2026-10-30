@@ -2,8 +2,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { useStorage } from "./Storage";
 import { storage } from "../libs/storage";
-import { syncData } from "../libs/sync";
+import { syncDataPolyfill } from "../libs/syncPolyfill";
 import { isOptions } from "../libs/browser";
+import { kissLog } from "../libs/log";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,8 +16,9 @@ jest.mock("../libs/storage", () => ({
   },
 }));
 
-jest.mock("../libs/sync", () => ({
-  syncData: jest.fn(() => Promise.resolve()),
+// hooks/Storage.js 會被打包進 content.js，同步一律經由 syncPolyfill，不直接 import sync.js
+jest.mock("../libs/syncPolyfill", () => ({
+  syncDataPolyfill: jest.fn(() => Promise.resolve()),
 }));
 
 jest.mock("../libs/browser", () => ({
@@ -87,7 +89,7 @@ describe("useStorage remote sync", () => {
     storage.getObj.mockResolvedValue({ local: true });
     storage.setObj.mockResolvedValue(undefined);
     storage.del.mockResolvedValue(undefined);
-    syncData.mockResolvedValue(undefined);
+    syncDataPolyfill.mockResolvedValue(undefined);
     isOptions.mockReturnValue(true);
   });
 
@@ -104,7 +106,7 @@ describe("useStorage remote sync", () => {
     expect(host.hookResult.isLoading).toBe(false);
     expect(isOptions()).toBe(true);
 
-    syncData.mockClear();
+    syncDataPolyfill.mockClear();
     jest.clearAllTimers();
 
     await act(async () => {
@@ -120,7 +122,7 @@ describe("useStorage remote sync", () => {
     });
     await flushEffects();
 
-    expect(syncData).toHaveBeenCalledWith("kiss-setting_v2.json", {
+    expect(syncDataPolyfill).toHaveBeenCalledWith("kiss-setting_v2.json", {
       changed: true,
     });
 
@@ -133,7 +135,7 @@ describe("useStorage remote sync", () => {
     await waitForLoaded(host.hookResult);
     await flushEffects();
 
-    syncData.mockClear();
+    syncDataPolyfill.mockClear();
     jest.clearAllTimers();
     storage.getObj.mockResolvedValueOnce({ reloaded: true });
 
@@ -147,8 +149,61 @@ describe("useStorage remote sync", () => {
     });
     await flushEffects();
 
-    expect(syncData).not.toHaveBeenCalledWith("kiss-setting_v2.json", {
+    expect(syncDataPolyfill).not.toHaveBeenCalledWith("kiss-setting_v2.json", {
       reloaded: true,
+    });
+
+    host.unmount();
+  });
+
+  test("stores the remote value when sync reports newer data", async () => {
+    const host = createHookHost();
+    host.render();
+    await waitForLoaded(host.hookResult);
+    await flushEffects();
+
+    syncDataPolyfill.mockResolvedValueOnce({
+      value: { remote: true },
+      isNew: true,
+    });
+
+    await act(async () => {
+      host.hookResult.save({ changed: true });
+    });
+    await flushEffects();
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    await flushEffects();
+
+    // 測試宿主每次 render 都傳入新的預設值物件，載入 effect 會重跑，所以看寫回儲存而非 hookResult.data
+    expect(storage.setObj).toHaveBeenCalledWith("local-setting", {
+      remote: true,
+    });
+
+    host.unmount();
+  });
+
+  test("logs a failed sync and keeps the local save", async () => {
+    const host = createHookHost();
+    host.render();
+    await waitForLoaded(host.hookResult);
+    await flushEffects();
+
+    syncDataPolyfill.mockRejectedValueOnce(new Error("sync data got err"));
+
+    await act(async () => {
+      host.hookResult.save({ changed: true });
+    });
+    await flushEffects();
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    await flushEffects();
+
+    expect(kissLog).toHaveBeenCalledWith("Sync failed", "kiss-setting_v2.json");
+    expect(storage.setObj).toHaveBeenCalledWith("local-setting", {
+      changed: true,
     });
 
     host.unmount();
