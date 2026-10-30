@@ -235,7 +235,7 @@ function TestButton({ api }) {
         usePool: false,
       });
       if (!trText) {
-        throw new Error("empty result");
+        throw new Error(i18n("test_empty_result"));
       }
       alert.success(
         <>
@@ -635,7 +635,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
           <>
             <TextField
               size="small"
-              label={"URL"}
+              label={i18n("api_url")}
               name="url"
               value={url}
               onChange={handleChange}
@@ -647,7 +647,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
             />
             <SensitiveTextField
               size="small"
-              label={"Key"}
+              label={i18n("api_key")}
               name="key"
               value={key}
               onChange={handleChange}
@@ -661,7 +661,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
       {apiType === OPT_TRANS_AZUREAI && (
         <TextField
           size="small"
-          label={"Region"}
+          label={i18n("api_region")}
           name="region"
           value={region}
           onChange={handleChange}
@@ -687,7 +687,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
                   fullWidth
                   options={allModelOptions}
                   name="model"
-                  label={"Model"}
+                  label={i18n("api_model")}
                   value={model}
                   onChange={handleChange}
                   onFocus={handleLoadModelList}
@@ -716,7 +716,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
                 <ValidationInput
                   size="small"
                   fullWidth
-                  label={"Temperature (0.0-2.0)"}
+                  label={i18n("api_temperature")}
                   type="number"
                   name="temperature"
                   value={temperature}
@@ -733,7 +733,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
                 <ValidationInput
                   size="small"
                   fullWidth
-                  label={"Max Tokens (0-1000000)"}
+                  label={i18n("api_max_tokens")}
                   type="number"
                   name="maxTokens"
                   value={maxTokens}
@@ -774,7 +774,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
         <>
           <CodeField
             size="small"
-            label={"Request Hook"}
+            label={i18n("api_request_hook")}
             name="reqHook"
             value={reqHook}
             onChange={handleChange}
@@ -790,7 +790,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
           />
           <CodeField
             size="small"
-            label={"Response Hook"}
+            label={i18n("api_response_hook")}
             name="resHook"
             value={resHook}
             onChange={handleChange}
@@ -1219,7 +1219,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
               <>
                 <CodeField
                   size="small"
-                  label={"Request Hook"}
+                  label={i18n("api_request_hook")}
                   name="reqHook"
                   value={reqHook}
                   onChange={handleChange}
@@ -1235,7 +1235,7 @@ function ApiFields({ apiSlug, deleteApi, copyApi, onCollapse }) {
                 />
                 <CodeField
                   size="small"
-                  label={"Response Hook"}
+                  label={i18n("api_response_hook")}
                   name="resHook"
                   value={resHook}
                   onChange={handleChange}
@@ -1395,7 +1395,7 @@ function ApiListItem({
           borderRadius: 0.5,
         }}
       >
-        <Tooltip title="Drag to reorder">
+        <Tooltip title={i18n("api_drag_to_reorder")}>
           <Box
             draggable
             onDragStart={onDragStart}

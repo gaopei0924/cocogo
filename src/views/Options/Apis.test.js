@@ -3,11 +3,14 @@ import { createRoot } from "react-dom/client";
 import { Simulate } from "react-dom/test-utils";
 import Apis from "./Apis";
 import {
+  OPT_TRANS_AZUREAI,
+  OPT_TRANS_CUSTOMIZE,
   OPT_TRANS_OLLAMA,
   OPT_TRANS_OPENAI,
   OPT_TRANS_OPENCODEGO,
   OPT_TRANS_TENCENT,
 } from "../../config";
+import { apiTranslate } from "../../apis";
 import { fetchModelList } from "../../libs/modelList";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,11 +33,13 @@ jest.mock("../../hooks/Confirm", () => ({
   useConfirm: () => jest.fn(),
 }));
 
+const mockAlert = {
+  success: jest.fn(),
+  error: jest.fn(),
+};
+
 jest.mock("../../hooks/Alert", () => ({
-  useAlert: () => ({
-    success: jest.fn(),
-    error: jest.fn(),
-  }),
+  useAlert: () => mockAlert,
 }));
 
 jest.mock("../../hooks/Setting", () => ({
@@ -381,6 +386,83 @@ describe("Apis unavailable engines", () => {
     const view = await renderApis();
 
     expect(view.container.textContent).not.toContain("engine_unavailable");
+
+    view.unmount();
+  });
+});
+
+describe("Apis field labels", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  test("AI fields use translated labels instead of hard-coded English", async () => {
+    const view = await renderApis();
+    const text = view.container.textContent;
+
+    ["api_url", "api_key", "api_model", "api_temperature", "api_max_tokens"].forEach(
+      (key) => expect(text).toContain(key)
+    );
+    ["Temperature", "Max Tokens"].forEach((label) =>
+      expect(text).not.toContain(label)
+    );
+    expect(
+      Array.from(view.container.querySelectorAll("label")).map(
+        (label) => label.textContent
+      )
+    ).not.toEqual(expect.arrayContaining(["URL", "Key", "Model"]));
+
+    view.unmount();
+  });
+
+  test("Azure region and custom hooks use translated labels", async () => {
+    const azure = await renderApis(
+      createApi({ apiSlug: "AzureAI", apiType: OPT_TRANS_AZUREAI })
+    );
+    expect(azure.container.textContent).toContain("api_region");
+    expect(azure.container.textContent).not.toContain("Region");
+    azure.unmount();
+
+    const custom = await renderApis(
+      createApi({ apiSlug: "Custom", apiType: OPT_TRANS_CUSTOMIZE })
+    );
+    expect(custom.container.textContent).toContain("api_request_hook");
+    expect(custom.container.textContent).toContain("api_response_hook");
+    expect(custom.container.textContent).not.toMatch(/Request Hook|Response Hook/);
+    custom.unmount();
+  });
+
+  test("the drag handle has a translated accessible name", async () => {
+    const view = await renderApis();
+
+    expect(
+      view.container.querySelector('[aria-label="api_drag_to_reorder"]')
+    ).not.toBeNull();
+    expect(
+      view.container.querySelector('[aria-label="Drag to reorder"]')
+    ).toBeNull();
+
+    view.unmount();
+  });
+
+  test("an empty test result is reported with a translated message", async () => {
+    apiTranslate.mockResolvedValue({ trText: "" });
+    const view = await renderApis();
+
+    await act(async () => {
+      Simulate.click(getButton(view.container, "click_test"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockAlert.error).toHaveBeenCalledTimes(1);
+    const content = document.createElement("div");
+    const root = createRoot(content);
+    act(() => root.render(mockAlert.error.mock.calls[0][0]));
+    expect(content.textContent).toContain("test_empty_result");
+    expect(content.textContent).not.toContain("empty result");
+    act(() => root.unmount());
 
     view.unmount();
   });
