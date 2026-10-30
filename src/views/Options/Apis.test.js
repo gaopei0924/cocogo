@@ -29,8 +29,10 @@ jest.mock("../../hooks/Prompt", () => ({
   usePromptList: () => ({ prompts: [] }),
 }));
 
+const mockConfirm = jest.fn();
+
 jest.mock("../../hooks/Confirm", () => ({
-  useConfirm: () => jest.fn(),
+  useConfirm: () => mockConfirm,
 }));
 
 const mockAlert = {
@@ -118,23 +120,26 @@ async function renderApis(
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  const deleteApi = jest.fn();
+  const copyApi = jest.fn();
+  const reset = jest.fn();
 
   useApiList.mockReturnValue({
     transApis,
     addApi,
-    deleteApi: jest.fn(),
+    deleteApi,
     deleteApis: jest.fn(),
     pinApis: jest.fn(),
     disableApis: jest.fn(),
     enableApis: jest.fn(),
-    copyApi: jest.fn(),
+    copyApi,
     alphaSortApis: jest.fn(),
     reorderApis: jest.fn(),
   });
   useApiItem.mockImplementation((apiSlug) => ({
     api: transApis.find((item) => item.apiSlug === apiSlug),
     update,
-    reset: jest.fn(),
+    reset,
   }));
 
   await act(async () => {
@@ -147,6 +152,9 @@ async function renderApis(
     root,
     update,
     addApi,
+    deleteApi,
+    copyApi,
+    reset,
     unmount: () => {
       act(() => root.unmount());
       container.remove();
@@ -628,6 +636,164 @@ describe("Apis unsaved changes", () => {
     const dirty = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(dirty);
     expect(dirty.defaultPrevented).toBe(true);
+
+    view.unmount();
+  });
+});
+
+describe("Apis form layout", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  function getToolbar(container) {
+    const toolbar = container.querySelector('[role="toolbar"]');
+    if (!toolbar) {
+      throw new Error("Unable to find the action toolbar");
+    }
+    return toolbar;
+  }
+
+  function getMenuItem(text) {
+    const item = Array.from(
+      document.body.querySelectorAll('[role="menuitem"]')
+    ).find((node) => node.textContent === text);
+    if (!item) {
+      throw new Error(`Unable to find menu item ${text}`);
+    }
+    return item;
+  }
+
+  async function openMoreActions(container) {
+    await act(async () => {
+      Simulate.click(
+        getToolbar(container).querySelector('[aria-label="more_actions"]')
+      );
+    });
+  }
+
+  async function clickMenuItem(text) {
+    await act(async () => {
+      Simulate.click(getMenuItem(text));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+
+  test("groups the AI form into labelled sections", async () => {
+    const view = await renderApis();
+    const text = view.container.textContent;
+
+    [
+      "api_section_connection",
+      "api_section_translation",
+      "api_section_performance",
+      "api_section_advanced",
+    ].forEach((key) => expect(text).toContain(key));
+
+    view.unmount();
+  });
+
+  test("machine engines have no AI translation section", async () => {
+    const view = await renderApis(
+      createApi({ apiSlug: "Google2", apiName: "Google2", apiType: "Google2" })
+    );
+
+    expect(view.container.textContent).not.toContain("api_section_translation");
+    expect(view.container.textContent).toContain("api_section_performance");
+
+    view.unmount();
+  });
+
+  test("save and test sit in the action toolbar, destructive actions do not", async () => {
+    const view = await renderApis();
+    const labels = Array.from(
+      getToolbar(view.container).querySelectorAll("button")
+    ).map((button) => button.textContent);
+
+    expect(labels).toEqual(expect.arrayContaining(["save", "click_test"]));
+    expect(labels).not.toContain("delete");
+    expect(labels).not.toContain("restore_default");
+    expect(labels).not.toContain("copy_api");
+
+    view.unmount();
+  });
+
+  test("delete from the overflow menu still asks first", async () => {
+    mockConfirm.mockResolvedValue(true);
+    const view = await renderApis();
+
+    await openMoreActions(view.container);
+    await clickMenuItem("delete");
+
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    expect(view.deleteApi).toHaveBeenCalledWith("OpenAI");
+
+    view.unmount();
+  });
+
+  test("restore default asks first and does nothing when cancelled", async () => {
+    mockConfirm.mockResolvedValue(false);
+    const view = await renderApis();
+
+    await openMoreActions(view.container);
+    await clickMenuItem("restore_default");
+
+    expect(mockConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "restore_default_confirm" })
+    );
+    expect(view.reset).not.toHaveBeenCalled();
+
+    mockConfirm.mockResolvedValue(true);
+    await openMoreActions(view.container);
+    await clickMenuItem("restore_default");
+
+    expect(view.reset).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  });
+
+  test("copy from the overflow menu copies the current form", async () => {
+    const view = await renderApis();
+    await act(async () => {
+      Simulate.change(getInput(view.container, "apiName"), {
+        target: { name: "apiName", value: "Edited" },
+      });
+    });
+
+    await openMoreActions(view.container);
+    await clickMenuItem("copy_api");
+
+    expect(view.copyApi).toHaveBeenCalledWith(
+      expect.objectContaining({ apiSlug: "OpenAI", apiName: "Edited" })
+    );
+
+    view.unmount();
+  });
+
+  test("performance fields stay in the page while their section is collapsed", async () => {
+    const view = await renderApis();
+
+    expect(getInput(view.container, "fetchLimit")).toBeTruthy();
+    expect(getInput(view.container, "httpTimeout")).toBeTruthy();
+
+    view.unmount();
+  });
+
+  test("advanced fields show up after expanding their section", async () => {
+    const view = await renderApis();
+    expect(view.container.querySelector('[name="aiTerms"]')).toBeNull();
+
+    const summary = Array.from(
+      view.container.querySelectorAll('[role="button"]')
+    ).find((node) => node.textContent === "api_section_advanced");
+    await act(async () => {
+      Simulate.click(summary);
+    });
+
+    expect(view.container.querySelector('[name="aiTerms"]')).not.toBeNull();
+    expect(view.container.querySelector('[name="customHeader"]')).not.toBeNull();
 
     view.unmount();
   });

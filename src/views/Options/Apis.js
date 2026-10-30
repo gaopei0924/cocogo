@@ -14,8 +14,6 @@ import CodeField from "./CodeField";
 import Button from "@mui/material/Button";
 import LoadingButton from "@mui/lab/LoadingButton";
 import MenuItem from "@mui/material/MenuItem";
-import FormControlLabel from "@mui/material/FormControlLabel";
-import Switch from "@mui/material/Switch";
 import Checkbox from "@mui/material/Checkbox";
 import { useI18n } from "../../hooks/I18n";
 import Typography from "@mui/material/Typography";
@@ -47,7 +45,8 @@ import { apiTranslate } from "../../apis";
 import { canFetchModelList, fetchModelList } from "../../libs/modelList";
 import Box from "@mui/material/Box";
 import ReusableAutocomplete from "./ReusableAutocomplete";
-import ShowMoreButton from "./ShowMoreButton";
+import ApiActionBar from "./ApiActionBar";
+import { ApiFormAccordion, ApiFormSection } from "./ApiFormSection";
 import UnsavedChangesDialog from "./UnsavedChangesDialog";
 import {
   OPT_TRANS_DEEPLX,
@@ -315,7 +314,8 @@ const ApiFields = forwardRef(function ApiFields(
   const { prompts } = usePromptList();
   const i18n = useI18n();
   const [formData, setFormData] = useState(() => api || {});
-  const [showMore, setShowMore] = useState(false);
+  const [performanceOpen, setPerformanceOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [modelOptions, setModelOptions] = useState([]);
   const [modelListStatus, setModelListStatus] = useState("idle");
   const [modelListError, setModelListError] = useState("");
@@ -327,7 +327,8 @@ const ApiFields = forwardRef(function ApiFields(
   }, [api]);
 
   useLayoutEffect(() => {
-    setShowMore(false);
+    setPerformanceOpen(false);
+    setAdvancedOpen(false);
     setModelOptions([]);
     setModelListStatus("idle");
     setModelListError("");
@@ -436,8 +437,17 @@ const ApiFields = forwardRef(function ApiFields(
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [isModified]);
 
-  const handleReset = () => {
-    reset();
+  // 恢復預設會覆蓋金鑰以外的所有設定，先確認
+  const handleReset = async () => {
+    const isConfirmed = await confirm({
+      message: i18n("restore_default_confirm"),
+      confirmText: i18n("restore_default"),
+      cancelText: i18n("cancel"),
+    });
+
+    if (isConfirmed) {
+      reset();
+    }
   };
 
   const handleCopy = () => {
@@ -608,57 +618,68 @@ const ApiFields = forwardRef(function ApiFields(
     }
   }, [apiSlug, apiType, httpTimeout, key, modelListStatus, modelListUrl]);
 
+  const isAiApi = API_SPE_TYPES.ai.has(apiType);
+  const hasUrlAndKey =
+    !API_SPE_TYPES.machine.has(apiType) && apiType !== OPT_TRANS_BUILTINAI;
+  const hasHookFields =
+    apiType !== OPT_TRANS_CUSTOMIZE && apiType !== OPT_TRANS_BUILTINAI;
+
+  const renderHookField = (name, labelKey, helperKey, value) => (
+    <CodeField
+      size="small"
+      label={i18n(labelKey)}
+      name={name}
+      value={value}
+      onChange={handleChange}
+      maxRows={10}
+      FormHelperTextProps={{
+        component: "div",
+      }}
+      helperText={
+        <Box component="pre" sx={{ overflowX: "auto" }}>
+          {i18n(helperKey)}
+        </Box>
+      }
+    />
+  );
+
+  const renderHookFields = () => (
+    <>
+      {renderHookField(
+        "reqHook",
+        "api_request_hook",
+        "request_hook_helper",
+        reqHook
+      )}
+      {renderHookField(
+        "resHook",
+        "api_response_hook",
+        "response_hook_helper",
+        resHook
+      )}
+    </>
+  );
+
   return (
-    <Stack spacing={3}>
+    <Stack spacing={2}>
       {isUnavailableApi(apiType) && (
         <Alert severity="warning">
           {i18n(UNAVAILABLE_NOTICE_KEYS[apiType] || "engine_unavailable")}
         </Alert>
       )}
-      <Box>
-        <Grid container spacing={2} columns={12}>
-          <Grid item xs={12} sm={12} md={6} lg={3}>
-            <TextField
-              size="small"
-              fullWidth
-              label={i18n("api_name")}
-              name="apiName"
-              value={apiName}
-              onChange={handleChange}
-            />
-          </Grid>
-          <Grid item xs={12} sm={12} md={6} lg={3}>
-            <TextField
-              select
-              fullWidth
-              size="small"
-              name="transAllnow"
-              value={transAllnow}
-              label={i18n("trigger_mode")}
-              onChange={handleChange}
-            >
-              <MenuItem value={false}>{i18n("mk_pagescroll")}</MenuItem>
-              <MenuItem value={true}>{i18n("mk_pageopen")}</MenuItem>
-            </TextField>
-          </Grid>
-          <Grid item xs={12} sm={12} md={6} lg={3}>
-            <ValidationInput
-              fullWidth
-              size="small"
-              label={i18n("pagescroll_root_margin")}
-              type="number"
-              name="rootMargin"
-              value={rootMargin}
-              onChange={handleChange}
-              min={0}
-              max={10000}
-            />
-          </Grid>
-        </Grid>
-      </Box>
 
-      {!API_SPE_TYPES.machine.has(apiType) &&
-        apiType !== OPT_TRANS_BUILTINAI && (
+      {/* 連線：使用者最常來改的欄位放最前面 */}
+      <ApiFormSection title={i18n("api_section_connection")}>
+        <TextField
+          size="small"
+          fullWidth
+          label={i18n("api_name")}
+          name="apiName"
+          value={apiName}
+          onChange={handleChange}
+        />
+
+        {hasUrlAndKey && (
           <>
             <TextField
               size="small"
@@ -685,156 +706,239 @@ const ApiFields = forwardRef(function ApiFields(
           </>
         )}
 
-      {apiType === OPT_TRANS_AZUREAI && (
-        <TextField
-          size="small"
-          label={i18n("api_region")}
-          name="region"
-          value={region}
-          onChange={handleChange}
-        />
-      )}
-
-      {API_SPE_TYPES.ai.has(apiType) && (
-        <>
+        {apiType === OPT_TRANS_AZUREAI && (
           <TextField
             size="small"
-            fullWidth
-            label={i18n("model_list_url")}
-            name="modelListUrl"
-            value={modelListUrl}
+            label={i18n("api_region")}
+            name="region"
+            value={region}
             onChange={handleChange}
           />
-          <Box>
-            <Grid container spacing={2} columns={12}>
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                <ReusableAutocomplete
-                  freeSolo
-                  size="small"
-                  fullWidth
-                  options={allModelOptions}
-                  name="model"
-                  label={i18n("api_model")}
-                  value={model}
-                  onChange={handleChange}
-                  onFocus={handleLoadModelList}
-                  loading={modelListStatus === "loading"}
-                  loadingText={i18n("model_list_loading")}
-                  noOptionsText={i18n("model_list_empty")}
-                  textFieldProps={{
-                    helperText: modelListHelperText,
-                    error: modelListStatus === "error",
-                  }}
-                />
+        )}
+
+        {isAiApi && (
+          <>
+            <TextField
+              size="small"
+              fullWidth
+              label={i18n("model_list_url")}
+              name="modelListUrl"
+              value={modelListUrl}
+              onChange={handleChange}
+            />
+            <ReusableAutocomplete
+              freeSolo
+              size="small"
+              fullWidth
+              options={allModelOptions}
+              name="model"
+              label={i18n("api_model")}
+              value={model}
+              onChange={handleChange}
+              onFocus={handleLoadModelList}
+              loading={modelListStatus === "loading"}
+              loadingText={i18n("model_list_loading")}
+              noOptionsText={i18n("model_list_empty")}
+              textFieldProps={{
+                helperText: modelListHelperText,
+                error: modelListStatus === "error",
+              }}
+            />
+          </>
+        )}
+
+        {/* 自訂接口靠 Hook 組請求，屬於必要的連線設定 */}
+        {apiType === OPT_TRANS_CUSTOMIZE && renderHookFields()}
+      </ApiFormSection>
+
+      {(isAiApi || thinkingParam) && (
+        <ApiFormSection title={i18n("api_section_translation")}>
+          {isAiApi && (
+            <Box>
+              <Grid container spacing={2} columns={12}>
+                <Grid item xs={12} sm={12} md={6} lg={4}>
+                  <ReusableAutocomplete
+                    freeSolo
+                    size="small"
+                    fullWidth
+                    options={BUILTIN_STONES}
+                    name="tone"
+                    label={i18n("translation_style")}
+                    value={tone}
+                    onChange={handleChange}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={12} md={6} lg={4}>
+                  <ValidationInput
+                    size="small"
+                    fullWidth
+                    label={i18n("api_temperature")}
+                    type="number"
+                    name="temperature"
+                    value={temperature}
+                    onChange={handleChange}
+                    min={0.0}
+                    max={2.0}
+                    isFloat={true}
+                    inputProps={{
+                      step: 0.1,
+                    }}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={12} md={6} lg={4}>
+                  <ValidationInput
+                    size="small"
+                    fullWidth
+                    label={i18n("api_max_tokens")}
+                    type="number"
+                    name="maxTokens"
+                    value={maxTokens}
+                    onChange={handleChange}
+                    min={0}
+                    max={1000000}
+                  />
+                </Grid>
               </Grid>
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                <ReusableAutocomplete
-                  freeSolo
-                  size="small"
-                  fullWidth
-                  options={BUILTIN_STONES}
-                  name="tone"
-                  label={i18n("translation_style")}
-                  value={tone}
-                  onChange={handleChange}
-                />
+            </Box>
+          )}
+
+          {thinkingParam && (
+            <Box>
+              <Grid container spacing={2} columns={12}>
+                <Grid item xs={12} sm={12} md={6} lg={4}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    name="thinkingMode"
+                    value={thinkingMode}
+                    label={i18n("thinking_mode")}
+                    onChange={handleChange}
+                    helperText={i18n("thinking_mode_helper")}
+                  >
+                    <MenuItem value="auto">
+                      {i18n("thinking_mode_default")}
+                    </MenuItem>
+                    <MenuItem value="enabled">
+                      {i18n("thinking_mode_enabled")}
+                    </MenuItem>
+                    {thinkingParam.disableSupported !== false && (
+                      <MenuItem value="disabled">
+                        {i18n("thinking_mode_disabled")}
+                      </MenuItem>
+                    )}
+                  </TextField>
+                </Grid>
+                {thinkingMode === "enabled" && thinkingParam.efforts && (
+                  <Grid item xs={12} sm={12} md={6} lg={4}>
+                    <TextField
+                      select
+                      fullWidth
+                      size="small"
+                      name="thinkingEffort"
+                      value={thinkingEffort}
+                      label={i18n("thinking_effort")}
+                      onChange={handleChange}
+                    >
+                      {thinkingParam.efforts.map((e) => (
+                        <MenuItem key={e.value} value={e.value}>
+                          {e.label}
+                        </MenuItem>
+                      ))}
+                      <MenuItem value="_default">
+                        {i18n("thinking_effort_default")}
+                      </MenuItem>
+                    </TextField>
+                  </Grid>
+                )}
               </Grid>
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                <ValidationInput
-                  size="small"
-                  fullWidth
-                  label={i18n("api_temperature")}
-                  type="number"
-                  name="temperature"
-                  value={temperature}
-                  onChange={handleChange}
-                  min={0.0}
-                  max={2.0}
-                  isFloat={true}
-                  inputProps={{
-                    step: 0.1,
-                  }}
-                />
+            </Box>
+          )}
+
+          {isAiApi && (
+            <Box>
+              <Grid container spacing={2} columns={12}>
+                <Grid item xs={12} sm={12} md={6} lg={3}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    name="nobatchPromptSlug"
+                    value={selectedNobatchPromptSlug}
+                    label={i18n("nobatch_prompt", "非聚合翻译提示词")}
+                    onChange={handlePromptChange}
+                  >
+                    {nobatchPromptOptions.map((prompt) => (
+                      <MenuItem key={prompt.slug} value={prompt.slug}>
+                        {getPromptDisplayName(prompt, i18n)}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
+                <Grid item xs={12} sm={12} md={6} lg={3}>
+                  {/* AI 词典使用独立提示词，避免复用普通翻译提示词时输出格式不可控。 */}
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    name="batchPromptSlug"
+                    value={selectedBatchPromptSlug}
+                    label={i18n("batch_prompt", "聚合翻译提示词")}
+                    onChange={handlePromptChange}
+                  >
+                    {batchPromptOptions.map((prompt) => (
+                      <MenuItem key={prompt.slug} value={prompt.slug}>
+                        {getPromptDisplayName(prompt, i18n)}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
+                <Grid item xs={12} sm={12} md={6} lg={3}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    name="subtitlePromptSlug"
+                    value={selectedSubtitlePromptSlug}
+                    label={i18n("subtitle_prompt", "AI断句提示词")}
+                    onChange={handlePromptChange}
+                  >
+                    {subtitlePromptOptions.map((prompt) => (
+                      <MenuItem key={prompt.slug} value={prompt.slug}>
+                        {getPromptDisplayName(prompt, i18n)}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
+                <Grid item xs={12} sm={12} md={6} lg={3}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    name="dictPromptSlug"
+                    value={selectedDictPromptSlug}
+                    label={i18n("ai_dict_prompt", "AI词典提示词")}
+                    onChange={handlePromptChange}
+                  >
+                    {dictionaryPromptOptions.map((prompt) => (
+                      <MenuItem key={prompt.slug} value={prompt.slug}>
+                        {getPromptDisplayName(prompt, i18n)}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
               </Grid>
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                <ValidationInput
-                  size="small"
-                  fullWidth
-                  label={i18n("api_max_tokens")}
-                  type="number"
-                  name="maxTokens"
-                  value={maxTokens}
-                  onChange={handleChange}
-                  min={0}
-                  max={1000000}
-                />
-              </Grid>
-            </Grid>
-          </Box>
-        </>
+            </Box>
+          )}
+        </ApiFormSection>
       )}
 
-      {/* {apiType === OPT_TRANS_OLLAMA && (
-        <>
-          <TextField
-            select
-            size="small"
-            name="think"
-            value={think}
-            label={i18n("if_think")}
-            onChange={handleChange}
-          >
-            <MenuItem value={false}>{i18n("nothink")}</MenuItem>
-            <MenuItem value={true}>{i18n("think")}</MenuItem>
-          </TextField>
-          <TextField
-            size="small"
-            label={i18n("think_ignore")}
-            name="thinkIgnore"
-            value={thinkIgnore}
-            onChange={handleChange}
-          />
-        </>
-      )} */}
-
-      {apiType === OPT_TRANS_CUSTOMIZE && (
-        <>
-          <CodeField
-            size="small"
-            label={i18n("api_request_hook")}
-            name="reqHook"
-            value={reqHook}
-            onChange={handleChange}
-            maxRows={10}
-            FormHelperTextProps={{
-              component: "div",
-            }}
-            helperText={
-              <Box component="pre" sx={{ overflowX: "auto" }}>
-                {i18n("request_hook_helper")}
-              </Box>
-            }
-          />
-          <CodeField
-            size="small"
-            label={i18n("api_response_hook")}
-            name="resHook"
-            value={resHook}
-            onChange={handleChange}
-            maxRows={10}
-            FormHelperTextProps={{
-              component: "div",
-            }}
-            helperText={
-              <Box component="pre" sx={{ overflowX: "auto" }}>
-                {i18n("response_hook_helper")}
-              </Box>
-            }
-          />
-        </>
-      )}
-
-      {API_SPE_TYPES.batch.has(apiType) && (
+      {/* 效能與批次：預設收合，內容仍保留在頁面中 */}
+      <ApiFormAccordion
+        title={i18n("api_section_performance")}
+        expanded={performanceOpen}
+        onExpandedChange={setPerformanceOpen}
+      >
         <Box>
           <Grid container spacing={2} columns={12}>
             <Grid item xs={12} sm={12} md={6} lg={3}>
@@ -842,36 +946,179 @@ const ApiFields = forwardRef(function ApiFields(
                 select
                 fullWidth
                 size="small"
-                name="useBatchFetch"
-                value={useBatchFetch}
-                label={i18n("use_batch_fetch")}
+                name="transAllnow"
+                value={transAllnow}
+                label={i18n("trigger_mode")}
                 onChange={handleChange}
               >
-                <MenuItem value={false}>{i18n("disable")}</MenuItem>
-                <MenuItem value={true}>{i18n("enable")}</MenuItem>
+                <MenuItem value={false}>{i18n("mk_pagescroll")}</MenuItem>
+                <MenuItem value={true}>{i18n("mk_pageopen")}</MenuItem>
               </TextField>
             </Grid>
             <Grid item xs={12} sm={12} md={6} lg={3}>
               <ValidationInput
-                size="small"
                 fullWidth
-                label={i18n("batch_interval")}
+                size="small"
+                label={i18n("pagescroll_root_margin")}
                 type="number"
-                name="batchInterval"
-                value={batchInterval}
+                name="rootMargin"
+                value={rootMargin}
                 onChange={handleChange}
-                min={10}
+                min={0}
                 max={10000}
               />
             </Grid>
+          </Grid>
+        </Box>
+
+        {API_SPE_TYPES.batch.has(apiType) && (
+          <Box>
+            <Grid container spacing={2} columns={12}>
+              <Grid item xs={12} sm={12} md={6} lg={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  name="useBatchFetch"
+                  value={useBatchFetch}
+                  label={i18n("use_batch_fetch")}
+                  onChange={handleChange}
+                >
+                  <MenuItem value={false}>{i18n("disable")}</MenuItem>
+                  <MenuItem value={true}>{i18n("enable")}</MenuItem>
+                </TextField>
+              </Grid>
+              <Grid item xs={12} sm={12} md={6} lg={3}>
+                <ValidationInput
+                  size="small"
+                  fullWidth
+                  label={i18n("batch_interval")}
+                  type="number"
+                  name="batchInterval"
+                  value={batchInterval}
+                  onChange={handleChange}
+                  min={10}
+                  max={10000}
+                />
+              </Grid>
+              <Grid item xs={12} sm={12} md={6} lg={3}>
+                <ValidationInput
+                  size="small"
+                  fullWidth
+                  label={i18n("batch_size")}
+                  type="number"
+                  name="batchSize"
+                  value={batchSize}
+                  onChange={handleChange}
+                  min={1}
+                  max={100}
+                />
+              </Grid>
+              <Grid item xs={12} sm={12} md={6} lg={3}>
+                <ValidationInput
+                  size="small"
+                  fullWidth
+                  label={i18n("batch_length")}
+                  type="number"
+                  name="batchLength"
+                  value={batchLength}
+                  onChange={handleChange}
+                  min={1000}
+                  max={100000}
+                />
+              </Grid>
+            </Grid>
+          </Box>
+        )}
+
+        {(API_SPE_TYPES.stream.has(apiType) ||
+          API_SPE_TYPES.context.has(apiType)) && (
+          <Box>
+            <Grid container spacing={2} columns={12}>
+              {API_SPE_TYPES.stream.has(apiType) && (
+                <Grid item xs={12} sm={12} md={6} lg={3}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    name="useStream"
+                    value={useStream}
+                    label={i18n("use_stream")}
+                    onChange={handleChange}
+                  >
+                    <MenuItem value={false}>{i18n("disable")}</MenuItem>
+                    <MenuItem value={true}>{i18n("enable")}</MenuItem>
+                  </TextField>
+                </Grid>
+              )}
+
+              {API_SPE_TYPES.stream.has(apiType) && useStream && (
+                <Grid item xs={12} sm={12} md={6} lg={3}>
+                  <TextField
+                    select
+                    fullWidth
+                    size="small"
+                    name="streamRenderMode"
+                    value={streamRenderMode}
+                    label={i18n("stream_render_mode")}
+                    onChange={handleChange}
+                  >
+                    <MenuItem value="disabled">{i18n("disable")}</MenuItem>
+                    <MenuItem value="realtime">
+                      {i18n("stream_render_realtime")}
+                    </MenuItem>
+                    <MenuItem value="segment">
+                      {i18n("stream_render_segment")}
+                    </MenuItem>
+                  </TextField>
+                </Grid>
+              )}
+
+              {API_SPE_TYPES.context.has(apiType) && (
+                <>
+                  <Grid item xs={12} sm={12} md={6} lg={3}>
+                    <TextField
+                      select
+                      size="small"
+                      fullWidth
+                      name="useContext"
+                      value={useContext}
+                      label={i18n("use_context")}
+                      onChange={handleChange}
+                    >
+                      <MenuItem value={false}>{i18n("disable")}</MenuItem>
+                      <MenuItem value={true}>{i18n("enable")}</MenuItem>
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={12} sm={12} md={6} lg={3}>
+                    <TextField
+                      size="small"
+                      fullWidth
+                      label={i18n("context_size")}
+                      type="number"
+                      name="contextSize"
+                      value={contextSize}
+                      onChange={handleChange}
+                      min={1}
+                      max={20}
+                    />
+                  </Grid>
+                </>
+              )}
+            </Grid>
+          </Box>
+        )}
+
+        <Box>
+          <Grid container spacing={2} columns={12}>
             <Grid item xs={12} sm={12} md={6} lg={3}>
               <ValidationInput
                 size="small"
                 fullWidth
-                label={i18n("batch_size")}
+                label={i18n("fetch_limit")}
                 type="number"
-                name="batchSize"
-                value={batchSize}
+                name="fetchLimit"
+                value={fetchLimit}
                 onChange={handleChange}
                 min={1}
                 max={100}
@@ -881,468 +1128,152 @@ const ApiFields = forwardRef(function ApiFields(
               <ValidationInput
                 size="small"
                 fullWidth
-                label={i18n("batch_length")}
+                label={i18n("fetch_interval")}
                 type="number"
-                name="batchLength"
-                value={batchLength}
+                name="fetchInterval"
+                value={fetchInterval}
                 onChange={handleChange}
-                min={1000}
-                max={100000}
+                min={0}
+                max={5000}
+              />
+            </Grid>
+            <Grid item xs={12} sm={12} md={6} lg={3}>
+              <ValidationInput
+                size="small"
+                fullWidth
+                label={i18n("http_timeout")}
+                type="number"
+                name="httpTimeout"
+                value={httpTimeout}
+                onChange={handleChange}
+                min={1}
+                max={600}
               />
             </Grid>
           </Grid>
         </Box>
-      )}
+      </ApiFormAccordion>
 
-      <Box>
-        <Grid container spacing={2} columns={12}>
-          {API_SPE_TYPES.stream.has(apiType) && (
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="useStream"
-                value={useStream}
-                label={i18n("use_stream")}
-                onChange={handleChange}
-              >
-                <MenuItem value={false}>{i18n("disable")}</MenuItem>
-                <MenuItem value={true}>{i18n("enable")}</MenuItem>
-              </TextField>
-            </Grid>
-          )}
-
-          {API_SPE_TYPES.stream.has(apiType) && useStream && (
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="streamRenderMode"
-                value={streamRenderMode}
-                label={i18n("stream_render_mode")}
-                onChange={handleChange}
-              >
-                <MenuItem value="disabled">{i18n("disable")}</MenuItem>
-                <MenuItem value="realtime">
-                  {i18n("stream_render_realtime")}
-                </MenuItem>
-                <MenuItem value="segment">
-                  {i18n("stream_render_segment")}
-                </MenuItem>
-              </TextField>
-            </Grid>
-          )}
-
-          {API_SPE_TYPES.context.has(apiType) && (
-            <>
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                {" "}
-                <TextField
-                  select
-                  size="small"
-                  fullWidth
-                  name="useContext"
-                  value={useContext}
-                  label={i18n("use_context")}
-                  onChange={handleChange}
-                >
-                  <MenuItem value={false}>{i18n("disable")}</MenuItem>
-                  <MenuItem value={true}>{i18n("enable")}</MenuItem>
-                </TextField>
-              </Grid>
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                {" "}
-                <TextField
-                  size="small"
-                  fullWidth
-                  label={i18n("context_size")}
-                  type="number"
-                  name="contextSize"
-                  value={contextSize}
-                  onChange={handleChange}
-                  min={1}
-                  max={20}
-                />
-              </Grid>
-            </>
-          )}
-        </Grid>
-      </Box>
-
-      <Box>
-        <Grid container spacing={2} columns={12}>
-          <Grid item xs={12} sm={12} md={6} lg={3}>
-            <ValidationInput
-              size="small"
-              fullWidth
-              label={i18n("fetch_limit")}
-              type="number"
-              name="fetchLimit"
-              value={fetchLimit}
-              onChange={handleChange}
-              min={1}
-              max={100}
-            />
-          </Grid>
-          <Grid item xs={12} sm={12} md={6} lg={3}>
-            <ValidationInput
-              size="small"
-              fullWidth
-              label={i18n("fetch_interval")}
-              type="number"
-              name="fetchInterval"
-              value={fetchInterval}
-              onChange={handleChange}
-              min={0}
-              max={5000}
-            />
-          </Grid>
-          <Grid item xs={12} sm={12} md={6} lg={3}>
-            <ValidationInput
-              size="small"
-              fullWidth
-              label={i18n("http_timeout")}
-              type="number"
-              name="httpTimeout"
-              value={httpTimeout}
-              onChange={handleChange}
-              min={1}
-              max={600}
-            />
-          </Grid>
-          <Grid item xs={12} sm={12} md={6} lg={3}></Grid>
-        </Grid>
-      </Box>
-
-      {API_SPE_TYPES.ai.has(apiType) && (
-        <Box>
-          <Grid container spacing={2} columns={12}>
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="nobatchPromptSlug"
-                value={selectedNobatchPromptSlug}
-                label={i18n("nobatch_prompt", "非聚合翻译提示词")}
-                onChange={handlePromptChange}
-              >
-                {nobatchPromptOptions.map((prompt) => (
-                  <MenuItem key={prompt.slug} value={prompt.slug}>
-                    {getPromptDisplayName(prompt, i18n)}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              {/* AI 词典使用独立提示词，避免复用普通翻译提示词时输出格式不可控。 */}
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="batchPromptSlug"
-                value={selectedBatchPromptSlug}
-                label={i18n("batch_prompt", "聚合翻译提示词")}
-                onChange={handlePromptChange}
-              >
-                {batchPromptOptions.map((prompt) => (
-                  <MenuItem key={prompt.slug} value={prompt.slug}>
-                    {getPromptDisplayName(prompt, i18n)}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="subtitlePromptSlug"
-                value={selectedSubtitlePromptSlug}
-                label={i18n("subtitle_prompt", "AI断句提示词")}
-                onChange={handlePromptChange}
-              >
-                {subtitlePromptOptions.map((prompt) => (
-                  <MenuItem key={prompt.slug} value={prompt.slug}>
-                    {getPromptDisplayName(prompt, i18n)}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="dictPromptSlug"
-                value={selectedDictPromptSlug}
-                label={i18n("ai_dict_prompt", "AI词典提示词")}
-                onChange={handlePromptChange}
-              >
-                {dictionaryPromptOptions.map((prompt) => (
-                  <MenuItem key={prompt.slug} value={prompt.slug}>
-                    {getPromptDisplayName(prompt, i18n)}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-          </Grid>
-        </Box>
-      )}
-
-      {thinkingParam && (
-        <Box>
-          <Grid container spacing={2} columns={12}>
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="thinkingMode"
-                value={thinkingMode}
-                label={i18n("thinking_mode")}
-                onChange={handleChange}
-                helperText={i18n("thinking_mode_helper")}
-              >
-                <MenuItem value="auto">
-                  {i18n("thinking_mode_default")}
-                </MenuItem>
-                <MenuItem value="enabled">
-                  {i18n("thinking_mode_enabled")}
-                </MenuItem>
-                {thinkingParam.disableSupported !== false && (
-                  <MenuItem value="disabled">
-                    {i18n("thinking_mode_disabled")}
-                  </MenuItem>
-                )}
-              </TextField>
-            </Grid>
-            {thinkingMode === "enabled" && thinkingParam.efforts && (
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                <TextField
-                  select
-                  fullWidth
-                  size="small"
-                  name="thinkingEffort"
-                  value={thinkingEffort}
-                  label={i18n("thinking_effort")}
-                  onChange={handleChange}
-                >
-                  {thinkingParam.efforts.map((e) => (
-                    <MenuItem key={e.value} value={e.value}>
-                      {e.label}
-                    </MenuItem>
-                  ))}
-                  <MenuItem value="_default">
-                    {i18n("thinking_effort_default")}
-                  </MenuItem>
-                </TextField>
-              </Grid>
-            )}
-          </Grid>
-        </Box>
-      )}
-
-      {showMore && (
-        <>
-          <Box>
-            <Grid container spacing={2} columns={12}>
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                <TextField
-                  select
-                  fullWidth
-                  size="small"
-                  name="placeholder"
-                  value={placeholder}
-                  label={i18n("api_placeholder")}
-                  onChange={handleChange}
-                >
-                  {BUILTIN_PLACEHOLDERS.map((item) => (
-                    <MenuItem key={item} value={item}>
-                      {item}
-                    </MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                <TextField
-                  select
-                  fullWidth
-                  size="small"
-                  name="placetag"
-                  value={placetag}
-                  label={i18n("api_placetag")}
-                  onChange={handleChange}
-                >
-                  {BUILTIN_PLACETAGS.map((item) => (
-                    <MenuItem key={item} value={item}>
-                      {`<${item}>`}
-                    </MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
-              <Grid item xs={12} sm={12} md={6} lg={3}>
-                <TextField
-                  select
-                  fullWidth
-                  size="small"
-                  name="placetagFormat"
-                  value={placetagFormat}
-                  label={i18n("placetag_format") || "占位符格式"}
-                  onChange={handleChange}
-                >
-                  <MenuItem value="compact">
-                    {i18n("format_compact") || "简洁格式 <a1>"}
-                  </MenuItem>
-                  <MenuItem value="attribute">
-                    {i18n("format_attribute") || "属性格式 <a i=1>"}
-                  </MenuItem>
-                </TextField>
-              </Grid>
-            </Grid>
-          </Box>
-
-          {API_SPE_TYPES.ai.has(apiType) && (
-            <TextField
-              size="small"
-              label={i18n("ai_terms")}
-              helperText={i18n("ai_terms_helper")}
-              name="aiTerms"
-              value={aiTerms}
-              onChange={handleChange}
-              multiline
-              maxRows={10}
-            />
-          )}
-
-          {apiType !== OPT_TRANS_BUILTINAI && (
-            <>
-              {" "}
-              <CodeField
-                size="small"
-                label={i18n("custom_header")}
-                name="customHeader"
-                value={customHeader}
-                onChange={handleChange}
-                maxRows={10}
-                helperText={i18n("custom_header_help")}
-              />
-              <CodeField
-                size="small"
-                label={i18n("custom_body")}
-                name="customBody"
-                value={customBody}
-                onChange={handleChange}
-                maxRows={10}
-                helperText={i18n("custom_body_help")}
-              />
-            </>
-          )}
-
-          {apiType !== OPT_TRANS_CUSTOMIZE &&
-            apiType !== OPT_TRANS_BUILTINAI && (
-              <>
-                <CodeField
-                  size="small"
-                  label={i18n("api_request_hook")}
-                  name="reqHook"
-                  value={reqHook}
-                  onChange={handleChange}
-                  maxRows={10}
-                  FormHelperTextProps={{
-                    component: "div",
-                  }}
-                  helperText={
-                    <Box component="pre" sx={{ overflowX: "auto" }}>
-                      {i18n("request_hook_helper")}
-                    </Box>
-                  }
-                />
-                <CodeField
-                  size="small"
-                  label={i18n("api_response_hook")}
-                  name="resHook"
-                  value={resHook}
-                  onChange={handleChange}
-                  maxRows={10}
-                  FormHelperTextProps={{
-                    component: "div",
-                  }}
-                  helperText={
-                    <Box component="pre" sx={{ overflowX: "auto" }}>
-                      {i18n("response_hook_helper")}
-                    </Box>
-                  }
-                />
-              </>
-            )}
-        </>
-      )}
-
-      <Stack
-        direction="row"
-        alignItems="center"
-        spacing={2}
-        useFlexGap
-        flexWrap="wrap"
+      {/* 進階：佔位符、術語、自訂 Header/Body 與 Hook，收合時不渲染 */}
+      <ApiFormAccordion
+        title={i18n("api_section_advanced")}
+        expanded={advancedOpen}
+        onExpandedChange={setAdvancedOpen}
+        unmountOnExit
       >
-        <Button
-          size="small"
-          variant="contained"
-          onClick={handleSave}
-          disabled={!isModified}
-        >
-          {i18n("save")}
-        </Button>
-        <TestButton api={activeFormData} />
-        <Button size="small" variant="outlined" onClick={handleReset}>
-          {i18n("restore_default")}
-        </Button>
-        <Button size="small" variant="outlined" onClick={handleCopy}>
-          {i18n("copy_api")}
-        </Button>
-        <Button
-          size="small"
-          variant="outlined"
-          color="error"
-          onClick={handleDelete}
-        >
-          {i18n("delete")}
-        </Button>
+        <Box>
+          <Grid container spacing={2} columns={12}>
+            <Grid item xs={12} sm={12} md={6} lg={3}>
+              <TextField
+                select
+                fullWidth
+                size="small"
+                name="placeholder"
+                value={placeholder}
+                label={i18n("api_placeholder")}
+                onChange={handleChange}
+              >
+                {BUILTIN_PLACEHOLDERS.map((item) => (
+                  <MenuItem key={item} value={item}>
+                    {item}
+                  </MenuItem>
+                ))}
+              </TextField>
+            </Grid>
+            <Grid item xs={12} sm={12} md={6} lg={3}>
+              <TextField
+                select
+                fullWidth
+                size="small"
+                name="placetag"
+                value={placetag}
+                label={i18n("api_placetag")}
+                onChange={handleChange}
+              >
+                {BUILTIN_PLACETAGS.map((item) => (
+                  <MenuItem key={item} value={item}>
+                    {`<${item}>`}
+                  </MenuItem>
+                ))}
+              </TextField>
+            </Grid>
+            <Grid item xs={12} sm={12} md={6} lg={3}>
+              <TextField
+                select
+                fullWidth
+                size="small"
+                name="placetagFormat"
+                value={placetagFormat}
+                label={i18n("placetag_format") || "占位符格式"}
+                onChange={handleChange}
+              >
+                <MenuItem value="compact">
+                  {i18n("format_compact") || "简洁格式 <a1>"}
+                </MenuItem>
+                <MenuItem value="attribute">
+                  {i18n("format_attribute") || "属性格式 <a i=1>"}
+                </MenuItem>
+              </TextField>
+            </Grid>
+          </Grid>
+        </Box>
 
-        <FormControlLabel
-          control={
-            <Switch
+        {isAiApi && (
+          <TextField
+            size="small"
+            label={i18n("ai_terms")}
+            helperText={i18n("ai_terms_helper")}
+            name="aiTerms"
+            value={aiTerms}
+            onChange={handleChange}
+            multiline
+            maxRows={10}
+          />
+        )}
+
+        {apiType !== OPT_TRANS_BUILTINAI && (
+          <>
+            <CodeField
               size="small"
-              name="isDisabled"
-              checked={isDisabled}
+              label={i18n("custom_header")}
+              name="customHeader"
+              value={customHeader}
               onChange={handleChange}
+              maxRows={10}
+              helperText={i18n("custom_header_help")}
             />
-          }
-          label={i18n("is_disabled")}
-        />
-
-        <FormControlLabel
-          control={
-            <Switch
+            <CodeField
               size="small"
-              checked={sortOrder === -1}
-              onChange={(e) => {
-                setFormData((prev) => ({
-                  ...(prev?.apiSlug === apiSlug ? prev : api || {}),
-                  sortOrder: e.target.checked ? -1 : 0,
-                }));
-              }}
-              disabled={isDisabled}
+              label={i18n("custom_body")}
+              name="customBody"
+              value={customBody}
+              onChange={handleChange}
+              maxRows={10}
+              helperText={i18n("custom_body_help")}
             />
-          }
-          label={i18n("is_pinned")}
-        />
+          </>
+        )}
 
-        <ShowMoreButton showMore={showMore} onChange={setShowMore} />
-      </Stack>
+        {hasHookFields && renderHookFields()}
+      </ApiFormAccordion>
+
+      <ApiActionBar
+        saveDisabled={!isModified}
+        onSave={handleSave}
+        testButton={<TestButton api={activeFormData} />}
+        isDisabled={isDisabled}
+        isPinned={sortOrder === -1}
+        onDisabledChange={handleChange}
+        onPinnedChange={(e) => {
+          setFormData((prev) => ({
+            ...(prev?.apiSlug === apiSlug ? prev : api || {}),
+            sortOrder: e.target.checked ? -1 : 0,
+          }));
+        }}
+        onCopy={handleCopy}
+        onReset={handleReset}
+        onDelete={handleDelete}
+      />
 
       {/* {apiType === OPT_TRANS_CUSTOMIZE && <pre>{i18n("custom_api_help")}</pre>} */}
     </Stack>
@@ -1444,25 +1375,26 @@ function ApiListItem({
           </Box>
         </Tooltip>
         <ApiProviderIcon apiType={api.apiType} disabled={api.isDisabled} />
-        <Typography
-          sx={{
-            minWidth: 0,
-            flex: 1,
-            opacity: api.isDisabled ? 0.5 : 1,
-            overflowWrap: "anywhere",
-          }}
-        >
-          {api.apiName || api.apiType}
-        </Typography>
-        {isUnavailableApi(api.apiType) && (
-          <Chip
-            size="small"
-            color="warning"
-            variant="outlined"
-            label={i18n("engine_unavailable")}
-            sx={{ flex: "0 0 auto" }}
-          />
-        )}
+        {/* 標籤放在名稱下方，避免窄清單把名稱擠到斷行 */}
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Typography
+            sx={{
+              opacity: api.isDisabled ? 0.5 : 1,
+              overflowWrap: "anywhere",
+            }}
+          >
+            {api.apiName || api.apiType}
+          </Typography>
+          {isUnavailableApi(api.apiType) && (
+            <Chip
+              size="small"
+              color="warning"
+              variant="outlined"
+              label={i18n("engine_unavailable")}
+              sx={{ mt: 0.5, height: 20, fontSize: "0.75rem" }}
+            />
+          )}
+        </Box>
       </ListItemButton>
     </ListItem>
   );
@@ -1911,7 +1843,10 @@ export default function Apis() {
             sx={{
               flex: 1,
               minWidth: 0,
-              p: 2,
+              // 底部不留內距，讓固定在底部的操作列貼齊面板邊緣
+              px: 2,
+              pt: 2,
+              pb: 0,
               boxSizing: "border-box",
               height: { md: "100%" },
               overflowY: { md: "auto" },
