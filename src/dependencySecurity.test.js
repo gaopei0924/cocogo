@@ -123,6 +123,12 @@ const SECURITY_FLOORS = [
     required: true,
     why: "GHSA-xv26-6w52-cph6、GHSA-mp7j-qc5w-4988",
   },
+  {
+    name: "proxy-addr",
+    min: "2.0.8",
+    required: true,
+    why: "GHSA-jqcg-44mw-7w3h（dev server 的 express）",
+  },
 ];
 
 const lockedPackages = listLockedPackages(readRootFile("pnpm-lock.yaml"));
