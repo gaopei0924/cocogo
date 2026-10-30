@@ -6,7 +6,8 @@
  * 所以產生字串時要擋掉一猜就中的密碼。這裡不估算熵值，只認得幾種最常見的弱密碼：
  *
  * - 單一字元重複（aaaaaaaaaaaa）、整串是某段的重複（abcabcabcabc、passwordpassword）
- * - 連續字元：字母、數字（可繞回，如 1234567890 12）、鍵盤排列（qwerty、asdfgh）
+ * - 連續字元：字母、數字（可繞回，如 1234567890 12）、鍵盤排列（qwerty、asdfgh、按住 Shift 的
+ *   !@#$%^，以及直行的 qazwsx、1qaz2wsx、q1w2e3）
  * - 常見密碼字根，以及「字根＋連續數字或 4 位數以內的數字＋單一符號」這類組合（Password123!）
  *
  * 比對前先轉小寫並去掉空白；呼叫端要先做 NFKC 正規化，全形字元才會一起被認出來。
@@ -18,13 +19,46 @@ const MAX_WEAK_SEGMENTS = 3;
 // 切段比對是 O(n³)，只對這個長度以內的密碼做；更長的密碼只檢查整串是否重複或連續
 const MAX_SEGMENTED_CHECK_LENGTH = 64;
 
-// 視為連續的字元表，相鄰（可繞回）就算連續；鍵盤表把各列接起來，涵蓋 qwertyuiopasdf 這類跨列輸入
+// 美式鍵盤由上到下的四列（字母已轉小寫），分成沒按 Shift 與按住 Shift 兩種
+const KEYBOARD_LAYOUTS = Object.freeze([
+  ["1234567890-=", "qwertyuiop[]\\", "asdfghjkl;'", "zxcvbnm,./"],
+  ["!@#$%^&*()_+", "qwertyuiop{}|", 'asdfghjkl:"', "zxcvbnm<>?"],
+]);
+
+// 所有「相鄰兩列以上」的列組合：第 1–2 列、第 1–3 列……第 3–4 列
+const rowBands = (rows) =>
+  rows.flatMap((_, first) =>
+    rows.slice(first + 1).map((__, i) => rows.slice(first, first + 2 + i))
+  );
+
+// 把一組列逐直行串起來：由上往下（1qaz2wsx、1q2w3e）與由下往上（zaq1xsw2、q1w2e3）各一份
+const columnWalks = (band) => {
+  const width = Math.max(...band.map((row) => row.length));
+  const columns = Array.from({ length: width }, (_, i) =>
+    band.map((row) => row[i] || "").join("")
+  );
+  const upward = columns.map((column) => Array.from(column).reverse().join(""));
+  return [columns.join(""), upward.join("")];
+};
+
+// 視為連續的字元表，相鄰（可繞回）就算連續；鍵盤表把各列接起來，涵蓋 qwertyuiopasdf 這類跨列輸入，
+// 另外加上按住 Shift 的同一張表（!@#$%^）與直行走法（qazwsx、1q2w3e）
 const SEQUENCE_ALPHABETS = Object.freeze(
   [
     "0123456789",
     "abcdefghijklmnopqrstuvwxyz",
-    "1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./",
-  ].map((alphabet) => Array.from(alphabet))
+    ...KEYBOARD_LAYOUTS.flatMap((rows) => [
+      rows.join(""),
+      ...rowBands(rows).flatMap(columnWalks),
+    ]),
+  ].map((alphabet) => {
+    // 每個字元在表中只出現一次，事先建好「字元 → 位置」對照，比對時不必逐一搜尋
+    const chars = Array.from(alphabet);
+    return Object.freeze({
+      size: chars.length,
+      positions: new Map(chars.map((char, i) => [char, i])),
+    });
+  })
 );
 
 // 常見外洩密碼排行前段的字根（已轉小寫），加上本擴充功能自己的名稱
@@ -85,14 +119,13 @@ const isCodePointRun = (chars, step) =>
       i === 0 || char.codePointAt(0) - chars[i - 1].codePointAt(0) === step
   );
 
-// 在字元表裡每一步都往同一方向走一格（可繞回表頭或表尾）
-const isAlphabetRun = (chars, alphabet, step) => {
-  const size = alphabet.length;
-  const positions = chars.map((char) => alphabet.indexOf(char));
-  if (positions.includes(-1)) return false;
-  return positions.every(
-    (position, i) =>
-      i === 0 || position === (positions[i - 1] + step + size) % size
+// 在字元表裡每一步都往同一方向走一格（可繞回表頭或表尾）；遇到第一個不符的字元就停
+const isAlphabetRun = (chars, { size, positions }, step) => {
+  const start = positions.get(chars[0]);
+  if (start === undefined) return false;
+  return chars.every(
+    (char, i) =>
+      positions.get(char) === (((start + step * i) % size) + size) % size
   );
 };
 

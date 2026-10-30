@@ -335,6 +335,17 @@ describe("share passphrase strength", () => {
     "qwerty123456",
     "1q2w3e4r5t6y",
     "1qaz2wsx3edc",
+    // 按住 Shift 的數字列、鍵盤直行（由上往下或由下往上）與數字字母交錯
+    "!@#$%^&*()_+",
+    "+_)(*&^%$#@!",
+    "qwerty!@#$%^",
+    "qazwsxedcrfv",
+    "vfrcdexswzaq",
+    "1qaz2wsx3edc4rfv",
+    "1qaz@WSX3edc",
+    "zaq1xsw2cde3",
+    "q1w2e3r4t5y6",
+    "zxcvbnm12345",
     "woaini1314520",
     "cocogo123456",
   ];

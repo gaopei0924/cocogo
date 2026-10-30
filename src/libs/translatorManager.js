@@ -743,7 +743,9 @@ export default class TranslatorManager {
         this.#applyRulePatch(args);
         break;
       case MSG_OPEN_TRANBOX:
-        // 走模組內的通道而不是 document 事件，網頁無法偽造（見 libs/innerChannel.js）
+        // 走模組內的通道而不是 document 事件，網頁無法直接偽造 cocogo_inner（見 libs/innerChannel.js）。
+        // 注意：公開事件 cocogo_translator 經 #handleWindowMessage 仍會走到這裡、帶著網頁給的文字
+        // 打開劃詞翻譯框；要不要在 parsePageMessage 擋掉 open_tranbox／popup_toggle 尚待決定
         publishInnerAction({ action: MSG_OPEN_TRANBOX, args });
         break;
       case MSG_POPUP_TOGGLE:
