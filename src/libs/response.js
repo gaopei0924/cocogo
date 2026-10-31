@@ -5,39 +5,28 @@
  */
 
 import { blobToBase64 } from "./utils";
+import { collectRequestSecrets, createHttpError } from "./httpError";
 
 /**
  * 将 Response 解析为调用方期望的数据结构。
  *
  * @param {Response} res 原生 Fetch Response 实例。
  * @param {"json"|"text"|"blob"|"audio"|null} [expect=null] 调用方显式期望的响应类型。
+ * @param {{input?: string, init?: Object}|null} [request=null] 發出的請求；失敗時用來找出要從錯誤裡遮掉的憑證。
  * @returns {Promise<*>} 解析后的响应数据；未指定 expect 时会优先尝试 JSON，失败则返回文本。
  * @throws {Error} 当响应不存在、HTTP 状态失败，或完整响应通道误收到 SSE 流时抛出明确错误。
  */
-export const parseResponse = async (res, expect = null) => {
+export const parseResponse = async (res, expect = null, request = null) => {
   if (!res) {
     throw new Error("Response object does not exist");
   }
 
   if (!res.ok) {
-    const msg = {
-      url: res.url,
-      status: res.status,
-      statusText: res.statusText,
-    };
-
-    try {
-      const errorText = await res.clone().text();
-      try {
-        msg.response = JSON.parse(errorText);
-      } catch {
-        msg.response = errorText;
-      }
-    } catch (e) {
-      msg.response = "Unable to read error body";
-    }
-
-    throw new Error(JSON.stringify(msg));
+    // 與串流請求共用同一種錯誤格式，上層才能統一判讀狀態碼與回應內容；
+    // 錯誤可能被寫進網頁 DOM，請求帶的金鑰要先遮掉
+    throw await createHttpError(res, {
+      secrets: collectRequestSecrets(request || {}),
+    });
   }
 
   const contentType = res.headers.get("Content-Type") || "";

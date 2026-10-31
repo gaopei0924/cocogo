@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useMemo } from "react";
-import {
-  DEFAULT_API_LIST,
-  API_SPE_TYPES,
-  normalizeApiModelListUrls,
-} from "../config";
+import { DEFAULT_API_LIST, API_SPE_TYPES, normalizeTransApis } from "../config";
 import { useSetting } from "./Setting";
 
 // 内部辅助 Hook，获取翻译 API 的排序状态和更新配置的方法
@@ -12,7 +8,7 @@ function useApiState() {
   // 统一排序，所有使用transApis的地方都是按照 sortOrder 从小到大排序好的
   const transApis = useMemo(
     () =>
-      [...normalizeApiModelListUrls(setting?.transApis || [])].sort(
+      [...normalizeTransApis(setting?.transApis || [])].sort(
         (a, b) => (a.sortOrder || 0) - (b.sortOrder || 0)
       ),
     [setting?.transApis]
@@ -71,7 +67,7 @@ export function useApiList() {
       return;
     }
 
-    const normalizedTransApis = normalizeApiModelListUrls(setting.transApis);
+    const normalizedTransApis = normalizeTransApis(setting.transApis);
     if (normalizedTransApis === setting.transApis) {
       return;
     }
@@ -80,7 +76,7 @@ export function useApiList() {
       const prevTransApis = Array.isArray(prev?.transApis)
         ? prev.transApis
         : [];
-      const nextTransApis = normalizeApiModelListUrls(prevTransApis);
+      const nextTransApis = normalizeTransApis(prevTransApis);
       if (nextTransApis === prevTransApis) {
         return prev;
       }

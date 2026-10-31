@@ -5,6 +5,10 @@ import {
 } from "../config";
 import { getSettingWithDefault, runDataMigration } from "./storage";
 
+// webextension-polyfill 在非扩展环境被载入时会主动抛错（"should only be loaded in a
+// browser extension"）。本测试走 localStorage / GM 路径，不需要真实的 browser API。
+jest.mock("webextension-polyfill", () => ({}));
+
 const readStoredJson = (key) => JSON.parse(window.localStorage.getItem(key));
 
 function loadGmStorageModule() {
@@ -88,8 +92,10 @@ describe("settings storage migration", () => {
   test("GM storage reports a clear error when GM APIs are unavailable", async () => {
     const { storage } = loadGmStorageModule();
 
+    // 期望值与 libs/gm.js 实际抛出的讯息一致（"GM API is not available: <method>"），
+    // 上游最新版测试亦已改为此字串。此测试过去因 @streamparser/json 的 ESM 问题从未执行，故未发现不一致。
     await expect(storage.get("missing-gm")).rejects.toThrow(
-      "GM storage API is not available"
+      "GM API is not available"
     );
   });
 
@@ -176,5 +182,95 @@ describe("settings storage migration", () => {
     expect(globalThis.GM_getValue).toHaveBeenCalledWith("legacy-gm-key");
     expect(globalThis.GM_deleteValue).toHaveBeenCalledWith("legacy-gm-key");
     expect(stored.has("legacy-gm-key")).toBe(false);
+  });
+});
+
+// 驗證「已停用模型遷移」確實接在所有讀取點上。注入測試用對照表，
+// 讓測試只驗接線，不依賴 config/models.js 中會隨時間更新的真實資料。
+describe("deprecated model migration wiring", () => {
+  const TEST_TABLE = { OpenAI: { "retired-model": "current-model" } };
+
+  function loadStorageWithTestTable() {
+    let storageModule;
+    jest.isolateModules(() => {
+      jest.doMock("../config/models", () => {
+        const actual = jest.requireActual("../config/models");
+        return {
+          ...actual,
+          normalizeTransApis: (apis) =>
+            actual.migrateDeprecatedModels(apis, TEST_TABLE),
+        };
+      });
+      storageModule = require("./storage");
+    });
+    jest.dontMock("../config/models");
+    return storageModule;
+  }
+
+  const storedSetting = () => ({
+    version: SETTINGS_VERSION_V2,
+    transApis: [
+      {
+        apiSlug: "OpenAI",
+        apiType: "OpenAI",
+        model: "retired-model",
+        key: "sk-test",
+      },
+      { apiSlug: "Claude", apiType: "Claude", model: "my-custom-model" },
+    ],
+  });
+
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  test("getSettingWithDefault serves the replacement model without touching storage", async () => {
+    window.localStorage.setItem(
+      STOKEY_SETTING,
+      JSON.stringify(storedSetting())
+    );
+    const storage = loadStorageWithTestTable();
+
+    const setting = await storage.getSettingWithDefault();
+
+    expect(setting.transApis[0].model).toBe("current-model");
+    expect(setting.transApis[0].key).toBe("sk-test");
+    expect(setting.transApis[1].model).toBe("my-custom-model");
+    // 執行期只做記憶體內修正，寫回由 runDataMigration 負責
+    expect(readStoredJson(STOKEY_SETTING).transApis[0].model).toBe(
+      "retired-model"
+    );
+  });
+
+  test("runDataMigration writes the replacement model back to storage", async () => {
+    window.localStorage.setItem(
+      STOKEY_SETTING,
+      JSON.stringify(storedSetting())
+    );
+    const storage = loadStorageWithTestTable();
+
+    await storage.runDataMigration();
+
+    const stored = readStoredJson(STOKEY_SETTING);
+    expect(stored.transApis[0].model).toBe("current-model");
+    expect(stored.transApis[0].key).toBe("sk-test");
+    expect(stored.transApis[1].model).toBe("my-custom-model");
+  });
+
+  test("runDataMigration leaves storage untouched when nothing is deprecated", async () => {
+    const clean = {
+      version: SETTINGS_VERSION_V2,
+      transApis: [
+        { apiSlug: "OpenAI", apiType: "OpenAI", model: "current-model" },
+      ],
+    };
+    window.localStorage.setItem(STOKEY_SETTING, JSON.stringify(clean));
+    const storage = loadStorageWithTestTable();
+    const setItem = jest.spyOn(Storage.prototype, "setItem");
+
+    await storage.runDataMigration();
+
+    expect(setItem).not.toHaveBeenCalledWith(STOKEY_SETTING, expect.anything());
+    setItem.mockRestore();
   });
 });

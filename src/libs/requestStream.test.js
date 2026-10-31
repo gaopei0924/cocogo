@@ -71,6 +71,86 @@ describe("fetchStreamNative", () => {
 
     expect(cancel).toHaveBeenCalled();
   });
+
+  // 串流失敗時要保留回應內容，才分辨得出是不是模型已停用
+  test("includes the status and response body when the request fails", async () => {
+    global.fetch = jest.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              message: "The model `gpt-4` does not exist",
+              code: "model_not_found",
+            },
+          }),
+          {
+            status: 404,
+            statusText: "Not Found",
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      )
+    );
+
+    const iterator = fetchStreamNative("https://example.test", {}, 1000);
+    const error = await iterator.next().catch((err) => err);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.status).toBe(404);
+    expect(JSON.parse(error.message)).toEqual(
+      expect.objectContaining({
+        status: 404,
+        statusText: "Not Found",
+        response: {
+          error: {
+            message: "The model `gpt-4` does not exist",
+            code: "model_not_found",
+          },
+        },
+      })
+    );
+  });
+});
+
+describe("fetchStreamNative error redaction", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  // Gemini 舊版網址把金鑰放在 ?key=，錯誤訊息不能帶出網址查詢字串或回顯的金鑰
+  test("keeps the Gemini key out of the stream error", async () => {
+    const key = "AIzaSyD-FAKE-STREAM-KEY-0123456789";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=${key}&alt=sse`;
+    const response = new Response(
+      JSON.stringify({
+        error: { code: 400, message: `API key ${key} not valid.` },
+      }),
+      {
+        status: 400,
+        statusText: "Bad Request",
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+    Object.defineProperty(response, "url", { value: url });
+    global.fetch = jest.fn(() => Promise.resolve(response));
+
+    const iterator = fetchStreamNative(
+      url,
+      { headers: { "x-goog-api-key": key } },
+      1000
+    );
+    const error = await iterator.next().catch((err) => err);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.status).toBe(400);
+    expect(error.message).not.toContain(key);
+    expect(JSON.parse(error.message)).toEqual(
+      expect.objectContaining({
+        url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+        status: 400,
+      })
+    );
+  });
 });
 
 describe("requestStream in userscript", () => {
@@ -160,6 +240,108 @@ describe("requestStream in userscript", () => {
     });
 
     await expect(done).resolves.toEqual({ value: undefined, done: true });
+  });
+
+  test("falls back to responseText when Firefox blocks a TypedArray over Xrays", async () => {
+    let decoderCount = 0;
+    global.TextDecoder = class {
+      constructor() {
+        this.isStreamDecoder = decoderCount++ === 1;
+      }
+
+      decode() {
+        if (this.isStreamDecoder) {
+          throw new Error(
+            "Accessing TypedArray data over Xrays is slow, and forbidden in order to encourage performant code."
+          );
+        }
+        return "";
+      }
+    };
+    const cancel = jest.fn(() => Promise.resolve());
+    const reader = {
+      read: jest.fn().mockResolvedValueOnce({
+        done: false,
+        value: new Uint8Array([100]),
+      }),
+      cancel,
+    };
+
+    const iterator = requestStream("https://example.test/stream", {});
+    const first = iterator.next();
+    await waitForRequestDetails();
+
+    await requestDetails.onloadstart({
+      response: { getReader: () => reader },
+    });
+    requestDetails.onprogress({ responseText: "data: one\n\n" });
+
+    await expect(first).resolves.toEqual({ value: "one", done: false });
+
+    const second = iterator.next();
+    requestDetails.onprogress({
+      responseText: "data: one\n\ndata: two\n\n",
+    });
+    await expect(second).resolves.toEqual({ value: "two", done: false });
+
+    const done = iterator.next();
+    requestDetails.onload({
+      responseText: "data: one\n\ndata: two\n\n",
+    });
+    await expect(done).resolves.toEqual({ value: undefined, done: true });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  test("preserves the Xray error when responseText fallback is unavailable", async () => {
+    let decoderCount = 0;
+    global.TextDecoder = class {
+      constructor() {
+        this.isStreamDecoder = decoderCount++ === 1;
+      }
+
+      decode() {
+        if (this.isStreamDecoder) {
+          throw new Error("Accessing TypedArray data over Xrays is forbidden");
+        }
+        return "";
+      }
+    };
+    const reader = {
+      read: jest.fn().mockResolvedValueOnce({
+        done: false,
+        value: new Uint8Array([100]),
+      }),
+      cancel: jest.fn(() => Promise.resolve()),
+    };
+
+    const iterator = requestStream("https://example.test/stream", {});
+    const first = iterator.next();
+    await waitForRequestDetails();
+
+    await requestDetails.onloadstart({
+      response: { getReader: () => reader },
+    });
+    requestDetails.onload({});
+
+    await expect(first).rejects.toThrow(
+      "Accessing TypedArray data over Xrays is forbidden"
+    );
+  });
+
+  test("does not hide non-Xray readable stream errors", async () => {
+    const reader = {
+      read: jest.fn().mockRejectedValueOnce(new Error("stream read failed")),
+    };
+
+    const iterator = requestStream("https://example.test/stream", {});
+    const first = iterator.next();
+    await waitForRequestDetails();
+
+    await requestDetails.onloadstart({
+      response: { getReader: () => reader },
+    });
+
+    await expect(first).rejects.toThrow("stream read failed");
   });
 
   test("converts second-based timeout values before passing them to GM", async () => {

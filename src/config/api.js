@@ -101,15 +101,32 @@ export const OPT_ALL_TRANS_TYPES = [
   OPT_TRANS_CUSTOMIZE,
 ];
 
+// 微軟偵測依賴已失效的 token 路由、騰訊 Transmart 憑證已過期，兩者都已從選項移除
 export const OPT_LANGDETECTOR_ALL = [
   OPT_TRANS_BUILTINAI,
   OPT_TRANS_GOOGLE,
-  OPT_TRANS_MICROSOFT,
   OPT_TRANS_BAIDU,
-  OPT_TRANS_TENCENT,
 ];
 
 export const OPT_LANGDETECTOR_MAP = new Set(OPT_LANGDETECTOR_ALL);
+
+// 已停用的偵測服務：舊設定若存了這些值，讀取時改用 Google 偵測（不改寫已儲存的設定）
+const RETIRED_LANGDETECTORS = new Set([OPT_TRANS_MICROSOFT, OPT_TRANS_TENCENT]);
+
+/**
+ * 讀取時正規化語言偵測服務設定。
+ *
+ * @param {string} [langDetector] 已儲存的偵測服務名稱，"-" 代表不額外偵測
+ * @returns {string} 實際要使用的偵測服務名稱
+ */
+export const normalizeLangDetector = (langDetector) => {
+  if (!langDetector) {
+    return "-";
+  }
+  return RETIRED_LANGDETECTORS.has(langDetector)
+    ? OPT_TRANS_GOOGLE
+    : langDetector;
+};
 
 // 翻译引擎特殊集合：按能力将翻译引擎分类
 export const API_SPE_TYPES = {
@@ -222,6 +239,11 @@ export const API_SPE_TYPES = {
   ]),
   // 官方推荐/赞助商的翻译服务
   sponsors: new Set([OPT_TRANS_EPHONEAI]),
+  // 目前無法使用的引擎：不出現在「新增」選單；已存的設定保留，設定頁標示無法使用
+  // - 騰訊 Transmart：憑證 2026-10-11 過期遭瀏覽器擋下，而且 zh-TW 會被轉成簡體
+  // - OpenCodeGo：請求缺 x-opencode-session header，一律回 400；Go 方案是給
+  //   coding agent 用的，拿來翻譯有違反使用條款的疑慮
+  unavailable: new Set([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO]),
   // 暗黑模式下图标反色
   darkIcon: new Set([
     OPT_TRANS_SILICONFLOW,
@@ -237,16 +259,23 @@ export const API_SPE_TYPES = {
   ]),
 };
 
+// 「新增翻譯服務」選單可選的引擎：排除目前無法使用的引擎，其餘維持原順序
+export const OPT_ADDABLE_TRANS_TYPES = OPT_ALL_TRANS_TYPES.filter(
+  (apiType) => !API_SPE_TYPES.unavailable.has(apiType)
+);
+
 // REVIEW: 思考模式参数映射：定义各 API 的思考开关和强度参数。
 // 这里的设计可以将 AI 推理模型的“思考过程”(Reasoning Effort) 与普通参数解耦，支持可视化调节。
 // type: 对应的厂商/平台类型；efforts: 思考强度级别列表 (如 max, high 等)，null 表示仅支持开启/关闭，无多档强度可选。
 // disableSupported: 是否允许用户手动关闭思考模式，默认 true。若为 false 则说明该模型强制开启思考（如 Claude 的部分高推理模型）。
 export const THINKING_PARAM_MAP = {
+  // DeepSeek 官方 reasoning_effort 支援 low / high / max（2026-10-30 查證 API 文件）
   [OPT_TRANS_DEEPSEEK]: {
     type: "deepseek",
     efforts: [
       { value: "max", label: "Max" },
       { value: "high", label: "High" },
+      { value: "low", label: "Low" },
     ],
   },
   [OPT_TRANS_OPENCODEGO]: {
@@ -316,9 +345,8 @@ export const THINKING_PARAM_MAP = {
     ],
   },
   [OPT_TRANS_GEMINI_2]: {
-    type: "openai",
+    type: "gemini2",
     efforts: [
-      { value: "xhigh", label: "X-High" },
       { value: "high", label: "High" },
       { value: "medium", label: "Medium" },
       { value: "low", label: "Low" },
@@ -327,7 +355,6 @@ export const THINKING_PARAM_MAP = {
   },
   [OPT_TRANS_CLAUDE]: {
     type: "claude",
-    disableSupported: false,
     efforts: [
       { value: "max", label: "Max" },
       { value: "xhigh", label: "X-High" },
@@ -346,7 +373,6 @@ export const THINKING_PARAM_MAP = {
   },
   [OPT_TRANS_OPENROUTER]: {
     type: "openrouter",
-    disableSupported: false,
     efforts: [
       { value: "high", label: "High" },
       { value: "medium", label: "Medium" },
@@ -463,8 +489,8 @@ export const OPT_LANGS_TO_SPEC = {
   [OPT_TRANS_DEEPL]: new Map([
     ...OPT_LANGS_SPEC_DEFAULT_UC,
     ["auto", ""],
-    ["zh-CN", "ZH"],
-    ["zh-TW", "ZH"],
+    ["zh-CN", "ZH-HANS"],
+    ["zh-TW", "ZH-HANT"],
   ]),
   [OPT_TRANS_DEEPLFREE]: new Map([
     ...OPT_LANGS_SPEC_DEFAULT_UC,
@@ -574,6 +600,16 @@ export const OPT_LANGS_TO_CODE = {};
 Object.entries(OPT_LANGS_TO_SPEC).forEach(([t, m]) => {
   OPT_LANGS_TO_CODE[t] = specToCode(m);
 });
+// DeepL 目標語言分 ZH-HANS / ZH-HANT，但偵測到的來源語言一律回傳 ZH
+OPT_LANGS_TO_CODE[OPT_TRANS_DEEPL].set("ZH", "zh-CN");
+
+/**
+ * 翻譯快取版本：某個引擎的請求內容改變、舊快取不再正確時遞增，只讓該引擎的快取失效。
+ * - DeepL 1：zh-TW 由 ZH（實際回傳簡體）改送 ZH-HANT
+ */
+export const TRANS_CACHE_REVISIONS = {
+  [OPT_TRANS_DEEPL]: 1,
+};
 
 export const defaultNobatchPrompt = `You are a professional literary translator. Produce natural, fluent, idiomatic translations that preserve the author's tone, register, and readability — never stiff or word-for-word. When translating to Chinese, output Traditional Chinese using Taiwan conventions and vocabulary (臺灣繁體中文用語).`;
 export const defaultNobatchUserPrompt = `# Context
@@ -793,6 +829,9 @@ const defaultResponseHook = `async ({ res, ...args }) => {
   // return { translations, modelMsg };
 };`;
 
+// 模型列表網址的資料版本。舊版內建值是空字串的服務，升級時以它標記「已升級過」
+const MODEL_LIST_URL_REV = 1;
+
 // 翻译接口默认参数
 const defaultApi = {
   apiSlug: "", // 唯一标识
@@ -802,6 +841,7 @@ const defaultApi = {
   key: "",
   model: "", // 模型名称
   modelListUrl: "", // 模型列表接口地址
+  modelListUrlRev: MODEL_LIST_URL_REV, // 模型列表網址的資料版本（見 EMPTY_MODEL_LIST_URL_UPGRADES）
   systemPrompt: "",
   batchPromptSlug: "batch-translation-json",
   subtitlePrompt: "",
@@ -844,6 +884,83 @@ const defaultApi = {
   placetagFormat: "compact", // 占位符格式：compact(<a1>) 或 attribute(<a i=1>)
 };
 
+// Gemini OpenAI 相容接口的模型列表：原生 /v1beta/models 不接受 Bearer 驗證
+const GEMINI_OPENAI_MODEL_LIST_URL =
+  "https://generativelanguage.googleapis.com/v1beta/openai/models";
+// Anthropic 預設一頁只回 20 筆，有效加即將停用的型號已接近上限，一次取滿 1000 筆
+const CLAUDE_MODEL_LIST_URL = "https://api.anthropic.com/v1/models?limit=1000";
+// 只列對話模型，排除向量、繪圖、語音等翻譯用不到的型號
+const SILICONFLOW_MODEL_LIST_URL =
+  "https://api.siliconflow.cn/v1/models?sub_type=chat";
+const CEREBRAS_MODEL_LIST_URL = "https://api.cerebras.ai/v1/models";
+// Cerebras 另提供免金鑰的公開清單（含價格與 context 長度）
+const CEREBRAS_PUBLIC_MODEL_LIST_URL =
+  "https://api.cerebras.ai/public/v1/models";
+const EPHONE_MODEL_LIST_URL = "https://api.ephone.ai/v1/models";
+const OPENCODEGO_MODEL_LIST_URL = "https://opencode.ai/inference/go/v1/models";
+
+// 舊版內建、實際無法使用或不完整的模型列表 URL → 修正後的 URL。
+// 只比對完全相同的舊預設值；使用者自己改過的網址不會被動到。
+const STALE_MODEL_LIST_URLS = {
+  [OPT_TRANS_GEMINI_2]: {
+    "https://generativelanguage.googleapis.com/v1beta/models":
+      GEMINI_OPENAI_MODEL_LIST_URL,
+  },
+  [OPT_TRANS_CLAUDE]: {
+    "https://api.anthropic.com/v1/models": CLAUDE_MODEL_LIST_URL,
+  },
+  [OPT_TRANS_SILICONFLOW]: {
+    "https://api.siliconflow.cn/v1/models": SILICONFLOW_MODEL_LIST_URL,
+  },
+};
+
+// 舊版內建的模型列表網址是空字串、這一版才補上的服務。
+// 空字串分不出是「舊預設」還是「使用者自己清空」，所以只在沒有 modelListUrlRev 標記時升級一次；
+// 標記之後使用者再清空，就照使用者的意思保留空白。
+const EMPTY_MODEL_LIST_URL_UPGRADES = {
+  [OPT_TRANS_EPHONEAI]: EPHONE_MODEL_LIST_URL,
+  [OPT_TRANS_OPENCODEGO]: OPENCODEGO_MODEL_LIST_URL,
+};
+
+/**
+ * 對還沒有版本標記的 ePhone、OpenCodeGo 項目做一次性升級：
+ * 空白（或缺欄位）換成新的內建網址，自訂網址保留，兩者都補上標記。
+ *
+ * @param {object} apiSetting 單個翻譯接口配置
+ * @returns {object} 需要升級時回傳新物件，否則回傳原物件引用
+ */
+const upgradeEmptyModelListUrl = (apiSetting) => {
+  const upgradeUrl = EMPTY_MODEL_LIST_URL_UPGRADES[apiSetting.apiType];
+  if (!upgradeUrl || apiSetting.modelListUrlRev >= MODEL_LIST_URL_REV) {
+    return apiSetting;
+  }
+  return {
+    ...apiSetting,
+    modelListUrl: apiSetting.modelListUrl || upgradeUrl,
+    modelListUrlRev: MODEL_LIST_URL_REV,
+  };
+};
+
+// 模型清單本身公開（或在本機）的服務：沒填金鑰也能直接拉取
+export const PUBLIC_MODEL_LIST_TYPES = new Set([
+  OPT_TRANS_OLLAMA,
+  OPT_TRANS_OPENROUTER,
+  OPT_TRANS_OPENCODEGO,
+]);
+
+// 官方清單要金鑰、但另有免金鑰公開清單的服務：只在使用者保留官方預設網址時換用
+export const KEYLESS_MODEL_LIST_URLS = {
+  [OPT_TRANS_CEREBRAS]: {
+    [CEREBRAS_MODEL_LIST_URL]: CEREBRAS_PUBLIC_MODEL_LIST_URL,
+  },
+};
+
+// 無法使用的引擎在新安裝時預設停用並排到最後，不會出現在各處的服務選單
+const unavailableApiOpts = {
+  isDisabled: true,
+  sortOrder: 999,
+};
+
 // AI 翻译接口默认参数
 const defaultAiApiOpts = {
   useBatchFetch: true, // 是否启用聚合发送请求
@@ -882,6 +999,7 @@ const defaultApiOpts = {
   [OPT_TRANS_TENCENT]: {
     ...defaultApi,
     useBatchFetch: true,
+    ...unavailableApiOpts,
   },
   [OPT_TRANS_VOLCENGINE]: {
     ...defaultApi,
@@ -899,40 +1017,42 @@ const defaultApiOpts = {
     ...defaultApi,
     url: "https://api.deepseek.com/chat/completions",
     modelListUrl: "https://api.deepseek.com/models",
-    model: "deepseek-v4-flash",
+    model: "deepseek-flash",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_OPENCODEGO]: {
     ...defaultApi,
     url: "https://opencode.ai/zen/go/v1/chat/completions",
+    modelListUrl: OPENCODEGO_MODEL_LIST_URL,
     model: "deepseek-v4-flash",
     ...defaultAiApiOpts,
+    ...unavailableApiOpts,
   },
   [OPT_TRANS_SILICONFLOW]: {
     ...defaultApi,
     url: "https://api.siliconflow.cn/v1/chat/completions",
-    modelListUrl: "https://api.siliconflow.cn/v1/models",
-    model: "Pro/zai-org/GLM-4.7",
+    modelListUrl: SILICONFLOW_MODEL_LIST_URL,
+    model: "deepseek-ai/DeepSeek-V4.1-Flash",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_XIAOMIMIMO]: {
     ...defaultApi,
     url: "https://api.xiaomimimo.com/v1/chat/completions",
     modelListUrl: "https://api.xiaomimimo.com/v1/models",
-    model: "mimo-v2.5-pro",
+    model: "mimo-v2.6-flash",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_ALIYUNBAILIAN]: {
     ...defaultApi,
     url: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
     modelListUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1/models",
-    model: "qwen-plus",
+    model: "qwen3.7-flash",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_CEREBRAS]: {
     ...defaultApi,
     url: "https://api.cerebras.ai/v1/chat/completions",
-    modelListUrl: "https://api.cerebras.ai/v1/models",
+    modelListUrl: CEREBRAS_MODEL_LIST_URL,
     model: "gpt-oss-120b",
     ...defaultAiApiOpts,
   },
@@ -950,32 +1070,33 @@ const defaultApiOpts = {
   [OPT_TRANS_EPHONEAI]: {
     ...defaultApi,
     url: "https://api.ephone.ai/v1/chat/completions",
+    modelListUrl: EPHONE_MODEL_LIST_URL,
   },
   [OPT_TRANS_OPENAI]: {
     ...defaultApi,
     url: "https://api.openai.com/v1/chat/completions",
     modelListUrl: "https://api.openai.com/v1/models",
-    model: "gpt-5.4-mini",
+    model: "gpt-5.5",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_GEMINI]: {
     ...defaultApi,
     url: `https://generativelanguage.googleapis.com/v1beta/models/${INPUT_PLACE_MODEL}:generateContent`,
     modelListUrl: "https://generativelanguage.googleapis.com/v1beta/models",
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash-lite",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_GEMINI_2]: {
     ...defaultApi,
     url: `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`,
-    modelListUrl: "https://generativelanguage.googleapis.com/v1beta/models",
-    model: "gemini-2.0-flash",
+    modelListUrl: GEMINI_OPENAI_MODEL_LIST_URL,
+    model: "gemini-3.5-flash-lite",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_CLAUDE]: {
     ...defaultApi,
     url: "https://api.anthropic.com/v1/messages",
-    modelListUrl: "https://api.anthropic.com/v1/models",
+    modelListUrl: CLAUDE_MODEL_LIST_URL,
     model: "claude-haiku-4-5-20251001",
     ...defaultAiApiOpts,
   },
@@ -994,7 +1115,7 @@ const defaultApiOpts = {
     ...defaultApi,
     url: "https://openrouter.ai/api/v1/chat/completions",
     modelListUrl: "https://openrouter.ai/api/v1/models",
-    model: "openai/gpt-4o-mini",
+    model: "openai/gpt-6-luna",
     ...defaultAiApiOpts,
   },
   [OPT_TRANS_CUSTOMIZE]: {
@@ -1026,9 +1147,15 @@ export function fillDefaultApiModelListUrl(apiSetting) {
   if (!apiSetting || typeof apiSetting !== "object") {
     return apiSetting;
   }
+  const upgradedSetting = upgradeEmptyModelListUrl(apiSetting);
+  if (upgradedSetting !== apiSetting) {
+    return upgradedSetting;
+  }
   // 只有 undefined 才代表旧数据缺字段；空字符串或自定义 URL 都应原样保留。
   if (apiSetting.modelListUrl !== undefined) {
-    return apiSetting;
+    const fixedUrl =
+      STALE_MODEL_LIST_URLS[apiSetting.apiType]?.[apiSetting.modelListUrl];
+    return fixedUrl ? { ...apiSetting, modelListUrl: fixedUrl } : apiSetting;
   }
 
   // 按接口类型查找内置默认配置，未查到官方模型列表接口时补为空字符串。
@@ -1069,7 +1196,8 @@ export function normalizeApiModelListUrls(transApis = []) {
   return hasChanges ? nextApis : transApis;
 }
 
-export const DEFAULT_API_TYPE = OPT_TRANS_MICROSOFT;
+// 微軟免費端點已失效（token 路由回 404），改以 Google 2 作為全域備援
+export const DEFAULT_API_TYPE = OPT_TRANS_GOOGLE_2;
 export const DEFAULT_API_SETTING = DEFAULT_API_LIST.find(
   (a) => a.apiType === DEFAULT_API_TYPE
 );

@@ -4,7 +4,7 @@
  */
 
 import { OPT_TRANS_OPENAI } from "./api";
-import { OPT_STYLE_NONE } from "./styles";
+import { OPT_STYLE_NONE, OPT_STYLE_READING } from "./styles";
 
 // --- 规则模式关键字 ---
 export const GLOBAL_KEY = "*"; // 全局匹配键名，表示继承全局设置
@@ -124,7 +124,9 @@ export const GLOBLA_RULE = {
   apiSlug: OPT_TRANS_OPENAI, // 默认采用 OpenAI（可在设置页随时切换引擎）
   fromLang: "auto", // 默认自动识别原文语言
   toLang: "zh-TW", // 默认翻译为繁体中文（台湾）
-  textStyle: OPT_STYLE_NONE, // 默认译文不加额外线条/高亮背景
+  // 程式內的退路：儲存裡沒有規則時用「無」，從沒存過規則的舊使用者不會被默默換樣式。
+  // 新安裝的「閱讀（推薦）」另外放在 INSTALL_DEFAULT_RULES，只在安裝時寫進儲存
+  textStyle: OPT_STYLE_NONE,
   transOpen: "false", // 默认不自动开始翻译网页 (需要手动点击或快捷键)
   // bgColor: DEFAULT_COLOR, // 译文颜色 (作废)
   // textDiyStyle: DEFAULT_DIY_STYLE, // 自定义译文样式 (作废)
@@ -162,8 +164,14 @@ export const GLOBLA_RULE = {
   transOrder: "original-first", // 文本顺序：原文在上 ("original-first") 或 译文在上 ("translation-first")
 };
 
-// 预设规则列表，初始化时直接注册
+// 预设规则列表：儲存裡沒有規則時的退路（getRulesWithDefault、useRules 的預設值）
 export const DEFAULT_RULES = [GLOBLA_RULE];
+
+// 新安裝時寫進儲存的規則：只有這份把全域樣式設成「閱讀（推薦）」。
+// 由擴充功能的安裝事件（tryInitDefaultData）與油猴腳本的第一次執行（tryInitFirstRunRules）寫入
+export const INSTALL_DEFAULT_RULES = [
+  { ...GLOBLA_RULE, textStyle: OPT_STYLE_READING },
+];
 
 // REVIEW: 针对特定高频复杂网页做特殊定制的内置规则映射表。
 // 这些预置规则解决了各大平台（如维基百科、黑客新闻、X/Twitter、YouTube直播、GitHub）由于动态加载、复杂的 CSS 结构、大量的干扰元素所导致的翻译错位或不完整问题。

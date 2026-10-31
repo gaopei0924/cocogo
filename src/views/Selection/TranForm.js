@@ -14,6 +14,7 @@ import {
   OPT_LANGS_FROM_REVERSED as OPT_LANGS_FROM,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
   OPT_LANGDETECTOR_ALL,
+  normalizeLangDetector,
   OPT_DICT_ALL,
   OPT_SUG_ALL,
   OPT_LANGS_MAP,
@@ -30,6 +31,7 @@ import SugCont from "./SugCont";
 import CopyBtn from "./CopyBtn";
 import Zdic from "./Zdic";
 import { isValidWord, isSingleChineseChar } from "../../libs/utils";
+import { publishAddWord } from "../../libs/addWordChannel";
 import { kissLog } from "../../libs/log";
 import { tryDetectLang } from "../../libs/detect";
 
@@ -65,7 +67,9 @@ export default function TranForm({
   const [fromLang, setFromLang] = useState(initFromLang);
   const [toLang, setToLang] = useState(initToLang);
   const [toLang2, setToLang2] = useState(initToLang2);
-  const [langDetector, setLangDetector] = useState(initLangDetector);
+  const [langDetector, setLangDetector] = useState(() =>
+    normalizeLangDetector(initLangDetector)
+  );
   const [enDict, setEnDict] = useState(initEnDict);
   const [enSug, setEnSug] = useState(initEnSug);
   const [dictTab, setDictTab] = useState("default");
@@ -86,13 +90,11 @@ export default function TranForm({
     input.setSelectionRange(len, len);
   }, []);
 
-  // 监听划词/输入文本，如果是合法的英文单词，则分发自定义事件，便于其他监听器(如生词本系统)感知新单词
+  // 劃詞或輸入的文字是合法的英文單字時，送進生詞通道，讓 YouTube 字幕清單的生詞本收錄。
+  // 🔒 走模組內的通道，不在 document 上派送事件，網頁無法偽造生詞（見 libs/addWordChannel.js）
   useEffect(() => {
     if (isValidWord(text)) {
-      const event = new CustomEvent("kiss-add-word", {
-        detail: { word: text },
-      });
-      document.dispatchEvent(event);
+      publishAddWord({ word: text });
     }
   }, [text]);
 

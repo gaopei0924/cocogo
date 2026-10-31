@@ -152,7 +152,6 @@ function FavAccordion({
                 padding: "0 4px",
                 marginLeft: "10px",
                 fontSize: "0.9rem",
-                color: "#1e88e5",
                 textTransform: "none",
               }}
             >

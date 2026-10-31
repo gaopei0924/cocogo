@@ -1,16 +1,39 @@
+import { useEffect } from "react";
 import { useSetting } from "./Setting";
 import { I18N, URL_RAW_PREFIX } from "../config";
 import { useGet } from "./Fetch";
+import {
+  applyDocumentLang,
+  resolveI18nText,
+  usesFullwidthPunctuation,
+} from "../libs/uiLanguage";
 
 /**
- * 获取多语言文本的工具函数
- * @param {string} uiLang 当前界面语言 (如 'zh-CN', 'en')
- * @param {string} key 翻译键名
- * @param {string} defaultText 默认备用文本
- * @returns {string} 本地化后的文本
+ * 取得多語言文字的工具函式（缺字時的備援規則見 libs/uiLanguage.js 的 resolveI18nText）
+ * @param {string} uiLang 目前介面語言（如 "zh_TW"、"en"）
+ * @param {string} key 翻譯鍵名
+ * @param {string} defaultText 預設備用文字
+ * @returns {string} 本地化後的文字
  */
-export const getI18n = (uiLang, key, defaultText = "") => {
-  return I18N?.[key]?.[uiLang] ?? defaultText;
+export const getI18n = (uiLang, key, defaultText = "") =>
+  resolveI18nText(I18N, uiLang, key, defaultText);
+
+/**
+ * 在標籤後面加上快捷鍵提示，例如「翻譯（Alt+Q）」或「Translate (Alt+Q)」。
+ * 中日文介面用全形括號，其他語言用半形括號加空格（見 libs/uiLanguage.js）。
+ *
+ * @param {string} label 標籤文字
+ * @param {string} [shortcut] 快捷鍵；沒有設定時只回傳標籤
+ * @param {string} uiLang 目前介面語言
+ * @returns {string} 帶快捷鍵提示的標籤
+ */
+export const withShortcutHint = (label, shortcut, uiLang) => {
+  if (!shortcut) {
+    return label;
+  }
+  return usesFullwidthPunctuation(uiLang)
+    ? `${label}（${shortcut}）`
+    : `${label} (${shortcut})`;
 };
 
 // 预柯里化语言参数，返回一个只需传入 key 的获取翻译函数
@@ -27,6 +50,19 @@ export const useI18n = () => {
     setting: { uiLang },
   } = useSetting();
   return useLangMap(uiLang);
+};
+
+/**
+ * 讓 <html lang> 跟著介面語言設定，螢幕閱讀器與中文字型回退才會選對語言。
+ */
+export const useDocumentLang = () => {
+  const {
+    setting: { uiLang },
+  } = useSetting();
+
+  useEffect(() => {
+    applyDocumentLang(uiLang);
+  }, [uiLang]);
 };
 
 /**

@@ -485,3 +485,58 @@ describe("Options startup sync", () => {
     }
   });
 });
+
+describe("Options page shell", () => {
+  beforeEach(() => {
+    mockIsGm = false;
+    jest.clearAllMocks();
+    trySyncRules.mockResolvedValue(undefined);
+    trySyncSetting.mockResolvedValue(undefined);
+    trySyncWords.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    window.location.hash = "";
+    document.documentElement.lang = "";
+  });
+
+  test("labels the sync spinner in the browser language instead of English-only text", async () => {
+    const pending = createDeferred();
+    trySyncSetting.mockReturnValueOnce(pending.promise);
+
+    const view = renderOptions("#/");
+    await flushEffects();
+
+    // jsdom 的 navigator.language 是 en-US
+    expect(
+      view.container
+        .querySelector("[data-testid='options-sync-backdrop']")
+        .getAttribute("aria-label")
+    ).toBe("Syncing data");
+
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
+    view.unmount();
+  });
+
+  test("wraps every page in the content shell", async () => {
+    const view = renderOptions("#/rules");
+    await flushEffects();
+
+    const shell = view.container.querySelector("[data-testid='options-content']");
+    expect(shell).not.toBe(null);
+    expect(shell.querySelector("[data-testid='rules-page']")).not.toBe(null);
+    view.unmount();
+  });
+
+  test("sets <html lang> from the UI language setting", async () => {
+    const view = renderOptions("#/");
+    await flushEffects();
+
+    // useSetting 的 mock 回傳 uiLang: "en"
+    expect(document.documentElement.lang).toBe("en");
+    view.unmount();
+  });
+});

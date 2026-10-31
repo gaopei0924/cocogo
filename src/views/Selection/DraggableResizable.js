@@ -318,11 +318,8 @@ export default function DraggableResizable({
                   wordBreak: "break-word",
                 };
 
-            // 自定义滚动条风格
-            const scrollbarTrackColor =
-              theme.palette.mode === "dark"
-                ? "#1f1f23"
-                : theme.palette.background.paper;
+            // 自定义滚动条风格：軌道跟底板同色，深色模式不再另用一套 #1f1f23
+            const scrollbarTrackColor = theme.palette.background.paper;
             const scrollbarThumbColor =
               theme.palette.mode === "dark"
                 ? alpha(theme.palette.text.primary, 0.28)

@@ -8,17 +8,18 @@ import {
   STOKEY_FAB,
   STOKEY_TRANBOX,
   STOKEY_SYNC,
-  STOKEY_MSAUTH,
   STOKEY_BDAUTH,
   STOKEY_RULESCACHE_PREFIX,
   STOKEY_DISABLED_SUB_RULES,
   DEFAULT_SETTING,
   DEFAULT_RULES,
+  INSTALL_DEFAULT_RULES,
   DEFAULT_SYNC,
   BUILTIN_RULES,
   getSettingVersion,
   migrateSettingPromptsToV2,
   SETTINGS_VERSION_V2,
+  normalizeTransApis,
 } from "../config";
 import { isExt, isGm } from "./client";
 import { browser } from "./browser";
@@ -161,6 +162,38 @@ const mergeSettingWithDefault = (setting) => ({
   ...(setting || {}),
   version: setting?.version ?? DEFAULT_SETTING.version,
 });
+
+/**
+ * 正規化設定中的翻譯接口列表（補齊舊欄位、遷移已停用模型）。
+ * 無變更時回傳原設定物件引用。
+ * @param {object} setting 設定物件
+ * @returns {object}
+ */
+const normalizeSettingTransApis = (setting) => {
+  const transApis = normalizeTransApis(setting?.transApis);
+  return transApis === setting?.transApis ? setting : { ...setting, transApis };
+};
+
+/**
+ * 將儲存中的已停用模型改寫為替代模型並寫回（擴充功能更新時執行一次）。
+ * 執行期讀取另有 getSettingWithDefault 的記憶體內修正兜底，此處負責讓儲存值本身也正確，
+ * 使設定頁顯示的是實際使用的模型。
+ */
+export const migrateStoredTransApis = async () => {
+  try {
+    const stored = await getSetting();
+    if (!stored || !Array.isArray(stored.transApis)) {
+      return;
+    }
+    const next = normalizeSettingTransApis(stored);
+    if (next !== stored) {
+      await setObj(STOKEY_SETTING, next);
+      kissLog("Deprecated translation models migrated.");
+    }
+  } catch (err) {
+    kissLog("Deprecated model migration failed:", err);
+  }
+};
 export const migrateStoredSettingToV2 = async (
   setting,
   backupSetting = setting
@@ -187,6 +220,7 @@ export const runDataMigration = async () => {
       kissLog("Data migration to V2 failed:", err);
     }
   }
+  await migrateStoredTransApis();
 };
 
 export const getSettingWithDefault = async () => {
@@ -200,7 +234,7 @@ export const getSettingWithDefault = async () => {
       ? migrateSettingPromptsToV2(rawSetting)
       : rawSetting;
 
-  return mergeSettingWithDefault(setting);
+  return normalizeSettingTransApis(mergeSettingWithDefault(setting));
 };
 export const setSetting = async (val) => setObj(STOKEY_SETTING, val);
 export const putSetting = async (obj) => {
@@ -298,13 +332,28 @@ export const putSyncMeta = async (key) => {
 // 节流处理同步时间元数据的更新
 export const debounceSyncMeta = debounce(putSyncMeta, 300);
 
-// --- 微软云服务授权 Token 存取 ---
-export const getMsauth = () => getObj(STOKEY_MSAUTH);
-export const setMsauth = (val) => setObj(STOKEY_MSAUTH, val);
-
 // --- 百度云服务授权 Token 存取 ---
 export const getBdauth = () => getObj(STOKEY_BDAUTH);
 export const setBdauth = (val) => setObj(STOKEY_BDAUTH, val);
+
+/**
+ * 油猴腳本沒有安裝事件，改在第一次執行時補寫新安裝的預設規則。
+ * 只有設定與規則都還沒存過（真正的第一次執行）才寫入；已在用、但從沒存過規則的使用者
+ * 維持程式內的退路（「無」樣式），不會被默默換成閱讀樣式。
+ * @returns {Promise<boolean>} 這次有沒有寫入
+ */
+export const tryInitFirstRunRules = async () => {
+  try {
+    if ((await getSetting()) || (await getRules())) {
+      return false;
+    }
+    await setRules(INSTALL_DEFAULT_RULES);
+    return true;
+  } catch (err) {
+    kissLog("init first-run rules", err);
+    return false;
+  }
+};
 
 /**
  * 首次加载或升级时，尝试向本地写入系统默认初始数据。
@@ -313,7 +362,8 @@ export const setBdauth = (val) => setObj(STOKEY_BDAUTH, val);
 export const tryInitDefaultData = async (uiLang) => {
   try {
     await trySetObj(STOKEY_SETTING, { ...DEFAULT_SETTING, uiLang });
-    await trySetObj(STOKEY_RULES, DEFAULT_RULES);
+    // 新安裝的規則用「閱讀（推薦）」；已存的規則（含每次更新）都不覆蓋
+    await trySetObj(STOKEY_RULES, INSTALL_DEFAULT_RULES);
     await trySetObj(STOKEY_SYNC, DEFAULT_SYNC);
     await trySetObj(
       `${STOKEY_RULESCACHE_PREFIX}${process.env.REACT_APP_RULESURL}`,

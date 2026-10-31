@@ -2,9 +2,13 @@ jest.mock("query-string", () => ({
   stringify: (obj) => new URLSearchParams(obj).toString(),
 }));
 
-jest.mock("@streamparser/json", () => ({
-  JSONParser: jest.fn(),
-}));
+jest.mock("@streamparser/json", () =>
+  jest.requireActual("../../node_modules/@streamparser/json/dist/cjs/index.js")
+);
+
+const { TextDecoder, TextEncoder } = require("util");
+global.TextEncoder = global.TextEncoder || TextEncoder;
+global.TextDecoder = global.TextDecoder || TextDecoder;
 
 jest.mock("../libs/fetch", () => ({
   fetchData: jest.fn(),
@@ -16,7 +20,13 @@ jest.mock("../libs/docInfo", () => ({
 }));
 
 import { handleTranslate } from "./trans";
-import { DEFAULT_API_LIST, OPT_TRANS_OPENAI } from "../config";
+import {
+  DEFAULT_API_LIST,
+  OPT_TRANS_CLAUDE,
+  OPT_TRANS_MICROSOFT,
+  OPT_TRANS_OPENAI,
+  OPT_TRANS_VOLCENGINE,
+} from "../config";
 import { fetchData, fetchStream } from "../libs/fetch";
 import { trustedTypesHelper } from "../libs/trustedTypes";
 
@@ -308,6 +318,49 @@ describe("handleTranslate", () => {
     ]);
   });
 
+  test("streams partial JSON text before a batched translation completes", async () => {
+    async function* streamChunks() {
+      yield JSON.stringify({
+        choices: [
+          { delta: { content: '{"translations":[{"id":0,"text":"你' } },
+        ],
+      });
+      yield JSON.stringify({
+        choices: [
+          {
+            delta: {
+              content: '好","sourceLanguage":"zh"}]}',
+            },
+          },
+        ],
+      });
+    }
+
+    fetchStream.mockReturnValueOnce(streamChunks());
+
+    const result = await collectAsyncGenerator(
+      handleTranslate(["hello"], {
+        from: "en",
+        to: "zh-CN",
+        fromLang: "English",
+        toLang: "Chinese",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_OPENAI),
+          streamRenderMode: "realtime",
+        },
+        usePool: false,
+      })
+    );
+
+    expect(result).toEqual([
+      { id: 0, partialText: "你", isComplete: false },
+      { id: 0, partialText: "你好", isComplete: false },
+      { id: 0, result: ["你好", "zh"] },
+    ]);
+  });
+
   test("does not append external docInfo to system prompt without placeholders", async () => {
     fetchData.mockResolvedValueOnce({
       choices: [{ message: { content: "你好" } }],
@@ -369,5 +422,161 @@ describe("handleTranslate", () => {
     expect(body.messages[body.messages.length - 1].content).toBe(
       "Title: Doc title\nContext: Doc context"
     );
+  });
+});
+
+describe("handleTranslate Claude responses", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("skips the thinking block and reads the text block", async () => {
+    fetchData.mockResolvedValueOnce({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Let me think about tone." },
+        {
+          type: "text",
+          text: JSON.stringify([{ text: "你好", sourceLanguage: "en" }]),
+        },
+      ],
+    });
+
+    const result = await collectAsyncGenerator(
+      handleTranslate(["hello"], {
+        from: "en",
+        to: "zh-TW",
+        fromLang: "English",
+        toLang: "Traditional Chinese",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_CLAUDE),
+          model: "claude-haiku-4-5-20251001",
+          useStream: false,
+          thinkingMode: "enabled",
+        },
+        usePool: false,
+      })
+    );
+
+    expect(result).toEqual([{ id: 0, result: ["你好", "en"] }]);
+  });
+});
+
+describe("handleTranslate Microsoft Edge endpoint", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  // 舊的 /translate/auth 取 token 路由已回 404，改打免驗證的 translatetext（上游 #992）
+  test("calls translatetext without auth and sends a plain string array", async () => {
+    fetchData.mockResolvedValueOnce([
+      {
+        detectedLanguage: { language: "en", score: 0.9 },
+        translations: [{ text: "哈囉，世界", to: "zh-Hant" }],
+      },
+      {
+        detectedLanguage: { language: "en", score: 0.99 },
+        translations: [{ text: "早安", to: "zh-Hant" }],
+      },
+    ]);
+
+    const result = await collectAsyncGenerator(
+      handleTranslate(["Hello, world", "Good morning"], {
+        from: "",
+        to: "zh-Hant",
+        fromLang: "auto",
+        toLang: "zh-TW",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_MICROSOFT),
+          key: "",
+          useStream: false,
+        },
+        usePool: false,
+      })
+    );
+
+    expect(fetchData).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchData.mock.calls[0];
+    const { origin, pathname, searchParams } = new URL(url);
+    expect(`${origin}${pathname}`).toBe(
+      "https://edge.microsoft.com/translate/translatetext"
+    );
+    expect(searchParams.get("from")).toBe("");
+    expect(searchParams.get("to")).toBe("zh-Hant");
+    expect(searchParams.get("isEnterpriseClient")).toBe("false");
+    expect(init.headers.Authorization).toBeUndefined();
+    expect(JSON.parse(init.body)).toEqual(["Hello, world", "Good morning"]);
+    expect(result).toEqual([
+      { id: 0, result: ["哈囉，世界", "en"] },
+      { id: 1, result: ["早安", "en"] },
+    ]);
+  });
+
+  test("keeps an explicit source language", async () => {
+    fetchData.mockResolvedValueOnce([
+      { translations: [{ text: "你好", to: "zh-Hant" }] },
+    ]);
+
+    await collectAsyncGenerator(
+      handleTranslate(["Hello"], {
+        from: "en",
+        to: "zh-Hant",
+        fromLang: "en",
+        toLang: "zh-TW",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_MICROSOFT),
+          key: "",
+          useStream: false,
+        },
+        usePool: false,
+      })
+    );
+
+    expect(new URL(fetchData.mock.calls[0][0]).searchParams.get("from")).toBe(
+      "en"
+    );
+  });
+});
+
+describe("handleTranslate Volcengine endpoint", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  // 不帶結尾斜線的網址會先 307 轉址，直接打最終網址省一次往返
+  test("posts to the trailing-slash URL", async () => {
+    fetchData.mockResolvedValueOnce({
+      translation: "你好世界",
+      detected_language: "en",
+    });
+
+    const result = await collectAsyncGenerator(
+      handleTranslate(["Hello world"], {
+        from: "auto",
+        to: "zh-Hant",
+        fromLang: "auto",
+        toLang: "zh-TW",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_VOLCENGINE),
+          key: "",
+          useStream: false,
+          useBatchFetch: false,
+        },
+        usePool: false,
+      })
+    );
+
+    expect(fetchData.mock.calls[0][0]).toBe(
+      "https://translate.volcengine.com/crx/translate/v1/"
+    );
+    expect(result).toEqual([{ id: 0, result: ["你好世界", "en"] }]);
   });
 });

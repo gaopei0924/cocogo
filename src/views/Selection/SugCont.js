@@ -6,6 +6,7 @@ import { apiBaiduSuggest, apiYoudaoSuggest } from "../../apis";
 import Stack from "@mui/material/Stack";
 import { OPT_SUG_BAIDU, OPT_SUG_YOUDAO } from "../../config";
 import { useAsyncNow } from "../../hooks/Fetch";
+import { useI18n } from "../../hooks/I18n";
 
 /**
  * 百度输入建议/联想词列表组件
@@ -81,16 +82,23 @@ function SugYoudao({ text }) {
  * @param {string} props.enSug - 选择的建议联想服务类型 (OPT_SUG_BAIDU 或 OPT_SUG_YOUDAO)
  */
 export default function SugCont({ text, enSug }) {
-  // REVIEW: 性能和无意义实例化问题。sugMap 对象在 SugCont 每次重新 render 时都会被重新声明并实例化其中的所有子组件 React Element（例如虽然 enSug 是 "baidu"，但 SugYoudao 组件的 React Element 仍然会被隐式构建）。更推荐根据条件动态执行渲染，如：{enSug === OPT_SUG_BAIDU ? <SugBaidu text={text} /> : enSug === OPT_SUG_YOUDAO ? <SugYoudao text={text} /> : null}
-  const sugMap = {
-    [OPT_SUG_BAIDU]: <SugBaidu text={text} />,
-    [OPT_SUG_YOUDAO]: <SugYoudao text={text} />,
+  const i18n = useI18n();
+
+  // 依來源直接條件渲染，不再先為每種來源都建立 React 元素
+  const renderSug = () => {
+    if (enSug === OPT_SUG_BAIDU) {
+      return <SugBaidu text={text} />;
+    }
+    if (enSug === OPT_SUG_YOUDAO) {
+      return <SugYoudao text={text} />;
+    }
+    return <Typography>{i18n("sug_not_supported")}</Typography>;
   };
 
   return (
     <Stack spacing={1}>
       <Divider />
-      {sugMap[enSug] || <Typography>Sug not support</Typography>}
+      {renderSug()}
     </Stack>
   );
 }

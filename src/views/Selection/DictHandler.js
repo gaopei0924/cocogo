@@ -1,7 +1,39 @@
 import Typography from "@mui/material/Typography";
+import Box from "@mui/material/Box";
 import { AudioBtn, BaiduAudioBtn } from "./AudioBtn";
 import { OPT_DICT_BING, OPT_DICT_YOUDAO } from "../../config";
 import { apiMicrosoftDict, apiYoudaoDict } from "../../apis";
+import { useI18n } from "../../hooks/I18n";
+
+/**
+ * 例句中被查詢的字：用主題主色加粗。
+ * 主色亮色是 #0E7490（白底 5.36:1）、暗色是 #22D3EE；原本寫死的 MUI 預設藍在白底只有 3.68:1，
+ * 而且跟設定頁的品牌色不同，看起來像兩套產品。
+ */
+function HighlightWord({ children }) {
+  return (
+    <Box component="span" sx={{ fontWeight: "bold", color: "primary.main" }}>
+      {children}
+    </Box>
+  );
+}
+
+/**
+ * 詞典區塊的小標題（英漢雙解、例句），跟著介面語言顯示
+ * @param {object} props
+ * @param {string} props.i18nKey 文案 key
+ */
+function SectionTitle({ i18nKey }) {
+  const i18n = useI18n();
+  return (
+    <Typography
+      component="div"
+      style={{ fontWeight: "bold", marginBottom: "5px" }}
+    >
+      {i18n(i18nKey)}
+    </Typography>
+  );
+}
 
 /**
  * 各种英文词典的解析与渲染处理器策略映射表
@@ -55,12 +87,7 @@ export const dictHandlers = {
         {/* 英汉双解详细释义 */}
         {data?.ecs?.length > 0 && (
           <Typography component="div" style={{ marginTop: "10px" }}>
-            <Typography
-              component="div"
-              style={{ fontWeight: "bold", marginBottom: "5px" }}
-            >
-              英汉双解
-            </Typography>
+            <SectionTitle i18nKey="dict_bilingual_defs" />
             {data.ecs.map(({ pos, lis }) => (
               <Typography component="div" key={pos}>
                 <Typography component="div">{pos}</Typography>
@@ -79,12 +106,7 @@ export const dictHandlers = {
         {/* 显示相关双语例句 */}
         {data?.sentences?.length > 0 && (
           <Typography component="div" style={{ marginTop: "10px" }}>
-            <Typography
-              component="div"
-              style={{ fontWeight: "bold", marginBottom: "5px" }}
-            >
-              例句
-            </Typography>
+            <SectionTitle i18nKey="dict_examples" />
             {/* 仅截取前 2 条例句显示 */}
             {data.sentences.slice(0, 2).map((sentence, idx) => (
               <Typography
@@ -97,11 +119,7 @@ export const dictHandlers = {
                   {/* REVIEW: 使用 split(data.word) 进行单词拆分高亮可能会失效，若例句中单词由于首字母大写或时态变化（例如 "Word" 或 "words"）而与 data.word 不完全相等时，将无法高亮。建议使用不区分大小写的正则匹配进行替换和高亮。 */}
                   {sentence.eng?.split(data.word)?.map((part, i, arr) => (
                     <span key={i}>
-                      {i > 0 && (
-                        <span style={{ fontWeight: "bold", color: "#1e88e5" }}>
-                          {data.word}
-                        </span>
-                      )}
+                      {i > 0 && <HighlightWord>{data.word}</HighlightWord>}
                       {part}
                     </span>
                   ))}
@@ -166,12 +184,7 @@ export const dictHandlers = {
         {/* 例句显示 */}
         {data?.blng_sents_part?.["sentence-pair"]?.length > 0 && (
           <Typography component="div" style={{ marginTop: "10px" }}>
-            <Typography
-              component="div"
-              style={{ fontWeight: "bold", marginBottom: "5px" }}
-            >
-              例句
-            </Typography>
+            <SectionTitle i18nKey="dict_examples" />
             {data.blng_sents_part["sentence-pair"]
               .slice(0, 2)
               .map((sentence, idx) => (
@@ -188,11 +201,9 @@ export const dictHandlers = {
                       ?.map((part, i, arr) => (
                         <span key={i}>
                           {i > 0 && data.ec?.word?.["return-phrase"] && (
-                            <span
-                              style={{ fontWeight: "bold", color: "#1e88e5" }}
-                            >
+                            <HighlightWord>
                               {data.ec.word["return-phrase"]}
-                            </span>
+                            </HighlightWord>
                           )}
                           {part}
                         </span>

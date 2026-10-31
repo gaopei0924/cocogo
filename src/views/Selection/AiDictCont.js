@@ -6,6 +6,11 @@ import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { apiDict } from "../../apis";
 import { useI18n } from "../../hooks/I18n";
+import { kissLog } from "../../libs/log";
+import {
+  formatServiceErrorLog,
+  formatServiceErrorText,
+} from "../../libs/pageErrorText";
 import { BrowserTtsBtn } from "./AudioBtn";
 import CopyBtn from "./CopyBtn";
 
@@ -110,7 +115,12 @@ export default function AiDictCont({
         }
 
         if (active) {
-          setError(err.message);
+          kissLog(
+            "ai dict error: ",
+            formatServiceErrorLog(err, { apiSetting })
+          );
+          // 沒帶內容的 rejection 也要顯示「翻譯失敗」
+          setError(err || new Error());
         }
       } finally {
         if (active) {
@@ -125,8 +135,13 @@ export default function AiDictCont({
     };
   }, [text, fromLang, toLang, apiSettingKey, context]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 🔒 詞典顯示在網頁讀得到的 open shadow root 裡：只顯示狀態碼與簡短說明，細節已記到 kissLog
   if (error) {
-    return <Alert severity="error">{error}</Alert>;
+    return (
+      <Alert severity="error">
+        {formatServiceErrorText(error, { i18n, apiSetting })}
+      </Alert>
+    );
   }
 
   if (loading && !markdown) {

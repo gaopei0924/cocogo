@@ -18,6 +18,7 @@ import {
   TRANS_NEWLINE_LENGTH,
   CACHE_NAME,
   OPT_LANGDETECTOR_ALL,
+  normalizeLangDetector,
   OPT_SHORTCUT_TRANSLATE,
   OPT_SHORTCUT_TRANSONLY,
   OPT_SHORTCUT_STYLE,
@@ -30,15 +31,15 @@ import {
   MSG_UPDATE_CSP,
   DEFAULT_HTTP_TIMEOUT,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
-  SYNC_FILE_PREFIX,
 } from "../../config";
 import { useShortcut } from "../../hooks/Shortcut";
 import ShortcutInput from "./ShortcutInput";
 import { useFab } from "../../hooks/Fab";
 import { sendBgMsg } from "../../libs/msg";
 import { kissLog, LogLevel } from "../../libs/log";
-import UploadButton from "./UploadButton";
-import DownloadButton from "./DownloadButton";
+import SettingBackup from "./SettingBackup";
+import NetworkListField, { cspListHelperText } from "./NetworkListField";
+import KeyFallbackSwitch from "./KeyFallbackSwitch";
 import ValidationInput from "../../hooks/ValidationInput";
 
 /**
@@ -162,15 +163,6 @@ export default function Settings() {
     }
   };
 
-  // 导入备份 JSON 配置文件
-  const handleImport = async (data) => {
-    try {
-      updateSetting(JSON.parse(data));
-    } catch (err) {
-      kissLog("import setting", err);
-    }
-  };
-
   // 解构当前基础查词偏好设置
   const {
     uiLang,
@@ -196,21 +188,8 @@ export default function Settings() {
   return (
     <Box>
       <Stack spacing={3}>
-        {/* 数据导入导出控制条 */}
-        <Stack
-          direction="row"
-          alignItems="center"
-          spacing={2}
-          useFlexGap
-          flexWrap="wrap"
-        >
-          <UploadButton text={i18n("import")} handleImport={handleImport} />
-          <DownloadButton
-            handleData={() => JSON.stringify(setting, null, 2)}
-            text={i18n("export")}
-            fileName={`${SYNC_FILE_PREFIX}-setting_v2_${Date.now()}.json`}
-          />
-        </Stack>
+        {/* 資料匯入匯出控制列（🔒 匯出預設不含金鑰，見 SettingBackup） */}
+        <SettingBackup />
 
         {/* 基础参数网格配置区 */}
         <Box>
@@ -394,7 +373,7 @@ export default function Settings() {
                 fullWidth
                 size="small"
                 name="langDetector"
-                value={langDetector}
+                value={normalizeLangDetector(langDetector)}
                 label={i18n("detected_lang")}
                 onChange={handleChange}
               >
@@ -426,6 +405,9 @@ export default function Settings() {
             </Grid>
           </Grid>
         </Box>
+
+        {/* 沒填 API 金鑰時是否改用 Google 翻譯（關閉後文字不會改送 Google） */}
+        <KeyFallbackSwitch />
 
         {/* 翻译跳过语言：遇到选中的目标语言时跳过自动网页翻译 */}
         <TextField
@@ -482,25 +464,19 @@ export default function Settings() {
             </TextField>
 
             {/* 跨域安全 CSP 旁路加载白名单与 Ori 白名单 */}
-            <TextField
-              size="small"
+            <NetworkListField
               label={i18n("disabled_orilist")}
-              helperText={i18n("pattern_helper")}
+              helperText={i18n("network_list_helper")}
               name="orilist"
               value={orilist}
               onChange={handleChange}
-              multiline
             />
-            <TextField
-              size="small"
+            <NetworkListField
               label={i18n("disabled_csplist")}
-              helperText={
-                i18n("pattern_helper") + " " + i18n("disabled_csplist_helper")
-              }
+              helperText={cspListHelperText(i18n, uiLang)}
               name="csplist"
               value={csplist}
               onChange={handleChange}
-              multiline
             />
 
             <ExtCommands />

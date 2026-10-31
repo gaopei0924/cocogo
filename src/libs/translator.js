@@ -22,10 +22,19 @@ import {
 } from "../config";
 import { resolveApiPromptSettings } from "../config/prompt";
 import { interpreter } from "./interpreter";
+import {
+  pickHookResult,
+  pickRuntimeRulePatch,
+  redactApiSetting,
+  redactApisMap,
+} from "./ruleSecurity";
+
 import { clearFetchPool } from "./pool";
 import { debounce, scheduleIdle, genEventName, parseAITerms } from "./utils";
 import { escapeHTML } from "./html";
 import { apiTranslate } from "../apis";
+import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "../apis/textFormat";
+import { isKeyFallbackEnabled } from "../config/setting";
 import { kissLog } from "./log";
 import { clearAllBatchQueue } from "./batchQueue";
 import { genTextClass } from "./style";
@@ -38,6 +47,12 @@ import { injectInternalCss } from "./injector";
 import { isExt } from "./client";
 import { sendBgMsg } from "./msg";
 import { getDocInfo } from "./docInfo";
+import { DEFAULT_UI_LANG } from "./uiLanguage";
+import {
+  collectConfiguredKeys,
+  formatErrorLogText,
+  formatPageErrorText,
+} from "./pageErrorText";
 
 /**
  * @class Translator
@@ -339,7 +354,10 @@ export class Translator {
   #glossary = {}; // AI词典
   #blockSelectorInvalid = false; // 自定义块级选择器是否已确认无效
   #textClass = {}; // 译文样式class
-  #textSheet = ""; // 译文样式字典
+  #styleBeforeFuzzy = null; // 快捷鍵切到模糊前的樣式，再按一次時切回它
+  #textSheet = null; // CSSStyleSheet 实例（Firefox 内容脚本中不可用时为 null）
+  #textStylesRaw = ""; // 原始 CSS 文本（Firefox adoptedStyleSheets 回退备用）
+  #useSheetFallback = false; // Firefox 跨作用域限制标记：adoptedStyleSheets 不可用时直接走内联 <style>
   #apisMap = new Map(); // 用于接口快速查找
   #favWords = []; // 收藏词汇
 
@@ -415,6 +433,16 @@ export class Translator {
   // 恢复滚动视口的锚点位置，通过计算锚点元素的位移差进行补偿滚动
   #restoreViewportAnchor(anchor) {
     if (!anchor?.element?.isConnected) return;
+
+    const scrollingElement = document.scrollingElement || document.documentElement;
+    if (!scrollingElement) return;
+
+    const overflowY = window.getComputedStyle(scrollingElement).overflowY;
+    const canScrollDocument =
+      scrollingElement.scrollHeight > scrollingElement.clientHeight &&
+      overflowY !== "hidden" &&
+      overflowY !== "clip";
+    if (!canScrollDocument) return;
 
     const currentTop = anchor.element.getBoundingClientRect().top;
     const offset = currentTop - anchor.top;
@@ -930,20 +958,50 @@ export class Translator {
   // 创建样式
   #createTextStyles() {
     const [textClass, textStyles] = genTextClass(this.#setting.customStyles);
-    const textSheet = new CSSStyleSheet();
-    textSheet.replaceSync(textStyles);
     this.#textClass = textClass;
-    this.#textSheet = textSheet;
+    this.#textStylesRaw = textStyles;
+
+    try {
+      const textSheet = new CSSStyleSheet();
+      textSheet.replaceSync(textStyles)
+      this.#textSheet = textSheet;
+    } catch (err) {
+      kissLog("createTextStyles: CSSStyleSheet not available", err);
+      // CSSStyleSheet 在当前环境不可用（Firefox 内容脚本等），改用内联 <style>
+      this.#useSheetFallback = true;
+    }
   }
 
-  // 注入样式
+  // 注入样式（优先 adoptedStyleSheets，失败时回退到 <style>）
   #injectSheet(shadowRoot) {
-    if (!shadowRoot.adoptedStyleSheets.includes(this.#textSheet)) {
-      shadowRoot.adoptedStyleSheets = [
-        ...shadowRoot.adoptedStyleSheets,
-        this.#textSheet,
-      ];
+    if (this.#useSheetFallback || !this.#textSheet) {
+      this.#injectSheetFallback(shadowRoot);
+      return;
     }
+
+    try {
+      if (!shadowRoot.adoptedStyleSheets.includes(this.#textSheet)) {
+        shadowRoot.adoptedStyleSheets = [
+          ...shadowRoot.adoptedStyleSheets,
+          this.#textSheet,
+        ];
+      }
+    } catch {
+      // Firefox 跨作用域限制：内容脚本的 CSSStyleSheet 无法赋值给页面 ShadowRoot
+      this.#useSheetFallback = true;
+      this.#injectSheetFallback(shadowRoot);
+    }
+  }
+
+  // 回退方案：通过内联 <style> 元素注入样式（兼容 Firefox）
+  #injectSheetFallback(shadowRoot) {
+    const fallbackStyleId = `${DOM_PREFIX}-fallback-style`;
+    if (shadowRoot.getElementById(fallbackStyleId)) return;
+
+    const style = document.createElement("style");
+    style.id = fallbackStyleId;
+    style.textContent = this.#textStylesRaw || "";
+    shadowRoot.append(style);
   }
 
   // 解析专业术语字符串
@@ -1281,11 +1339,15 @@ export class Translator {
 
   // 监控shadowroot
   #startObserveShadowRoot(shadowRoot) {
-    if (shadowRoot.host.matches(`#${APP_CONSTS.fabID}, #${APP_CONSTS.boxID}`)) {
-      return;
+    try {
+      if (shadowRoot.host.matches(`#${APP_CONSTS.fabID}, #${APP_CONSTS.boxID}`)) {
+        return;
+      }
+      this.#startObserveRoot(shadowRoot);
+      this.#injectSheet(shadowRoot);
+    } catch (err) {
+      kissLog("startObserveShadowRoot", err);
     }
-    this.#startObserveRoot(shadowRoot);
-    this.#injectSheet(shadowRoot);
   }
 
   // 监控根节点
@@ -1700,24 +1762,23 @@ export class Translator {
     return false;
   }
 
-  // 将不同来源的异常统一转成可展示、可复制的纯文本错误信息
-  #formatTranslateError(error) {
-    if (error instanceof Error) {
-      const tag = error.name ? `[${error.name}]` : "[UnknownError]";
-      const msg = error.message ? ` ${error.message}` : "";
-      return `${tag}${msg}\n${error.stack || ""}`;
-    }
+  // 所有翻譯服務設定的金鑰，錯誤文字寫進頁面或記錄前都要遮掉
+  #errorSecrets() {
+    return collectConfiguredKeys(this.#apisMap.values());
+  }
 
-    if (typeof error === "string") {
-      return error;
-    }
+  // 🔒 寫進網頁 DOM 的錯誤文字（網頁腳本讀得到）：只有狀態碼、一句說明與服務商的簡短訊息，
+  //    不放請求網址、原始回應、錯誤名稱與堆疊
+  #formatPageError(error) {
+    return formatPageErrorText(error, {
+      uiLang: this.#setting.uiLang || DEFAULT_UI_LANG,
+      secrets: this.#errorSecrets(),
+    });
+  }
 
-    try {
-      const jsonText = JSON.stringify(error);
-      return jsonText || String(error);
-    } catch (_) {
-      return String(error);
-    }
+  // 寫進 kissLog 的完整細節（網址去掉查詢字串、金鑰已遮掉）
+  #formatErrorDetail(error) {
+    return formatErrorLogText(error, { secrets: this.#errorSecrets() });
   }
 
   // 将文本写入剪贴板；当 Clipboard API 不可用时，回退到临时文本框复制
@@ -1745,7 +1806,7 @@ export class Translator {
 
   // 创建带错误信息浮层的重试按钮，浮层内支持直接复制错误内容
   #createRetryErrorNode(errorText, onRetry) {
-    const i18n = newI18n(this.#setting.uiLang || "zh");
+    const i18n = newI18n(this.#setting.uiLang || DEFAULT_UI_LANG);
     const copyText = i18n("copy") || "Copy";
     const isDarkMode =
       this.#setting.darkMode === "dark" ||
@@ -1851,7 +1912,7 @@ export class Translator {
           copyButton.textContent = copyText;
         }, 800);
       } catch (copyErr) {
-        kissLog("copy translate error: ", this.#formatTranslateError(copyErr));
+        kissLog("copy translate error: ", this.#formatErrorDetail(copyErr));
       }
     });
 
@@ -2106,7 +2167,13 @@ export class Translator {
 
       // 2. 发起真实的翻译网络请求
       const { trText: translatedText, isSame: isSameLang } =
-        await this.#translateFetch(processedString, deLang, onStreamChunk);
+        await this.#translateFetch(
+          processedString,
+          deLang,
+          onStreamChunk,
+          // 序列化後是 HTML（文字已跳脫），改用 Google 2 備援時不能再跳脫一次
+          TEXT_FORMAT_HTML
+        );
 
       // 请求完成后，立刻注销多余的 RAF 定时监听器，防止内存泄漏
       if (rafId) {
@@ -2190,12 +2257,13 @@ export class Translator {
         }
       }
     } catch (err) {
-      const errorText = this.#formatTranslateError(err);
-      kissLog("translate group error: ", errorText);
+      kissLog("translate group error: ", this.#formatErrorDetail(err));
       if (err?.message === "Request terminated") {
         this.#cleanupDirectTranslations(hostNode);
         return;
       }
+
+      const errorText = this.#formatPageError(err);
 
       // 失败重试按钮
       try {
@@ -2349,13 +2417,14 @@ overflow-wrap: anywhere !important;`;
 
       this.#showHoverBubble(Array.isArray(trText) ? trText[0] : trText);
     } catch (err) {
+      kissLog("hover bubble translate error: ", this.#formatErrorDetail(err));
       if (
         this.#hoverBubbleRunId !== currentRunId ||
         this.#hoverBubbleTarget !== node
       ) {
         return;
       }
-      this.#showHoverBubble(this.#formatTranslateError(err), "error");
+      this.#showHoverBubble(this.#formatPageError(err), "error");
     }
   }
 
@@ -2403,14 +2472,16 @@ overflow-wrap: anywhere !important;`;
           });
         }
 
-        // 换行符替换
-        text = text.replace(/\r?\n/g, () => pushReplace(`&#10;`));
-
         return escapeHTML(text);
       }
 
       // 元素节点
       if (node.nodeType === Node.ELEMENT_NODE) {
+        // 收藏词高亮只影响原文显示，不应改变翻译请求的结构
+        if (node.classList.contains(Translator.KISS_CLASS.highlight)) {
+          return Array.from(node.childNodes, traverse).join("");
+        }
+
         if (this.#isIgnoredElement(node)) {
           return "";
         }
@@ -2492,7 +2563,13 @@ overflow-wrap: anywhere !important;`;
       return tag;
     }
 
-    const processedString = nodes.map(traverse).join("").trim();
+    let processedString = nodes.map(traverse).join("").trim();
+
+    // 先清理整个翻译片段两端的源码排版空白，再保护正文内部的换行和 Tab。
+    // 不能逐个 trim 文本节点，否则会破坏行内元素之间的必要空格。
+    processedString = processedString.replace(/\r?\n|\t/g, (whitespace) =>
+      pushReplace(whitespace === "\t" ? "&#9;" : "&#10;")
+    );
 
     return [processedString, placeholderMap];
   }
@@ -2561,7 +2638,12 @@ overflow-wrap: anywhere !important;`;
   }
 
   // 发起翻译请求
-  #translateFetch(text, deLang = "", onStreamChunk = null) {
+  #translateFetch(
+    text,
+    deLang = "",
+    onStreamChunk = null,
+    textFormat = TEXT_FORMAT_TEXT
+  ) {
     const { toLang, transStartHook } = this.#rule;
     const fromLang = deLang || this.#rule.fromLang;
     const rawApiSetting = { ...this.#apiSetting };
@@ -2592,19 +2674,25 @@ overflow-wrap: anywhere !important;`;
     if (transStartHook?.trim()) {
       try {
         interpreter.run(`exports.transStartHook = ${transStartHook}`);
+        // 🔒 hook 只看得到遮蔽過金鑰的設定；回傳值只能改文字、語言與詞典，
+        //    不能改接口設定（否則可改 url 讓真實金鑰被送往外部）
         const hookResult = interpreter.exports.transStartHook({
           ...args,
-          apisMap,
+          apiSetting: redactApiSetting(args.apiSetting),
+          apisMap: redactApisMap(apisMap),
         });
-        if (hookResult) {
-          Object.assign(args, hookResult);
-        }
+        Object.assign(args, pickHookResult(hookResult));
       } catch (err) {
         kissLog("transStartHook", err);
       }
     }
 
-    return apiTranslate(args);
+    // 沒填金鑰時要不要改用 Google 翻譯由基本設定決定，放在最後，hook 改不掉
+    return apiTranslate({
+      ...args,
+      textFormat,
+      fallbackOnMissingKey: isKeyFallbackEnabled(this.#setting),
+    });
   }
 
   // 查找指定节点下所有译文节点
@@ -3086,6 +3174,18 @@ overflow-wrap: anywhere !important;`;
     this.#transOnlyRevertTarget = null;
   }
 
+  // 送給 background 的單向通知：擴充功能 context 失效、注入被擋等失敗只記到 kissLog，
+  // 同步丟出的錯誤也接住，不讓它變成內容腳本裡沒人處理的 rejection
+  #notifyBg(action, args, label) {
+    try {
+      Promise.resolve(sendBgMsg(action, args)).catch((err) =>
+        kissLog(label, err)
+      );
+    } catch (err) {
+      kissLog(label, err);
+    }
+  }
+
   // 注入JS/CSS
   #initInjector() {
     if (this.#isJsInjected) {
@@ -3094,35 +3194,39 @@ overflow-wrap: anywhere !important;`;
     this.#isJsInjected = true;
 
     try {
-      // const { injectJs, injectCss } = this.#rule;
-      // if (isExt) {
-      //   injectJs && sendBgMsg(MSG_INJECT_JS, injectJs);
-      //   injectCss && sendBgMsg(MSG_INJECT_CSS, injectCss);
-      // } else {
-      //   injectJs &&
-      //     injectInlineJs(injectJs, "kiss-translator-userinit-injector");
-      //   injectCss && injectInternalCss(injectCss);
-      // }
-
       const { injectJs, injectCss, toLang } = this.#rule;
 
       if (isExt) {
-        injectCss && sendBgMsg(MSG_INJECT_CSS, injectCss);
+        injectCss && this.#notifyBg(MSG_INJECT_CSS, injectCss, "inject css");
       } else {
         injectCss && injectInternalCss(injectCss);
       }
 
       if (injectJs?.trim()) {
-        const apiSetting = { ...this.#apiSetting };
+        const realApiSetting = this.#apiSetting;
+        const realApisMap = this.#apisMap;
         const glossary = { ...this.#glossary };
-        const apisMap = this.#apisMap;
         const apiDectect = tryDetectLang;
+        // 🔒 KT.apiTranslate 依 apiSlug 改用擴充功能內的真實設定，忽略腳本傳入的
+        //    url / 標頭等覆寫，讓腳本能翻譯、卻無法把帶金鑰的請求導向外部
+        const safeApiTranslate = (params = {}) => {
+          const slug = params?.apiSetting?.apiSlug;
+          const apiSetting = (slug && realApisMap.get(slug)) || realApiSetting;
+          // 不知道腳本會怎麼放譯文，預設當成 HTML、不解碼實體（與直接選 Google 2 相同）；腳本可自行傳 textFormat
+          return apiTranslate({
+            textFormat: TEXT_FORMAT_HTML,
+            ...params,
+            apiSetting,
+            // 腳本也不能繞過基本設定，把沒有金鑰的翻譯改送 Google
+            fallbackOnMissingKey: isKeyFallbackEnabled(this.#setting),
+          });
+        };
         interpreter.import({
           KT: {
-            apiTranslate,
+            apiTranslate: safeApiTranslate,
             apiDectect,
-            apiSetting,
-            apisMap,
+            apiSetting: redactApiSetting(realApiSetting),
+            apisMap: redactApisMap(realApisMap),
             toLang,
             glossary,
           },
@@ -3169,7 +3273,7 @@ overflow-wrap: anywhere !important;`;
       this.#translateTitle();
     }
 
-    isExt && sendBgMsg(MSG_UPDATE_ICON, true);
+    isExt && this.#notifyBg(MSG_UPDATE_ICON, true, "update icon");
   }
 
   // 翻译页面标题
@@ -3203,7 +3307,7 @@ overflow-wrap: anywhere !important;`;
       document.title = this.#docInfo.title;
     }
 
-    isExt && sendBgMsg(MSG_UPDATE_ICON, false);
+    isExt && this.#notifyBg(MSG_UPDATE_ICON, false, "update icon");
   }
 
   // 重新扫描页面
@@ -3235,13 +3339,14 @@ overflow-wrap: anywhere !important;`;
     }
   }
 
-  // 快速切换模糊样式
+  // 快速切换模糊样式：再按一次回到切換前的樣式（沒有紀錄時退回「無」）
   toggleStyle() {
-    const textStyle =
-      this.#rule.textStyle === OPT_STYLE_FUZZY
-        ? OPT_STYLE_NONE
-        : OPT_STYLE_FUZZY;
-    this.updateRule({ textStyle });
+    if (this.#rule.textStyle !== OPT_STYLE_FUZZY) {
+      this.#styleBeforeFuzzy = this.#rule.textStyle;
+      this.updateRule({ textStyle: OPT_STYLE_FUZZY });
+      return;
+    }
+    this.updateRule({ textStyle: this.#styleBeforeFuzzy ?? OPT_STYLE_NONE });
   }
 
   // 切换划词翻译
@@ -3271,12 +3376,15 @@ overflow-wrap: anywhere !important;`;
     let needsRescan = false;
     const oldTransAllnow = this.#transAllnow;
     const oldRootMargin = this.#rootMargin;
-    for (const key in newRule) {
+    // 🔒 執行期更新可能由網頁發出：只套用白名單內、值合法的欄位（見 libs/ruleSecurity.js）。
+    //    腳本、注入 CSS、選擇器等只能來自啟動時從儲存載入的規則。
+    const patch = pickRuntimeRulePatch(newRule);
+    for (const key in patch) {
       if (
         Object.prototype.hasOwnProperty.call(this.#rule, key) &&
-        this.#rule[key] !== newRule[key]
+        this.#rule[key] !== patch[key]
       ) {
-        this.#rule[key] = newRule[key];
+        this.#rule[key] = patch[key];
         if (
           key === "autoScan" ||
           key === "blockSelector" ||

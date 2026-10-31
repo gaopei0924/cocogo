@@ -22,6 +22,7 @@ import {
   PROMPT_MODE_GLOBAL,
   getPromptDisplayName,
   getSubtitlePromptOptions,
+  SUBTITLE_WINDOW_BG,
 } from "../../config";
 import FormControlLabel from "@mui/material/FormControlLabel";
 import Alert from "@mui/material/Alert";
@@ -51,6 +52,29 @@ const parseCssToObject = (cssString) => {
   });
   return result;
 };
+
+// font-size → fontSize、-webkit-text-stroke → WebkitTextStroke；--自訂屬性 React 會原樣處理
+const toReactStyleKey = (key) =>
+  key.startsWith("--")
+    ? key
+    : key
+        .replace(/^-(?=[a-z])/, "")
+        .replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+        .replace(/^(webkit|moz|ms)(?=[A-Z])/, (prefix) =>
+          prefix === "ms" ? prefix : prefix[0].toUpperCase() + prefix.slice(1)
+        );
+
+/**
+ * 把設定裡的 CSS 文字轉成 React 的 style 物件，供預覽使用。
+ * 編輯用的暫存仍維持 CSS 屬性名稱（parseCssToObject），才能原樣寫回設定。
+ */
+export const cssTextToReactStyle = (cssString) =>
+  Object.fromEntries(
+    Object.entries(parseCssToObject(cssString)).map(([key, value]) => [
+      toReactStyleKey(key),
+      value,
+    ])
+  );
 
 /**
  * 将 JavaScript CSS 样式对象转换回标准 CSS 字符串
@@ -206,10 +230,15 @@ const colorToHex = (colorStr) => {
 // YouTube 默认字幕容器的最大参考宽度
 const YOUTUBE_CAPTION_CONTAINER_WIDTH = 640;
 
+// 預覽框模擬影片畫面：以暗場為主、往右下漸亮，讓使用者看到字幕在暗場和偏亮畫面上的實際對比。
+// 刻意不跟著設定頁的亮暗主題變色，因為影片本身不會跟著變。
+export const SUBTITLE_PREVIEW_BACKDROP =
+  "linear-gradient(135deg, #0B1120 0%, #1E293B 45%, #475569 75%, #94A3B8 100%)";
+
 /**
  * 视频双语字幕预览面板组件
  */
-function SubtitleStylePreview({
+export function SubtitleStylePreview({
   windowStyle,
   originStyle,
   translationStyle,
@@ -217,10 +246,16 @@ function SubtitleStylePreview({
 }) {
   const i18n = useI18n();
 
-  const windowCss = useMemo(() => parseCssToObject(windowStyle), [windowStyle]);
-  const originCss = useMemo(() => parseCssToObject(originStyle), [originStyle]);
+  const windowCss = useMemo(
+    () => cssTextToReactStyle(windowStyle),
+    [windowStyle]
+  );
+  const originCss = useMemo(
+    () => cssTextToReactStyle(originStyle),
+    [originStyle]
+  );
   const transCss = useMemo(
-    () => parseCssToObject(translationStyle),
+    () => cssTextToReactStyle(translationStyle),
     [translationStyle]
   );
   const originPreview = (
@@ -237,16 +272,19 @@ function SubtitleStylePreview({
         {i18n("subtitle_style_preview") || "样式预览"}
       </Typography>
       <Box
+        data-testid="subtitle-preview-frame"
         sx={{
-          bgcolor: "#ffffff",
+          background: SUBTITLE_PREVIEW_BACKDROP,
           borderRadius: 1,
           border: "1px solid",
           borderColor: "divider",
           overflow: "hidden",
           display: "flex",
           justifyContent: "center",
-          alignItems: "center",
-          height: 120,
+          // 字幕貼近畫面下緣，跟真正的影片一樣
+          alignItems: "flex-end",
+          pb: 2,
+          height: 140,
         }}
       >
         <Box
@@ -513,9 +551,10 @@ export default function SubtitleSetting() {
   const transFontSize = parseFontSize(transCssObj["font-size"] || "");
 
   const windowPadding = parsePadding(windowCssObj["padding"] || "0.5em 1em");
+  // 使用者刪掉底色時的備援值，和預設字幕底色一致（0.72）
   const windowBgRgba = parseRgba(
-    windowCssObj["background-color"] || "rgba(0, 0, 0, 0.5)"
-  ) || { r: 0, g: 0, b: 0, a: 0.5 };
+    windowCssObj["background-color"] || SUBTITLE_WINDOW_BG
+  ) || { r: 0, g: 0, b: 0, a: 0.72 };
   const windowBgHex = rgbToHex(windowBgRgba.r, windowBgRgba.g, windowBgRgba.b);
   const windowLineHeight = parseFloat(windowCssObj["line-height"]) || 1.3;
   const windowHasTextShadow = !!windowCssObj["text-shadow"];

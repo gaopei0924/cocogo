@@ -1,5 +1,6 @@
 import ShadowDomManager from "./shadowDomManager";
-import { APP_CONSTS, EVENT_KISS_INNER, MSG_POPUP_TOGGLE } from "../config";
+import { publishInnerAction } from "./innerChannel";
+import { APP_CONSTS, MSG_POPUP_TOGGLE } from "../config";
 import Action from "../views/Action";
 
 /**
@@ -24,16 +25,12 @@ export class PopupManager extends ShadowDomManager {
 
   /**
    * 切换弹出面板显示隐藏状态
-   * 如果当前已经可见，则向内层组件派发一个开关指令事件让其优雅淡出；否则直接执行 DOM 挂载显示
+   * 如果当前已经可见，则透過內部通道通知内层组件切換（網頁碰不到這個通道）；否则直接执行 DOM 挂载显示
    * @param {object} [props] - 可选的属性更新
    */
   toggle(props) {
     if (this.isVisible) {
-      document.dispatchEvent(
-        new CustomEvent(EVENT_KISS_INNER, {
-          detail: { action: MSG_POPUP_TOGGLE },
-        })
-      );
+      publishInnerAction({ action: MSG_POPUP_TOGGLE });
     } else {
       this.show(props || this._props);
     }

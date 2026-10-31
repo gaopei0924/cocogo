@@ -1,7 +1,8 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import useTranboxShortcuts from "./useTranboxShortcuts";
-import { EVENT_KISS_INNER, MSG_OPEN_TRANBOX } from "../config";
+import { MSG_OPEN_TRANBOX } from "../config";
+import { publishInnerAction } from "../libs/innerChannel";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -14,7 +15,6 @@ jest.mock("../libs/log", () => ({
 }));
 
 jest.mock("../config", () => ({
-  EVENT_KISS_INNER: "kiss-inner",
   MSG_OPEN_TRANBOX: "open-tranbox",
 }));
 
@@ -57,11 +57,18 @@ function renderShortcuts(props) {
 
 function dispatchOpenTranbox(args) {
   act(() => {
-    document.dispatchEvent(
-      new CustomEvent(EVENT_KISS_INNER, {
-        detail: { action: MSG_OPEN_TRANBOX, args },
-      })
-    );
+    publishInnerAction({ action: MSG_OPEN_TRANBOX, args });
+  });
+}
+
+// 網頁腳本能做到的事：在 document／window 上派送同名的 DOM 事件
+function dispatchForgedPageEvent(args) {
+  const detail = { action: MSG_OPEN_TRANBOX, args };
+  act(() => {
+    ["cocogo_inner", "kiss-inner"].forEach((type) => {
+      document.dispatchEvent(new CustomEvent(type, { detail }));
+      window.dispatchEvent(new CustomEvent(type, { detail }));
+    });
   });
 }
 
@@ -118,5 +125,40 @@ describe("useTranboxShortcuts", () => {
 
     expect(setShowBox).toHaveBeenCalledWith(false);
     view.unmount();
+  });
+
+  test("a page-dispatched DOM event cannot open the box or translate text", () => {
+    const handleOpenTranbox = jest.fn();
+    const handleToggleTranbox = jest.fn();
+    const setShowBox = jest.fn();
+    const view = renderShortcuts({
+      showBox: false,
+      setShowBox,
+      handleOpenTranbox,
+      handleToggleTranbox,
+    });
+
+    dispatchForgedPageEvent({ text: "spend the user's API quota" });
+    dispatchForgedPageEvent();
+
+    expect(handleOpenTranbox).not.toHaveBeenCalled();
+    expect(handleToggleTranbox).not.toHaveBeenCalled();
+    expect(setShowBox).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  test("stops listening after unmount", () => {
+    const handleOpenTranbox = jest.fn();
+    const view = renderShortcuts({
+      showBox: false,
+      setShowBox: jest.fn(),
+      handleOpenTranbox,
+      handleToggleTranbox: jest.fn(),
+    });
+
+    view.unmount();
+    dispatchOpenTranbox({ text: "hello" });
+
+    expect(handleOpenTranbox).not.toHaveBeenCalled();
   });
 });

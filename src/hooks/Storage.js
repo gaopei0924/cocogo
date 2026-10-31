@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { storage } from "../libs/storage";
 import { kissLog } from "../libs/log";
-import { syncData } from "../libs/sync";
+// 本檔會被打包進 content.js，經由 syncPolyfill 同步，不直接 import sync.js（會連同 webdav 打包）
+import { syncDataPolyfill } from "../libs/syncPolyfill";
 import { useDebouncedCallback } from "./DebouncedCallback";
 import { isOptions } from "../libs/browser";
 
@@ -84,7 +85,7 @@ export function useStorage(key, defaultVal = null, syncKey = "") {
   // 远端同步处理器
   const runSync = useCallback(async (keyToSync, valueToSync) => {
     try {
-      const res = await syncData(keyToSync, valueToSync);
+      const res = await syncDataPolyfill(keyToSync, valueToSync);
       if (res?.isNew) {
         setData(res.value);
       }

@@ -10,6 +10,7 @@ import { handlePing, injectScript } from "./libs/gm";
 import { matchRule } from "./libs/rules";
 import { trySyncAllSubRules } from "./libs/subRules";
 import { isInBlacklist } from "./libs/blacklist";
+import { isPdfContentType, isTranslatableContentType } from "./libs/documentType";
 import { runSubtitle } from "./subtitle/subtitle";
 import { logger } from "./libs/log";
 import { injectInlineJs } from "./libs/injector";
@@ -244,8 +245,11 @@ export async function run(isUserscript = false) {
         return;
       }
 
-      // 0. 执行核心数据迁移 (针对油猴等无后台更新事件的场景)
-      const { runDataMigration } = await import("./libs/storage");
+      // 0. 油猴沒有安裝與更新事件：第一次執行時補寫新安裝預設，再执行核心数据迁移
+      const { runDataMigration, tryInitFirstRunRules } = await import(
+        "./libs/storage"
+      );
+      await tryInitFirstRunRules();
       await runDataMigration();
     }
 
@@ -257,12 +261,8 @@ export async function run(isUserscript = false) {
 
     // 3. 页面类型拦截：若是 PDF / 图片 / 音视频等非 HTML 或纯文本媒体页面，则终止执行，避免注入多余 DOM
     const contentType = document?.contentType?.toLowerCase() || "";
-    const isPdfDocument = contentType.includes("application/pdf");
-    if (
-      !contentType.includes("text") &&
-      !contentType.includes("html") &&
-      !isPdfDocument
-    ) {
+    const isPdfDocument = isPdfContentType(contentType);
+    if (!isTranslatableContentType(contentType)) {
       logger.info("Skip running in document content type: ", contentType);
       return;
     }

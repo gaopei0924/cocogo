@@ -14,6 +14,7 @@ import {
   SETTINGS_VERSION_V2,
   getSettingVersion,
   migrateSettingPromptsToV2,
+  normalizeTransApis,
 } from "../config";
 import { useStorage } from "./Storage";
 import { debounceSyncMeta } from "../libs/storage";
@@ -114,16 +115,45 @@ export function SettingProvider({ children, context }) {
     [updateSetting]
   );
 
+  // 讀取端一律套用模型遷移：Popup、Playground 等直接使用 transApis 的頁面，
+  // 在模型過了停用日、儲存尚未改寫前，也能拿到替代模型。
+  // 只依 transApis 重算，其他設定變動時遷移後的物件保持同一個引用（避免設定頁表單被重設）
+  const rawTransApis = setting?.transApis;
+  const normalizedTransApis = useMemo(
+    () => normalizeTransApis(rawTransApis),
+    [rawTransApis]
+  );
+  const normalizedSetting = useMemo(
+    () =>
+      !setting || normalizedTransApis === setting.transApis
+        ? setting
+        : { ...setting, transApis: normalizedTransApis },
+    [setting, normalizedTransApis]
+  );
+
+  // 設定頁負責把遷移結果寫回儲存，讓設定頁顯示的就是實際使用的模型
+  const needsTransApisWriteBack =
+    isOptionsPage && normalizedTransApis !== rawTransApis;
+  useEffect(() => {
+    if (!needsTransApisWriteBack) return;
+    update((currentSetting) => {
+      const transApis = normalizeTransApis(currentSetting?.transApis);
+      return transApis === currentSetting?.transApis
+        ? currentSetting
+        : { ...currentSetting, transApis };
+    });
+  }, [needsTransApisWriteBack, update]);
+
   // 缓存导出的 Context Value
   const value = useMemo(
     () => ({
       context,
-      setting,
+      setting: normalizedSetting,
       updateSetting,
       updateChild,
       reloadSetting: reload,
     }),
-    [context, setting, updateSetting, updateChild, reload]
+    [context, normalizedSetting, updateSetting, updateChild, reload]
   );
 
   // 如果仍处于 Storage 的初次异步加载状态，在配置页显示 Loading 组件，其他页面默认返回 null 防止白屏

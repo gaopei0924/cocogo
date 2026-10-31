@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { APP_CONSTS } from "../config";
+import { TRANBOX_RESULT_ATTR } from "../libs/tranboxResult";
 import useSelectionController from "./useSelectionController";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -16,8 +17,9 @@ function makeSelection(text, container, rectOverride) {
     right: 30,
     bottom: 40,
   };
+  const node = container?.firstChild || container;
   const range = {
-    commonAncestorContainer: container?.firstChild || container,
+    commonAncestorContainer: node,
     getBoundingClientRect: () => rect,
     getClientRects: () => [rect],
   };
@@ -25,9 +27,22 @@ function makeSelection(text, container, rectOverride) {
   return {
     isCollapsed: !text,
     rangeCount: text ? 1 : 0,
+    anchorNode: text ? node : null,
+    focusNode: text ? node : null,
     toString: () => text,
     getRangeAt: () => range,
   };
+}
+
+/**
+ * 在面板裡建立一個標成譯文閱讀區塊的元素（對應 TranCont 的譯文 Typography）。
+ */
+function createResultBlock(text, parent) {
+  const block = document.createElement("div");
+  block.setAttribute(TRANBOX_RESULT_ATTR, "");
+  block.textContent = text;
+  parent.appendChild(block);
+  return block;
 }
 
 function createParagraph(text, parent = document.body) {
@@ -527,6 +542,117 @@ describe("useSelectionController", () => {
 
     act(() => {
       controller.root.unmount();
+    });
+  });
+
+  describe("譯文閱讀區塊裡的選字（為了閱讀或複製）不當成新的劃詞", () => {
+    /**
+     * 先劃一段網頁文字並開啟翻譯框，再在框裡建立一個譯文閱讀區塊。
+     */
+    async function openBoxWithResult(controller) {
+      const pageParagraph = createParagraph("The library is open.");
+      const panel = createPanelTarget();
+      const result = createResultBlock("圖書館開著。", panel.wrapper);
+
+      Object.defineProperty(panel.shadow, "getSelection", {
+        configurable: true,
+        value: () => currentSelection,
+      });
+
+      currentSelection = makeSelection("library", pageParagraph);
+      await dispatchWindowMouseup();
+      act(() => {
+        controller.state.handleOpenTranbox();
+      });
+
+      return { ...panel, result };
+    }
+
+    const panelPath = ({ wrapper, shadow, host }, ...inner) => [
+      ...inner,
+      wrapper,
+      shadow,
+      host,
+      document.body,
+      document,
+      window,
+    ];
+
+    test("劃詞即翻譯模式下選取部分譯文，不會改掉正在翻譯的文字", async () => {
+      const controller = renderController({ triggerMode: "select" });
+      const panel = await openBoxWithResult(controller);
+      expect(controller.state.text).toBe("library");
+
+      currentSelection = makeSelection("圖書館", panel.result);
+      await dispatchPanelMouseup(panel.result, panelPath(panel, panel.result));
+
+      expect(controller.state.text).toBe("library");
+      expect(controller.state.textContext).toBe("The library is open.");
+      expect(controller.state.showBox).toBe(true);
+
+      act(() => {
+        controller.root.unmount();
+      });
+    });
+
+    test("拖曳選字超出譯文區塊才放開滑鼠，一樣不會改掉正在翻譯的文字", async () => {
+      const controller = renderController({ triggerMode: "select" });
+      const panel = await openBoxWithResult(controller);
+
+      // 選區起點在譯文裡，放開滑鼠的位置落在區塊下方的留白
+      currentSelection = makeSelection("圖書館開著。", panel.result);
+      await dispatchPanelMouseup(panel.wrapper, panelPath(panel));
+
+      expect(controller.state.text).toBe("library");
+
+      act(() => {
+        controller.root.unmount();
+      });
+    });
+
+    test("翻譯框跟著選區移動時，選取譯文不會讓框跳走", async () => {
+      const controller = renderController({ followSelection: true });
+      const panel = await openBoxWithResult(controller);
+      controller.setBoxPosition.mockClear();
+
+      currentSelection = makeSelection("圖書館", panel.result);
+      await dispatchPanelMouseup(panel.result, panelPath(panel, panel.result));
+
+      expect(controller.setBoxPosition).not.toHaveBeenCalled();
+
+      act(() => {
+        controller.root.unmount();
+      });
+    });
+
+    test("點擊翻譯按鈕模式下選取譯文，不會冒出翻譯按鈕", async () => {
+      const controller = renderController();
+      const panel = await openBoxWithResult(controller);
+
+      currentSelection = makeSelection("圖書館", panel.result);
+      await dispatchPanelMouseup(panel.result, panelPath(panel, panel.result));
+
+      expect(controller.state.showBtn).toBe(false);
+      expect(controller.state.selectedText).toBe("library");
+
+      act(() => {
+        controller.root.unmount();
+      });
+    });
+
+    test("另外開啟「翻譯框內單擊翻譯」時，選取譯文仍會觸發翻譯", async () => {
+      const controller = renderController({ tranboxInteractMode: "click" });
+      const panel = await openBoxWithResult(controller);
+
+      currentSelection = makeSelection("圖書館", panel.result);
+      await dispatchPanelMouseup(panel.result, panelPath(panel, panel.result));
+
+      expect(controller.state.text).toBe("圖書館");
+      expect(controller.state.textContext).toBe("圖書館開著。");
+
+      act(() => {
+        controller.root.unmount();
+      });
     });
   });
 });

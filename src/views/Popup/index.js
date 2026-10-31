@@ -1,11 +1,9 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import Box from "@mui/material/Box";
-import Stack from "@mui/material/Stack";
-import Button from "@mui/material/Button";
-import { sendBgMsg, sendTabMsg } from "../../libs/msg";
-import { browser } from "../../libs/browser";
-import { useI18n } from "../../hooks/I18n";
 import Divider from "@mui/material/Divider";
+import { sendBgMsg, sendTabMsg, getCurTab } from "../../libs/msg";
+import { browser } from "../../libs/browser";
+import { useDocumentLang } from "../../hooks/I18n";
 import Header from "./Header";
 import {
   MSG_OPEN_SEPARATE_WINDOW,
@@ -14,8 +12,106 @@ import {
 } from "../../config";
 import { kissLog } from "../../libs/log";
 import PopupCont from "./PopupCont";
+import PopupFooter from "./PopupFooter";
+import { PopupLoading, PopupUnavailable } from "./PopupStates";
+import {
+  POPUP_STATUS,
+  canCheckFileAccess,
+  getUnavailableReason,
+  isRuleResponse,
+  needsFileAccessHint,
+  shouldProbeDocument,
+} from "./popupStatus";
+import { useBlacklistRemoval } from "./useBlacklistRemoval";
 import TranForm from "../Selection/TranForm";
 import { useSetting } from "../../hooks/Setting";
+
+// 本頁設定維持原寬度；文字翻譯分頁一列有三個下拉選單，放寬一點才看得清楚選了什麼
+const POPUP_WIDTH = 360;
+const TRANTAB_WIDTH = 480;
+
+/**
+ * 向目前分頁的內容腳本查詢規則；失敗時記錄並回傳 undefined。
+ */
+async function queryTabRule() {
+  try {
+    return await sendTabMsg(MSG_TRANS_GETRULE);
+  } catch (err) {
+    kissLog("query rule", err);
+    return undefined;
+  }
+}
+
+/**
+ * 取得目前分頁（網址與 id）；失敗時回傳 null。
+ */
+async function queryCurrentTab() {
+  try {
+    return (await getCurTab()) || null;
+  } catch (err) {
+    kissLog("query current tab", err);
+    return null;
+  }
+}
+
+/**
+ * 查詢「允許存取檔案網址」是否開啟；不支援或無法信任結果的瀏覽器回傳 undefined。
+ */
+async function queryFileAccess() {
+  const extensionApi = browser?.extension;
+  if (
+    !canCheckFileAccess(process.env.REACT_APP_CLIENT) ||
+    typeof extensionApi?.isAllowedFileSchemeAccess !== "function"
+  ) {
+    return undefined;
+  }
+  try {
+    // 以方法呼叫，原生 browser 物件拆開來呼叫會丟 Illegal invocation
+    return Boolean(await extensionApi.isAllowedFileSchemeAccess());
+  } catch (err) {
+    kissLog("query file access", err);
+    return undefined;
+  }
+}
+
+/**
+ * 在分頁裡讀 document.contentType，分辨「還沒重新整理」與「根本不是網頁」。
+ * 讀不到（錯誤頁、被政策封鎖等）時回傳 undefined，交給網址判斷。
+ */
+async function probeDocumentType(tab) {
+  const scripting = browser?.scripting;
+  if (
+    !tab?.id ||
+    typeof scripting?.executeScript !== "function" ||
+    !shouldProbeDocument(tab.url)
+  ) {
+    return undefined;
+  }
+  try {
+    const results = await scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => document.contentType,
+    });
+    const result = Array.isArray(results) ? results[0]?.result : undefined;
+    return typeof result === "string" ? result : undefined;
+  } catch (err) {
+    kissLog("probe document type", err);
+    return undefined;
+  }
+}
+
+/**
+ * 聯絡不到內容腳本時，收集判斷原因需要的資訊。
+ *
+ * @returns {Promise<{ fileAccessAllowed?: boolean, contentType?: string }>}
+ */
+async function diagnoseTab(tab) {
+  const [fileAccessAllowed, contentType] = await Promise.all([
+    queryFileAccess(),
+    probeDocumentType(tab),
+  ]);
+  return { fileAccessAllowed, contentType };
+}
 
 /**
  * 文本翻译面板组件 (用于直接在 Popup 中输入文本进行翻译)
@@ -25,7 +121,6 @@ function Trantab() {
   // 获取全局设置
   const { setting } = useSetting();
 
-  // REVIEW: 如果在异步加载未完成或出现异常时 setting 仍为 null / undefined，此处直接解构 setting 将导致 TypeError 崩溃。建议对 setting 进行判空保护，例如：const { tranboxSetting = {}, transApis = [], langDetector = {} } = setting || {};
   const {
     tranboxSetting: {
       enDict,
@@ -36,12 +131,12 @@ function Trantab() {
       toLang2,
       aiDictApiSlug,
       aiDictPromptSlug,
-    },
+    } = {},
     transApis,
     langDetector,
     prompts,
     subtitleSetting,
-  } = setting;
+  } = setting || {};
   const resolvedTransApis = useMemo(
     () => resolveApiPromptList(transApis, prompts, subtitleSetting),
     [prompts, subtitleSetting, transApis]
@@ -53,7 +148,7 @@ function Trantab() {
       <TranForm
         text={text}
         setText={setText}
-        apiSlugs={apiSlugs}
+        apiSlugs={apiSlugs || []}
         fromLang={fromLang}
         toLang={toLang}
         toLang2={toLang2}
@@ -71,10 +166,61 @@ function Trantab() {
 }
 
 /**
+ * 本頁無法使用時的內容：空狀態說明加上頁尾連結。
+ */
+function UnavailableView({ tab, diagnosis, onTextTranslate, onOpenSetting }) {
+  const { setting: contextSetting } = useSetting();
+  const tabUrl = tab?.url || "";
+  const { fileAccessAllowed, contentType } = diagnosis || {};
+  const reason = getUnavailableReason({
+    url: tabUrl,
+    blacklist: contextSetting?.blacklist,
+    contentType,
+    fileAccessAllowed,
+  });
+  const fileAccessHint = needsFileAccessHint({ url: tabUrl, fileAccessAllowed });
+  const blacklistRemoval = useBlacklistRemoval(tabUrl);
+
+  const handleReload = useCallback(async () => {
+    try {
+      await browser.tabs.reload(tab?.id);
+      window.close();
+    } catch (err) {
+      kissLog("reload tab", err);
+    }
+  }, [tab?.id]);
+
+  return (
+    <>
+      <PopupUnavailable
+        reason={reason}
+        fileAccessHint={fileAccessHint}
+        blacklist={{
+          ...blacklistRemoval.state,
+          onRemove: blacklistRemoval.request,
+          onConfirm: blacklistRemoval.confirm,
+          onCancel: blacklistRemoval.cancel,
+        }}
+        onTextTranslate={onTextTranslate}
+        onReload={handleReload}
+      />
+      <Box sx={{ px: 2, pb: 1 }}>
+        <PopupFooter onOpenSetting={onOpenSetting} />
+      </Box>
+    </>
+  );
+}
+
+/**
  * Popup 浮窗页面主入口组件
  */
 export default function Popup() {
-  const i18n = useI18n();
+  useDocumentLang();
+  // 讀取狀態：loading（等待內容腳本回應）→ ready 或 unavailable
+  const [status, setStatus] = useState(POPUP_STATUS.LOADING);
+  // 目前分頁與診斷結果（只在無法使用時用來判斷原因）
+  const [tab, setTab] = useState(null);
+  const [diagnosis, setDiagnosis] = useState(null);
   // 当前网页的翻译规则设置
   const [rule, setRule] = useState(null);
   // 全局通用设置
@@ -82,38 +228,53 @@ export default function Popup() {
   // 是否展示文本翻译输入框面板 (为 true 时显示文本翻译，为 false 时显示网页设置)
   const [showTrantab, setShowTrantab] = useState(false);
   // 是否以独立翻译窗口的模式运行 (通过 URL Hash #tranbox 识别)
-  const [isSeparate, setIsSeparate] = useState(false);
+  const [isSeparate] = useState(
+    () => window.location.hash.slice(1) === "tranbox"
+  );
 
   // 跳转到浏览器插件的设置选项页面
   const handleOpenSetting = useCallback(() => {
     browser?.runtime.openOptionsPage();
   }, []);
 
-  // 页面挂载时：获取当前网页的规则和全局配置，并检测是否是独立窗口
+  // 页面挂载时：获取当前网页的规则和全局配置
   useEffect(() => {
-    (async () => {
-      try {
-        const cleanHash = window.location.hash.slice(1);
-        if (cleanHash === "tranbox") {
-          setIsSeparate(true);
-          return;
-        }
+    if (isSeparate) {
+      return undefined;
+    }
 
-        // 向当前活动的标签页请求该网址的翻译规则及全局配置信息
-        const res = await sendTabMsg(MSG_TRANS_GETRULE);
-        if (res && !res.error) {
-          setRule(res.rule);
-          setSetting(res.setting);
-        }
-      } catch (err) {
-        kissLog("query rule", err);
+    let cancelled = false;
+    (async () => {
+      const res = await queryTabRule();
+      if (cancelled) return;
+
+      if (isRuleResponse(res)) {
+        setRule(res.rule);
+        setSetting(res.setting);
+        setStatus(POPUP_STATUS.READY);
+        return;
       }
+
+      const curTab = await queryCurrentTab();
+      const curDiagnosis = await diagnoseTab(curTab);
+      if (cancelled) return;
+      setTab(curTab);
+      setDiagnosis(curDiagnosis);
+      setStatus(POPUP_STATUS.UNAVAILABLE);
     })();
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isSeparate]);
 
   // 切换“网页翻译配置”与“输入翻译面板”两个标签页
   const toggleTab = useCallback(() => {
     setShowTrantab((pre) => !pre);
+  }, []);
+
+  const showTextTranslate = useCallback(() => {
+    setShowTrantab(true);
   }, []);
 
   // 请求后台 Background 在独立的无边框小窗口中打开当前翻译页面，并关闭当前 Popup
@@ -131,59 +292,45 @@ export default function Popup() {
     );
   }
 
+  const renderContent = () => {
+    if (showTrantab) {
+      return <Trantab />;
+    }
+    if (status === POPUP_STATUS.LOADING) {
+      return <PopupLoading />;
+    }
+    if (status === POPUP_STATUS.UNAVAILABLE) {
+      return (
+        <UnavailableView
+          tab={tab}
+          diagnosis={diagnosis}
+          onTextTranslate={showTextTranslate}
+          onOpenSetting={handleOpenSetting}
+        />
+      );
+    }
+    return (
+      <PopupCont
+        rule={rule}
+        setting={setting}
+        setRule={setRule}
+        setSetting={setSetting}
+        handleOpenSetting={handleOpenSetting}
+      />
+    );
+  };
+
   return (
-    <Box width={360}>
+    <Box width={showTrantab ? TRANTAB_WIDTH : POPUP_WIDTH}>
       {/* 头部组件 */}
-      <Header toggleTab={toggleTab} openSeparateWindow={openSeparateWindow} />
+      <Header
+        toggleTab={toggleTab}
+        openSeparateWindow={openSeparateWindow}
+        trantabActive={showTrantab}
+      />
       <Divider />
       {/* 内容区域 (可垂直滚动) */}
-      <Box sx={{ overflowY: "auto", maxHeight: 500 }}>
-        {showTrantab ? (
-          <Trantab />
-        ) : rule ? (
-          <PopupCont
-            rule={rule}
-            setting={setting}
-            setRule={setRule}
-            setSetting={setSetting}
-            handleOpenSetting={handleOpenSetting}
-          />
-        ) : (
-          /* 如果当前网页规则未成功获取 (例如在扩展禁用的标签页上)，显示备用的支持页脚 */
-          <Stack
-            sx={{ p: 2 }}
-            direction="row"
-            justifyContent="space-between"
-            alignItems="center"
-          >
-            <Button
-              variant="text"
-              onClick={() => {
-                window.open(
-                  "https://chromewebstore.google.com/detail/kiss-translator/bdiifdefkgmcblbcghdlonllpjhhjgof/reviews",
-                  "_blank"
-                );
-              }}
-            >
-              {i18n("comment_support")}
-            </Button>
-            <Button
-              variant="text"
-              onClick={() => {
-                window.open(
-                  "https://github.com/gaopei0924/cocogo-rules#support",
-                  "_blank"
-                );
-              }}
-            >
-              {i18n("appreciate_support")}
-            </Button>
-            <Button variant="text" onClick={handleOpenSetting}>
-              {i18n("setting")}
-            </Button>
-          </Stack>
-        )}
-      </Box>
+      <Box sx={{ overflowY: "auto", maxHeight: 500 }}>{renderContent()}</Box>
     </Box>
   );
 }

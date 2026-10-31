@@ -19,7 +19,9 @@ export const KV_SALT_SYNC = "KISS-Translator-SYNC"; // 导出同步配置加密�
 export const KV_SALT_SHARE = "KISS-Translator-SHARE"; // 导出共享配置加密时的 Salt
 
 // --- 浏览器本地存储 (chrome.storage 或 localStorage) 的键名 ---
-export const STOKEY_MSAUTH = `${STORAGE_PREFIX}_msauth`; // 微软翻译授权 Token 缓存键名
+// 舊版微軟翻譯的授權 Token 快取鍵名。現在的微軟翻譯不取 token，程式已不讀寫它；
+// 舊使用者的儲存裡可能還留著這筆資料，保留鍵名以免日後被挪作他用
+export const STOKEY_MSAUTH = `${STORAGE_PREFIX}_msauth`;
 export const STOKEY_BDAUTH = `${STORAGE_PREFIX}_bdauth`; // 百度翻译授权 Token 缓存键名
 export const STOKEY_SETTING_OLD = `${STORAGE_PREFIX}_setting`; // 旧版全局配置的缓存键名
 export const STOKEY_RULES_OLD = `${STORAGE_PREFIX}_rules`; // 旧版网页规则的缓存键名

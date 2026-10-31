@@ -50,7 +50,6 @@ import {
   INPUT_PLACE_CONTEXT,
   THINKING_PARAM_MAP,
 } from "../config";
-import { msAuth } from "../libs/auth";
 import { genDeeplFree } from "./deepl";
 import { genBaidu } from "./baidu";
 import { interpreter } from "../libs/interpreter";
@@ -70,14 +69,66 @@ import {
   detectStreamFormat,
   getStreamDelta,
 } from "../libs/stream";
+import { createSubtitleIndexAligner } from "../libs/subtitleIndexAlign";
 import { kissLog } from "../libs/log";
 import { fetchData, fetchStream } from "../libs/fetch";
+import {
+  GEMINI_LEGACY_THINKING,
+  clampClaudeEffort,
+  clampGeminiCompatEffort,
+  clampGeminiLevel,
+  clampOpenAIEffort,
+  claudeSupportsAdaptiveThinking,
+  claudeThinkingBudget,
+  claudeThinkingOff,
+  geminiThinkingBudget,
+  geminiRetryWithoutThinkingHelps,
+  geminiThinkingFloor,
+  isGptOss,
+  isOpenAIReasoningModel,
+  openAIAcceptsTemperature,
+  openAIReasoningOff,
+  openRouterReasoningOff,
+  rejectsClaudeTemperature,
+  splitVendorModel,
+  usesGeminiThinkingBudget,
+} from "./modelParams";
 import { getMsgHistory } from "./history";
 import { parseBilingualVtt } from "../subtitle/vtt";
 import { getDocInfo } from "../libs/docInfo";
+import { toFriendlyApiError } from "./apiErrors";
 
 const keyMap = new Map();
 const urlMap = new Map();
+
+/**
+ * 等待請求完成；失敗時把「模型已停用」這類錯誤轉成可操作的提示，其餘錯誤原樣丟出。
+ *
+ * @param {Promise<*>} request 請求 Promise
+ * @param {Object} apiSetting 本次使用的翻譯服務設定
+ * @returns {Promise<*>} 請求結果
+ */
+const withFriendlyApiError = async (request, apiSetting) => {
+  try {
+    return await request;
+  } catch (err) {
+    throw await toFriendlyApiError(err, apiSetting);
+  }
+};
+
+/**
+ * 串流失敗時判斷要不要改走非串流：模型已停用時重送只會得到同樣的錯誤，直接丟出提示。
+ *
+ * @param {Error} err 串流錯誤
+ * @param {Object} apiSetting 本次使用的翻譯服務設定
+ * @returns {Promise<void>} 可以降級時正常結束
+ */
+const throwIfModelUnavailable = async (err, apiSetting) => {
+  const friendly = await toFriendlyApiError(err, apiSetting);
+  if (friendly !== err) {
+    throw friendly;
+  }
+};
 
 // 轮询key/url
 // 轮询 Key / URL 负载均衡。
@@ -305,7 +356,18 @@ const geminiText = (parts) =>
         .join("")
     : "";
 
+// Claude 開啟思考時第一個 content 區塊是 thinking，譯文在 type 為 text 的區塊
+const claudeText = (content) =>
+  Array.isArray(content)
+    ? content
+        .filter((block) => block?.type === "text" && block.text)
+        .map((block) => block.text)
+        .join("")
+    : "";
+
 const parseIndexSubtitleRes = (raw, events) => {
+  // 对齐器只建一次词表：buildResult 在截断修复兜底时可能执行两次。
+  const aligner = createSubtitleIndexAligner(events);
   const buildResult = (data) => {
     if (!Array.isArray(data) || !data.length) return null;
     const result = [];
@@ -315,11 +377,14 @@ const parseIndexSubtitleRes = (raw, events) => {
       if (!Number.isInteger(s) || !Number.isInteger(e)) continue;
       const startIdx = Math.max(0, Math.min(s, events.length - 1));
       const endIdx = Math.max(startIdx, Math.min(e, events.length - 1));
+      const text = String(seg.o ?? seg.original ?? "");
+      const fixed = aligner.realign(s, e, text);
       result.push({
-        start: events[startIdx].start,
-        end: events[endIdx].end,
-        text: String(seg.o ?? seg.original ?? ""),
+        start: events[fixed?.startIdx ?? startIdx].start,
+        end: events[fixed?.endIdx ?? endIdx].end,
+        text,
         translation: String(seg.t ?? seg.translation ?? ""),
+        // _si/_ei 保留模型原始索引：去重键与尾句重试语义依赖它们。
         _si: s,
         _ei: e,
       });
@@ -382,7 +447,10 @@ const siliconflowEffortMap = {
  * 注入推理模式（Thinking）的专用控制参数。
  * 针对 DeepSeek, 阿里百炼, 硅基流动, Cerebras, OpenRouter 各大模型厂商繁杂的推理链配置参数进行统一映射注入。
  */
-const injectThinking = (body, { apiType, thinkingMode, thinkingEffort }) => {
+const injectThinking = (
+  body,
+  { apiType, model, thinkingMode, thinkingEffort }
+) => {
   if (thinkingMode === "auto") return; // 留空由模型网关自动决定
 
   const param = THINKING_PARAM_MAP[apiType];
@@ -412,21 +480,42 @@ const injectThinking = (body, { apiType, thinkingMode, thinkingEffort }) => {
       break;
     case "cerebras":
       if (thinkingMode === "disabled") {
-        body.reasoning_effort = "none";
+        body.reasoning_effort = isGptOss(model) ? "low" : "none";
       } else if (hasEffort) {
         body.reasoning_effort = thinkingEffort;
       }
       break;
     case "openai":
       if (thinkingMode === "disabled") {
-        body.reasoning_effort = "none";
+        const off = openAIReasoningOff(model);
+        if (off) {
+          body.reasoning_effort = off;
+        }
       } else if (thinkingMode === "enabled" && hasEffort) {
-        body.reasoning_effort = thinkingEffort;
+        body.reasoning_effort = clampOpenAIEffort(model, thinkingEffort);
       }
       break;
+    case "gemini2": {
+      const floor = geminiThinkingFloor(model);
+      if (thinkingMode === "disabled") {
+        if (floor === GEMINI_LEGACY_THINKING) {
+          body.reasoning_effort = "none";
+        } else if (floor) {
+          body.reasoning_effort = floor;
+        }
+      } else if (thinkingMode === "enabled" && hasEffort) {
+        body.reasoning_effort = clampGeminiCompatEffort(model, thinkingEffort);
+      }
+      break;
+    }
     case "openrouter":
-      if (hasEffort) {
+      if (thinkingMode === "enabled" && hasEffort) {
         body.reasoning = { effort: thinkingEffort };
+      } else if (thinkingMode === "disabled") {
+        const off = openRouterReasoningOff(model);
+        if (off) {
+          body.reasoning = { effort: off };
+        }
       }
       break;
     default:
@@ -465,20 +554,24 @@ const genGoogle2 = ({ texts, from, to, url, key }) => {
   return { url, body, headers };
 };
 
-const genMicrosoft = ({ texts, from, to, token }) => {
+// Edge 瀏覽器內部使用的公開端點（移植上游 #992）：不需取 token，body 是純字串陣列。
+// 舊的 /translate/auth 取 token 路由已回 404；這是沒有官方文件的端點，日後仍可能變動。
+const MICROSOFT_EDGE_TRANSLATE_URL =
+  "https://edge.microsoft.com/translate/translatetext";
+
+const genMicrosoft = ({ texts, from, to }) => {
   const params = queryString.stringify({
-    from,
+    // from 留空代表交給微軟自動偵測來源語言
+    from: from || "",
     to,
-    "api-version": "3.0",
+    isEnterpriseClient: false,
   });
-  const url = `https://api-edge.cognitive.microsofttranslator.com/translate?${params}`;
+  const url = `${MICROSOFT_EDGE_TRANSLATE_URL}?${params}`;
   const headers = {
     "Content-type": "application/json",
-    Authorization: `Bearer ${token}`,
   };
-  const body = texts.map((text) => ({ Text: text }));
 
-  return { url, body, headers };
+  return { url, body: texts, headers };
 };
 
 const genAzureAI = ({ texts, from, to, url, key, region }) => {
@@ -501,7 +594,8 @@ const genDeepl = ({ texts, from, to, url, key }) => {
   const body = {
     text: texts,
     target_lang: to,
-    source_lang: from,
+    // DeepL 的 source_lang 不分繁簡，只接受 ZH
+    source_lang: from?.startsWith("ZH-") ? "ZH" : from,
     // split_sentences: "0",
   };
   const headers = {
@@ -564,7 +658,8 @@ const genVolcengine = ({ texts, from, to }) => {
     text: texts.join(" "),
   };
 
-  const url = "https://translate.volcengine.com/crx/translate/v1";
+  // 不帶結尾斜線會先 307 轉址到這個網址，直接打最終網址省一次往返
+  const url = "https://translate.volcengine.com/crx/translate/v1/";
   const headers = {
     "Content-type": "application/json",
   };
@@ -605,7 +700,15 @@ const genOpenAI = ({
     stream: useStream,
   };
 
-  injectThinking(body, { apiType, thinkingMode, thinkingEffort });
+  injectThinking(body, { apiType, model, thinkingMode, thinkingEffort });
+
+  // OpenAI 推理型號只有在推理關閉（none）時才接受自訂 temperature
+  if (
+    THINKING_PARAM_MAP[apiType]?.type === "openai" &&
+    !openAIAcceptsTemperature(model, body.reasoning_effort)
+  ) {
+    delete body.temperature;
+  }
 
   const headers = {
     "Content-type": "application/json",
@@ -657,10 +760,17 @@ const genGemini = ({
   };
 
   if (thinkingMode === "disabled") {
-    body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    const floor = geminiThinkingFloor(model);
+    if (floor === GEMINI_LEGACY_THINKING) {
+      body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    } else if (floor) {
+      body.generationConfig.thinkingConfig = { thinkingLevel: floor };
+    }
   } else if (thinkingMode && thinkingMode !== "auto") {
     if (thinkingEffort && thinkingEffort !== "_default") {
-      body.generationConfig.thinkingConfig = { thinkingLevel: thinkingEffort };
+      body.generationConfig.thinkingConfig = usesGeminiThinkingBudget(model)
+        ? { thinkingBudget: geminiThinkingBudget(thinkingEffort) }
+        : { thinkingLevel: clampGeminiLevel(model, thinkingEffort) };
     }
   }
 
@@ -725,7 +835,7 @@ const genGemini2 = ({
     stream: useStream,
   };
 
-  injectThinking(body, { apiType, thinkingMode, thinkingEffort });
+  injectThinking(body, { apiType, model, thinkingMode, thinkingEffort });
 
   const headers = {
     "Content-type": "application/json",
@@ -761,13 +871,32 @@ const genClaude = ({
     stream: useStream,
   };
 
-  if (thinkingMode && thinkingMode !== "auto") {
-    if (thinkingMode === "enabled") {
+  const hasEffort = thinkingEffort && thinkingEffort !== "_default";
+  if (thinkingMode === "enabled") {
+    if (claudeSupportsAdaptiveThinking(model)) {
       body.thinking = { type: "adaptive" };
-      if (thinkingEffort && thinkingEffort !== "_default") {
-        body.output_config = { effort: thinkingEffort };
+      if (hasEffort) {
+        body.output_config = { effort: clampClaudeEffort(model, thinkingEffort) };
+      }
+    } else {
+      // 4.5 以前的型號只支援固定額度的思考，也不支援 effort
+      const budget = claudeThinkingBudget(thinkingEffort, maxTokens);
+      if (budget) {
+        body.thinking = { type: "enabled", budget_tokens: budget };
       }
     }
+  } else if (thinkingMode === "disabled") {
+    const off = claudeThinkingOff(model);
+    if (off) {
+      body.thinking = off;
+    }
+  }
+
+  // 思考開啟時，以及 Opus 4.7 起與 5.x 型號，Claude 只接受預設 temperature
+  const thinkingOn =
+    body.thinking?.type === "adaptive" || body.thinking?.type === "enabled";
+  if (thinkingOn || rejectsClaudeTemperature(model)) {
+    delete body.temperature;
   }
 
   const headers = {
@@ -814,9 +943,23 @@ const genOpenRouter = ({
 
   injectThinking(body, {
     apiType: OPT_TRANS_OPENROUTER,
+    model,
     thinkingMode,
     thinkingEffort,
   });
+
+  // OpenRouter 上的 OpenAI 推理型號不支援 temperature；
+  // Claude 4.7+ / 5.x 一律不能送，舊版 Claude 在開啟推理時也不能送
+  const { vendor, name: upstreamModel } = splitVendorModel(model);
+  const claudeReasoningOn =
+    !!body.reasoning?.effort && body.reasoning.effort !== "none";
+  if (
+    (vendor === "openai" && isOpenAIReasoningModel(upstreamModel)) ||
+    (vendor === "anthropic" &&
+      (claudeReasoningOn || rejectsClaudeTemperature(upstreamModel)))
+  ) {
+    delete body.temperature;
+  }
 
   const headers = {
     "Content-type": "application/json",
@@ -859,6 +1002,7 @@ const genOllama = ({
 
   injectThinking(body, {
     apiType: OPT_TRANS_OLLAMA,
+    model,
     thinkingMode,
     thinkingEffort,
   });
@@ -1241,14 +1385,14 @@ export const parseTransRes = async (
       }
       return parseAIRes(geminiText(modelMsg?.parts), useBatchFetch);
     case OPT_TRANS_CLAUDE:
-      modelMsg = { role: res?.role, content: res?.content?.text };
+      modelMsg = { role: res?.role, content: claudeText(res?.content) };
       if (history && userMsg && modelMsg) {
         history.add(userMsg, {
           role: modelMsg.role,
           content: modelMsg.content,
         });
       }
-      return parseAIRes(res?.content?.[0]?.text ?? "", useBatchFetch);
+      return parseAIRes(claudeText(res?.content), useBatchFetch);
     case OPT_TRANS_CLOUDFLAREAI:
       return [[res?.result?.translated_text]];
     case OPT_TRANS_OLLAMA:
@@ -1307,7 +1451,7 @@ function parseDictRes(res, apiType) {
     case OPT_TRANS_GEMINI:
       return geminiText(res?.candidates?.[0]?.content?.parts);
     case OPT_TRANS_CLAUDE:
-      return res?.content?.[0]?.text || "";
+      return claudeText(res?.content);
     case OPT_TRANS_CUSTOMIZE:
       if (typeof res === "string") return res;
       return res?.text || res?.result || "";
@@ -1428,6 +1572,7 @@ export const handleDict = async ({
       if (err?.name === "AbortError") {
         throw err;
       }
+      await throwIfModelUnavailable(err, apiSetting);
 
       kissLog("dictionary stream failed, fallback to non-stream", err);
     }
@@ -1447,14 +1592,17 @@ export const handleDict = async ({
       },
     });
 
-    const fallbackRes = await fetchData(fallbackInput, fallbackInit, {
-      useCache: false,
-      usePool: true,
-      fetchInterval,
-      fetchLimit,
-      httpTimeout,
-      signal,
-    });
+    const fallbackRes = await withFriendlyApiError(
+      fetchData(fallbackInput, fallbackInit, {
+        useCache: false,
+        usePool: true,
+        fetchInterval,
+        fetchLimit,
+        httpTimeout,
+        signal,
+      }),
+      apiSetting
+    );
     if (!fallbackRes) {
       throw new Error("dictionary got empty response");
     }
@@ -1467,14 +1615,17 @@ export const handleDict = async ({
     return fallbackMarkdown;
   }
 
-  const res = await fetchData(input, init, {
-    useCache: false,
-    usePool: true,
-    fetchInterval,
-    fetchLimit,
-    httpTimeout,
-    signal,
-  });
+  const res = await withFriendlyApiError(
+    fetchData(input, init, {
+      useCache: false,
+      usePool: true,
+      fetchInterval,
+      fetchLimit,
+      httpTimeout,
+      signal,
+    }),
+    apiSetting
+  );
   if (!res) {
     throw new Error("dictionary got empty response");
   }
@@ -1531,14 +1682,6 @@ export async function* handleTranslate(
 
   const enableStream = useStream && API_SPE_TYPES.stream.has(apiType);
 
-  let token = "";
-  if (apiType === OPT_TRANS_MICROSOFT) {
-    token = await msAuth();
-    if (!token) {
-      throw new Error("got msauth error");
-    }
-  }
-
   const getRequest = (requestUseStream) =>
     genTransReq({
       ...apiSetting,
@@ -1550,20 +1693,22 @@ export async function* handleTranslate(
       langMap,
       glossary,
       hisMsgs,
-      token,
       useStream: requestUseStream,
       docInfo,
     });
 
   const runNonStream = async function* (input, init, userMsg) {
-    const response = await fetchData(input, init, {
-      useCache: false,
-      usePool,
-      fetchInterval,
-      fetchLimit,
-      httpTimeout,
-      signal,
-    });
+    const response = await withFriendlyApiError(
+      fetchData(input, init, {
+        useCache: false,
+        usePool,
+        fetchInterval,
+        fetchLimit,
+        httpTimeout,
+        signal,
+      }),
+      apiSetting
+    );
     if (!response) {
       throw new Error("translate got empty response");
     }
@@ -1609,6 +1754,7 @@ export async function* handleTranslate(
       if (err?.name === "AbortError") {
         throw err;
       }
+      await throwIfModelUnavailable(err, apiSetting);
       kissLog("translate stream failed, fallback to non-stream", err);
     }
 
@@ -1675,6 +1821,17 @@ async function* handleTranslateStreamInternal(
             continue;
           }
 
+          // 中间态必须先于同一段的最终结果发出，避免较晚到达的 partial
+          // 回调覆盖已经完成的译文。
+          if (realtimeParser && streamRenderMode === "realtime") {
+            const items = realtimeParser.write(delta);
+            for (const { id, partialText, isComplete } of items) {
+              if (!isComplete) {
+                yield { id, partialText, isComplete: false };
+              }
+            }
+          }
+
           if (!formatDetected) {
             const { isJson, detected } = detectStreamFormat(fullContent);
             if (detected) {
@@ -1702,15 +1859,6 @@ async function* handleTranslateStreamInternal(
             )) {
               results[id] = translation;
               yield { id, result: translation };
-            }
-          }
-          // 实时渲染模式：yield 段落级中间态
-          if (realtimeParser && streamRenderMode === "realtime") {
-            const items = realtimeParser.write(delta);
-            for (const { id, partialText, isComplete } of items) {
-              if (!isComplete) {
-                yield { id, partialText, isComplete: false };
-              }
             }
           }
         }
@@ -1753,35 +1901,6 @@ async function* handleTranslateStreamInternal(
     }
   }
 }
-
-/**
- * Microsoft语言识别聚合及解析
- * @param {*} texts
- * @returns
- */
-export const handleMicrosoftLangdetect = async (texts = []) => {
-  const token = await msAuth();
-  const input =
-    "https://api-edge.cognitive.microsofttranslator.com/detect?api-version=3.0";
-  const init = {
-    headers: {
-      "Content-type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    method: "POST",
-    body: JSON.stringify(texts.map((text) => ({ Text: text }))),
-  };
-
-  const res = await fetchData(input, init, {
-    useCache: false,
-  });
-
-  if (Array.isArray(res)) {
-    return res.map((r) => r.language);
-  }
-
-  return [];
-};
 
 /**
  * 执行字幕断句与字幕翻译请求。
@@ -1844,6 +1963,7 @@ export const handleSubtitle = async ({
       if (err?.name === "AbortError") {
         throw err;
       }
+      await throwIfModelUnavailable(err, apiSetting);
       kissLog("subtitle stream failed, fallback to non-stream", err);
     }
 
@@ -1859,14 +1979,17 @@ export const handleSubtitle = async ({
     });
   }
 
-  const res = await fetchData(input, init, {
-    useCache: false,
-    usePool: true,
-    fetchInterval,
-    fetchLimit,
-    httpTimeout,
-    signal,
-  });
+  const res = await withFriendlyApiError(
+    fetchData(input, init, {
+      useCache: false,
+      usePool: true,
+      fetchInterval,
+      fetchLimit,
+      httpTimeout,
+      signal,
+    }),
+    apiSetting
+  );
   if (!res) {
     kissLog("subtitle got empty response");
     return [];
@@ -1888,9 +2011,11 @@ export const handleSubtitle = async ({
       return parseSTRes(res?.choices?.[0]?.message?.content ?? "", events);
     case OPT_TRANS_GEMINI: {
       const candidate = res?.candidates?.[0];
-      const { thinkingMode } = apiSetting;
+      const { thinkingMode, thinkingEffort, model } = apiSetting;
+      // 停用思考後送出的請求必須真的想得更少，否則重送只是多付一次錢
       const thinkingWasOn =
-        thinkingMode && thinkingMode !== "auto" && thinkingMode !== "disabled";
+        thinkingMode === "enabled" &&
+        geminiRetryWithoutThinkingHelps(model, thinkingEffort);
 
       // REVIEW: 本地 AI (Gemini Nano) 强大的降级容灾容错逻辑！
       // 字幕翻译时，如果开启了推理链 (Thinking)，可能会因推理产生大量额外 Token，
@@ -1927,7 +2052,7 @@ export const handleSubtitle = async ({
       return parseSTRes(geminiText(candidate?.content?.parts), events);
     }
     case OPT_TRANS_CLAUDE:
-      return parseSTRes(res?.content?.[0]?.text ?? "", events);
+      return parseSTRes(claudeText(res?.content), events);
     case OPT_TRANS_CUSTOMIZE:
       return res;
     default:
@@ -2092,13 +2217,13 @@ export const handleSummarize = async ({
     case OPT_TRANS_GEMINI:
       return geminiText(res?.candidates?.[0]?.content?.parts).trim() || "";
     case OPT_TRANS_CLAUDE:
-      return res?.content?.[0]?.text?.trim() || "";
+      return claudeText(res?.content).trim();
     case OPT_TRANS_CUSTOMIZE:
       if (typeof res === "string") return res.trim();
       return (
         res?.choices?.[0]?.message?.content?.trim() ||
         geminiText(res?.candidates?.[0]?.content?.parts).trim() ||
-        res?.content?.[0]?.text?.trim() ||
+        claudeText(res?.content).trim() ||
         ""
       );
     default:

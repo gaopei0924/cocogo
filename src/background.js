@@ -12,7 +12,6 @@ import {
   MSG_TRANSBOX_TOGGLE,
   MSG_CONTEXT_MENUS,
   MSG_COMMAND_SHORTCUTS,
-  MSG_INJECT_JS,
   MSG_INJECT_CSS,
   MSG_UPDATE_CSP,
   MSG_BUILTINAI_DETECT,
@@ -32,23 +31,35 @@ import {
   PORT_STREAM_FETCH,
   MSG_UPDATE_ICON,
   MSG_SHA256,
+  MSG_SYNC_RULES,
+  MSG_SYNC_DATA,
+  KV_SETTING_KEY,
+  KV_RULES_KEY,
+  KV_WORDS_KEY,
 } from "./config";
 import {
   getSettingWithDefault,
   tryInitDefaultData,
   runDataMigration,
+  migrateStoredTransApis,
 } from "./libs/storage";
-import { trySyncSettingAndRules } from "./libs/sync";
+import { trySyncSettingAndRules, trySyncRules, syncData } from "./libs/sync";
 import { fetchHandle, fetchStreamNative } from "./libs/fetch";
 import { tryClearCaches, getHttpCache, putHttpCache } from "./libs/cache";
 import { sendTabMsg } from "./libs/msg";
 import { trySyncAllSubRules } from "./libs/subRules";
 import { saveRule } from "./libs/rules";
 import { getCurTabId } from "./libs/msg";
-import { injectInlineJsBg, injectInternalCss } from "./libs/injector";
 import { kissLog, logger } from "./libs/log";
 import { chromeDetect, chromeTranslate } from "./libs/builtinAI";
 import { sha256 } from "./libs/utils";
+import { DEFAULT_UI_LANG, mapBrowserLangToUiLang } from "./libs/uiLanguage";
+import {
+  MAX_NETWORK_RULE_ENTRIES,
+  buildCspRules,
+  buildOriginRules,
+} from "./libs/networkRules";
+import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
 
 globalThis.__KISS_CONTEXT__ = "background";
 
@@ -81,34 +92,6 @@ async function updateIcon(isActive, tabId) {
 // declarativeNetRequest 动态规则的起始 ID 段，避免 ID 冲突
 const CSP_RULE_START_ID = 1;
 const ORI_RULE_START_ID = 10000;
-
-/**
- * 从一个 URL 或域名字符串中提取可注册域名 (registrable domain, 即 eTLD+1)。
- * 例如 "https://dict.youdao.com/xxx" -> "youdao.com"。
- * 用于 DNR 的 excludedInitiatorDomains，使其能匹配目标站点的所有子域名页面。
- * @param {string} input URL 或域名（可不带协议）
- * @returns {string} 可注册域名；解析失败时返回空字符串
- */
-function getRegistrableDomain(input) {
-  try {
-    const hostname = new URL(
-      /^[a-z]+:\/\//i.test(input) ? input : `https://${input}`
-    ).hostname;
-    const labels = hostname.split(".").filter(Boolean);
-    // 取最后两段作为可注册域名（足以覆盖有道等常见翻译源场景）
-    return labels.length <= 2 ? hostname : labels.slice(-2).join(".");
-  } catch (err) {
-    kissLog("getRegistrableDomain error", err);
-    return "";
-  }
-}
-// 需要从 HTTP 响应头中移除的 CSP (Content-Security-Policy) 键名，用以允许加载第三方翻译接口脚本/发送翻译请求
-const CSP_REMOVE_HEADERS = [
-  `content-security-policy`,
-  `content-security-policy-report-only`,
-  `x-webkit-csp`,
-  `x-content-security-policy`,
-];
 
 // 独立窗口 (TranBox 独立窗口模式) 的全局状态变量
 let separateWindowId = null; // 当前已打开窗口的 ID
@@ -312,105 +295,79 @@ async function addContextMenus(contextMenuType = 1) {
   }
 }
 
-/**
- * 动态更新浏览器的 CSP (Content Security Policy) 和跨域 Origin 修改策略。
- * 利用 Chrome MV3 declarativeNetRequest (DNR) 动态配置规则，
- * 实现“剥离第三方 CSP 限制”和“伪装 Origin 请求头以绕过跨域防护”的能力。
- * @param {Object} params
- * @param {Array<string>|string} params.csplist 需移除 CSP 响应头的域名规则列表
- * @param {Array<string>|string} params.orilist 需伪装 Origin 请求头的请求过滤列表
- */
-async function updateCspRules({ csplist, orilist }) {
-  try {
-    // 1. 获取当前所有已注册的动态 DNR 规则
-    const oldRules = await browser.declarativeNetRequest.getDynamicRules();
+// 記錄中每份名單最多列出幾個被略過的項目、每個項目最多幾個字元
+const MAX_LOGGED_ENTRIES = 20;
+const MAX_LOGGED_ENTRY_LENGTH = 100;
 
+const shortenEntry = (entry) =>
+  entry.length > MAX_LOGGED_ENTRY_LENGTH
+    ? `${entry.slice(0, MAX_LOGGED_ENTRY_LENGTH)}…`
+    : entry;
+
+/**
+ * 記錄名單中沒有套用的項目（格式不符、超過數量上限），使用者才查得到規則為什麼沒生效。
+ * @param {string} listName 設定欄位名稱（csplist / orilist）
+ * @param {{invalid: string[], overflow: string[]}} result buildCspRules 等的結果
+ */
+function logSkippedEntries(listName, { invalid, overflow }) {
+  if (invalid.length > 0) {
+    kissLog(
+      `${listName}: ignored entries that are not a plain http(s) URL or host`,
+      invalid.slice(0, MAX_LOGGED_ENTRIES).map(shortenEntry)
+    );
+  }
+  if (overflow.length > 0) {
+    kissLog(
+      `${listName}: only the first ${MAX_NETWORK_RULE_ENTRIES} entries are applied, ignored`,
+      overflow.length
+    );
+  }
+}
+
+/**
+ * 依「停用 CSP 名單」「停用 Origin 名單」重建 declarativeNetRequest 動態規則。
+ *
+ * 🔒 名單會被轉成瀏覽器層級的網路規則（移除 CSP 回應標頭、改寫 XHR 的 Origin），
+ *    而 urlFilter 沒有錨點時是子字串比對。每個項目都要先通過 libs/networkRules.js 的驗證，
+ *    轉成只比對該網站的條件；格式不符的項目略過並記錄。
+ *
+ * @param {Object} params
+ * @param {Array<string>|string} [params.csplist] 需移除 CSP 回應標頭的網址名單；undefined 表示不變
+ * @param {Array<string>|string} [params.orilist] 需改寫 Origin 請求標頭的網址名單；undefined 表示不變
+ */
+async function updateCspRules({ csplist, orilist } = {}) {
+  try {
+    const oldRules = await browser.declarativeNetRequest.getDynamicRules();
     const rulesToAdd = [];
     const idsToRemove = [];
 
-    // 2. 构造并处理 CSP 移除过滤规则
     if (csplist !== undefined) {
-      let processedCspList = csplist;
-      if (typeof processedCspList === "string") {
-        processedCspList = processedCspList
-          .split(/\n|,/)
-          .map((url) => url.trim())
-          .filter(Boolean);
-      }
-
-      // 获取所有属于 CSP 段的旧规则 ID，准备予以清理
-      const oldCspRuleIds = oldRules
-        .filter(
-          (rule) => rule.id >= CSP_RULE_START_ID && rule.id < ORI_RULE_START_ID
-        )
-        .map((rule) => rule.id);
-      idsToRemove.push(...oldCspRuleIds);
-
-      // 为每个目标 url 分配新的规则 ID 并构造 removeHeaders 行动
-      const newCspRules = processedCspList.map((url, index) => ({
-        id: CSP_RULE_START_ID + index,
-        action: {
-          type: "modifyHeaders",
-          responseHeaders: CSP_REMOVE_HEADERS.map((header) => ({
-            operation: "remove",
-            header,
-          })),
-        },
-        condition: {
-          urlFilter: url,
-          resourceTypes: ["main_frame", "sub_frame"],
-        },
-      }));
-      rulesToAdd.push(...newCspRules);
+      idsToRemove.push(
+        ...oldRules
+          .filter(
+            (rule) =>
+              rule.id >= CSP_RULE_START_ID && rule.id < ORI_RULE_START_ID
+          )
+          .map((rule) => rule.id)
+      );
+      const result = buildCspRules(csplist, CSP_RULE_START_ID);
+      logSkippedEntries("csplist", result);
+      rulesToAdd.push(...result.rules);
     }
 
-    // 3. 构造并处理 Origin 请求头重写伪装规则
     if (orilist !== undefined) {
-      let processedOriList = orilist;
-      if (typeof processedOriList === "string") {
-        processedOriList = processedOriList
-          .split(/\n|,/)
-          .map((url) => url.trim())
-          .filter(Boolean);
-      }
-
-      // 获取所有属于 Origin 修改段的旧规则 ID，准备清理
-      const oldOriRuleIds = oldRules
-        .filter((rule) => rule.id >= ORI_RULE_START_ID)
-        .map((rule) => rule.id);
-      idsToRemove.push(...oldOriRuleIds);
-
-      // 将发往特定翻译源的 xmlhttprequest 请求的 Origin 修改为目标源域名，伪装成同源请求
-      const newOriRules = processedOriList.map((url, index) => {
-        const condition = {
-          urlFilter: url,
-          resourceTypes: ["xmlhttprequest"],
-        };
-
-        // 仅对“非目标站点本身”的页面发起的请求伪装 Origin。
-        // 否则会篡改用户在目标站点（如有道）自身页面上发出的请求的 Origin，
-        // 反而触发该站点的跨域校验失败 (CORS AllowOriginMismatch)。详见 issue #759。
-        const initiatorDomain = getRegistrableDomain(url);
-        if (initiatorDomain) {
-          condition.excludedInitiatorDomains = [initiatorDomain];
-        }
-
-        return {
-          id: ORI_RULE_START_ID + index,
-          action: {
-            type: "modifyHeaders",
-            requestHeaders: [
-              { header: "Origin", operation: "set", value: url },
-            ],
-          },
-          condition,
-        };
-      });
-      rulesToAdd.push(...newOriRules);
+      idsToRemove.push(
+        ...oldRules
+          .filter((rule) => rule.id >= ORI_RULE_START_ID)
+          .map((rule) => rule.id)
+      );
+      const result = buildOriginRules(orilist, ORI_RULE_START_ID);
+      logSkippedEntries("orilist", result);
+      rulesToAdd.push(...result.rules);
     }
 
-    // REVIEW: 批量更新 DNR 规则。在部分不支持 MV3 动态规则的旧浏览器（如旧版 Firefox）中可能会抛错，
-    // 在 catch 中已做了捕获处理，能够保障基础功能的正常工作，但无法去除 CSP 限制。
+    // REVIEW: 部分不支援 MV3 動態規則的舊瀏覽器（如舊版 Firefox）會丟錯，
+    // 由 catch 記錄即可，基本功能不受影響，只是無法移除 CSP 限制。
     if (idsToRemove.length > 0 || rulesToAdd.length > 0) {
       await browser.declarativeNetRequest.updateDynamicRules({
         removeRuleIds: idsToRemove,
@@ -433,24 +390,16 @@ async function registerMsgDisplayScript() {
 
 /**
  * 适配并转换当前浏览器的 UI 显示语言，映射为本项目支持的语言键名。
+ * 对应规则（含港澳与 zh-Hant 归入繁体）见 libs/uiLanguage.js。
  * @returns {Promise<string>} 本项目识别的语言简写 (zh_TW / zh / ja / ko / en)
  */
 async function getUiLanguage() {
   try {
     const lang = await browser.i18n.getUILanguage();
-
-    if (lang === "zh-TW") {
-      return "zh_TW";
-    } else if (lang.startsWith("zh")) {
-      return "zh";
-    } else if (["ja", "ko"].includes(lang.substring(0, 2))) {
-      return lang.substring(0, 2);
-    } else {
-      return "en";
-    }
+    return mapBrowserLangToUiLang(lang);
   } catch (err) {
     kissLog("get UI language error", err);
-    return "en";
+    return DEFAULT_UI_LANG;
   }
 }
 
@@ -461,6 +410,10 @@ async function getUiLanguage() {
 browser.runtime.onInstalled.addListener(async (details) => {
   const uiLang = await getUiLanguage();
   await tryInitDefaultData(uiLang);
+  if (details?.reason === "install") {
+    // 只有全新安裝才在設定頁提示填 API 金鑰；更新版本的既有使用者不打擾
+    await markApiKeyNoticePending();
+  }
   if (details?.reason === "update") {
     await runDataMigration();
   }
@@ -494,6 +447,9 @@ browser.runtime.onStartup.addListener(async () => {
 
   logger.setLevel(logLevel);
 
+  // 模型的停用日可能落在兩次擴充更新之間，啟動時也把已停用的模型寫回替代模型
+  migrateStoredTransApis();
+
   if (clearCache) {
     tryClearCaches();
   }
@@ -511,18 +467,77 @@ browser.runtime.onStartup.addListener(async () => {
 });
 
 /**
- * 辅助函数：向前台当前活动标签页的所有框架 (Frames) 中注入指定的 JS 脚本或样式逻辑。
- * @param {Function} func 待注入的函数
- * @param {*} args 传递给注入函数的入参
+ * 決定注入目標：發出訊息的分頁與 frame，而不是目前作用中的分頁（發送的分頁可能在背景）。
+ * 每個 frame 的翻譯器各自比對規則、各自送出注入請求，與油猴版在自己的文件裡注入相同，
+ * 所以只注入發送的那個 frame；沒有 frameId 才涵蓋該分頁所有 frame。
+ * 不是從分頁送來的（例如擴充功能頁面）才退回目前作用中的分頁。
+ * @param {Object} [sender] runtime.onMessage 的 sender
+ * @returns {Promise<Object>} scripting.insertCSS 的 target
  */
-const injectToCurrentTab = async (func, args) => {
-  const tabId = await getCurTabId();
-  return browser.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: func,
-    args: [args],
-    world: "MAIN", // 运行在前台页面的真实主环境 (MAIN world)，而非隔离环境 (ISOLATED)
-  });
+const getSenderTarget = async (sender) => {
+  const tabId = sender?.tab?.id;
+  if (!Number.isInteger(tabId)) {
+    return { tabId: await getCurTabId(), allFrames: true };
+  }
+  // frameId 0 是頂層 frame，不能用真假值判斷
+  if (Number.isInteger(sender.frameId)) {
+    return { tabId, frameIds: [sender.frameId] };
+  }
+  return { tabId, allFrames: true };
+};
+
+/**
+ * 沒有 scripting API 的 MV2 環境（舊版 Firefox／Thunderbird）改用 tabs.insertCSS。
+ * tabs.insertCSS 一次只能指定一個 frame，所以 frameIds 逐一注入。
+ * @param {Object} target getSenderTarget 的結果
+ * @param {string} css
+ */
+const insertCssWithTabs = ({ tabId, frameIds, allFrames }, css) =>
+  Array.isArray(frameIds)
+    ? Promise.all(
+        frameIds.map((frameId) =>
+          browser.tabs.insertCSS(tabId, { code: css, frameId })
+        )
+      )
+    : browser.tabs.insertCSS(tabId, { code: css, allFrames });
+
+/**
+ * 把規則的自訂 CSS 注入發出訊息的分頁與 frame。
+ *
+ * 用擴充功能的樣式表注入（scripting.insertCSS），不在網頁主環境執行任何程式，
+ * 也不受網頁 CSP 的 style-src 限制；沒有 scripting API 時退回 tabs.insertCSS。
+ * 注入失敗（例如沒有該頁的權限）時錯誤原樣交回發送端。
+ * @param {unknown} css 規則的 injectCss
+ * @param {Object} [sender] runtime.onMessage 的 sender
+ */
+const insertCssToSender = async (css, sender) => {
+  if (typeof css !== "string" || css.trim() === "") {
+    return;
+  }
+  const target = await getSenderTarget(sender);
+  if (typeof browser.scripting?.insertCSS === "function") {
+    await browser.scripting.insertCSS({ target, css });
+    return;
+  }
+  await insertCssWithTabs(target, css);
+};
+
+// 前台可以請背景頁同步的設定檔：hooks/Setting、FavWords、Rules 傳給 useStorage 的 syncKey
+const PAGE_SYNC_KEYS = new Set([KV_SETTING_KEY, KV_RULES_KEY, KV_WORDS_KEY]);
+
+/**
+ * 代前台頁面同步單一設定檔，回傳 sync.js syncData 的結果（錯誤原樣交回前台）。
+ * 只接受已知的同步檔名，避免任意鍵名在雲端寫出多餘的檔案。
+ * @param {Object} [params]
+ * @param {string} params.key 同步檔名
+ * @param {*} params.value 前台的本地最新資料
+ * @returns {Promise<{value: *, isNew: boolean}|undefined>}
+ */
+const syncDataForPage = async ({ key, value } = {}) => {
+  if (!PAGE_SYNC_KEYS.has(key)) {
+    throw new Error(`sync key is not allowed: ${key}`);
+  }
+  return syncData(key, value);
 };
 
 // 后台消息指令与对应处理器映射表
@@ -532,9 +547,10 @@ const messageHandlers = {
   [MSG_PUT_HTTPCACHE]: (args) => putHttpCache(args), // 存入翻译 HTTP 缓存
   [MSG_SHA256]: ({ text = "", salt = "" } = {}) => sha256(text, salt), // 代算缓存签名
   [MSG_OPEN_OPTIONS]: () => browser.runtime.openOptionsPage(), // 打开设置选项页
-  [MSG_SAVE_RULE]: (args) => saveRule(args), // 写入/保存规则
-  [MSG_INJECT_JS]: (args) => injectToCurrentTab(injectInlineJsBg, args), // 注入 JS 代码到前台
-  [MSG_INJECT_CSS]: (args) => injectToCurrentTab(injectInternalCss, args), // 注入 CSS 样式到前台
+  [MSG_SAVE_RULE]: (args) => saveRule(args, trySyncRules), // 写入/保存规则，並由背景頁直接同步
+  [MSG_SYNC_RULES]: () => trySyncRules(), // 代前台同步個人規則
+  [MSG_SYNC_DATA]: (args) => syncDataForPage(args), // 代設定頁同步單一設定檔
+  [MSG_INJECT_CSS]: (args, sender) => insertCssToSender(args, sender), // 注入 CSS 样式到发送消息的 frame
   [MSG_UPDATE_CSP]: (args) => updateCspRules(args), // 触发 CSP 重写规则变更
   [MSG_CONTEXT_MENUS]: (args) => addContextMenus(args), // 切换右键菜单样式
   [MSG_COMMAND_SHORTCUTS]: () => browser.commands.getAll(), // 获取 manifest 注册的所有快捷键
@@ -593,32 +609,53 @@ browser.commands?.onCommand?.addListener?.((command) => {
 });
 
 /**
+ * 把右鍵選單的指令送到被點擊的分頁（它不一定是目前作用中的分頁）。
+ * 拿不到分頁時（tab 缺少或為 tabs.TAB_ID_NONE）才退回作用中的分頁。
+ * 分頁裡沒有內容腳本（例如瀏覽器內建頁面）時只記錄，不丟出錯誤。
+ * @param {Object} [tab] contextMenus.onClicked 的 tab
+ * @param {string} action 指令
+ * @param {*} [args] 指令參數
+ */
+const sendToClickedTab = async (tab, action, args) => {
+  const tabId = tab?.id;
+  try {
+    if (Number.isInteger(tabId) && tabId >= 0) {
+      await browser.tabs.sendMessage(tabId, { action, args });
+    } else {
+      await sendTabMsg(action, args);
+    }
+  } catch (err) {
+    kissLog("context menu message", err);
+  }
+};
+
+// 右鍵選單項目 → 送給分頁的指令
+const CONTEXT_MENU_ACTIONS = {
+  [CMD_TOGGLE_TRANSLATE]: MSG_TRANS_TOGGLE,
+  [CMD_TOGGLE_TRANSLATE_ONLY]: MSG_TRANS_TOGGLE_ONLY,
+  [CMD_TOGGLE_STYLE]: MSG_TRANS_TOGGLE_STYLE,
+  [CMD_OPEN_TRANBOX]: MSG_OPEN_TRANBOX,
+  [CMD_TOGGLE_TRANBOX]: MSG_TRANSBOX_TOGGLE,
+};
+
+/**
  * 监听全局右键菜单的点击项。
- * 触发时，通过 Chrome 消息管道将对应指令转发给用户所点击页面的前台 Content Script。
+ * 觸發時把對應指令轉發給使用者點擊的那個分頁的 Content Script。
  */
 browser?.contextMenus?.onClicked?.addListener?.(
-  ({ menuItemId, selectionText }) => {
-    switch (menuItemId) {
-      case CMD_TOGGLE_TRANSLATE:
-        sendTabMsg(MSG_TRANS_TOGGLE);
-        break;
-      case CMD_TOGGLE_TRANSLATE_ONLY:
-        sendTabMsg(MSG_TRANS_TOGGLE_ONLY);
-        break;
-      case CMD_TOGGLE_STYLE:
-        sendTabMsg(MSG_TRANS_TOGGLE_STYLE);
-        break;
-      case CMD_OPEN_TRANBOX:
-        sendTabMsg(MSG_OPEN_TRANBOX, { text: selectionText });
-        break;
-      case CMD_TOGGLE_TRANBOX:
-        sendTabMsg(MSG_TRANSBOX_TOGGLE);
-        break;
-      case CMD_OPEN_OPTIONS:
-        browser.runtime.openOptionsPage();
-        break;
-      default:
+  ({ menuItemId, selectionText }, tab) => {
+    if (menuItemId === CMD_OPEN_OPTIONS) {
+      browser.runtime.openOptionsPage();
+      return;
     }
+    const action = CONTEXT_MENU_ACTIONS[menuItemId];
+    if (!action) {
+      return;
+    }
+    // 只有「翻譯所選文字」需要帶上選取的文字
+    const args =
+      menuItemId === CMD_OPEN_TRANBOX ? { text: selectionText } : undefined;
+    sendToClickedTab(tab, action, args);
   }
 );
 

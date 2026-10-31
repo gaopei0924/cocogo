@@ -1,14 +1,76 @@
-jest.mock("@streamparser/json", () => ({
-  JSONParser: jest.fn(),
-}));
+// Jest 27 resolves the package's ESM entry for imports; requireActual selects
+// its equivalent CommonJS export so these tests exercise the real parser.
+jest.mock("@streamparser/json", () =>
+  jest.requireActual("../../node_modules/@streamparser/json/dist/cjs/index.js")
+);
+
+const { TextDecoder, TextEncoder } = require("util");
+global.TextEncoder = global.TextEncoder || TextEncoder;
+global.TextDecoder = global.TextDecoder || TextDecoder;
 
 import {
+  createRealtimeStreamParser,
   createSSEParser,
   createStreamingSubtitleParser,
   getStreamDelta,
   parseStreamingSegments,
 } from "./stream";
 import { OPT_TRANS_EPHONEAI } from "../config";
+
+describe("createRealtimeStreamParser", () => {
+  test("streams partial text from wrapped JSON objects without duplicates", () => {
+    const parser = createRealtimeStreamParser();
+
+    expect(parser.write('{"translations":[{"id":0,"text":"你')).toEqual([
+      { id: 0, partialText: "你", isComplete: false },
+    ]);
+    expect(parser.write("")).toEqual([]);
+    expect(parser.write('好","sourceLanguage":"zh"}]}')).toEqual([
+      { id: 0, partialText: "你好", isComplete: false },
+    ]);
+  });
+
+  test("supports root arrays and keeps segment ids independent", () => {
+    const parser = createRealtimeStreamParser();
+
+    expect(parser.write('[{"id":0,"text":"One')).toEqual([
+      { id: 0, partialText: "One", isComplete: false },
+    ]);
+    expect(parser.write('"},{"id":1,"text":"Two')).toEqual([
+      { id: 1, partialText: "Two", isComplete: false },
+    ]);
+    expect(parser.write('"}]')).toEqual([]);
+  });
+
+  test("decodes escaped JSON text across chunks", () => {
+    const parser = createRealtimeStreamParser();
+
+    expect(
+      parser.write('{"translations":[{"id":0,"text":"Quote: \\\"x')
+    ).toEqual([{ id: 0, partialText: 'Quote: "x', isComplete: false }]);
+    expect(parser.write('\\\"\\nPath C:\\\\Temp \\u4F60')).toEqual([
+      {
+        id: 0,
+        partialText: 'Quote: "x"\nPath C:\\Temp 你',
+        isComplete: false,
+      },
+    ]);
+    expect(parser.write('\\u597D"}]}')).toEqual([
+      {
+        id: 0,
+        partialText: 'Quote: "x"\nPath C:\\Temp 你好',
+        isComplete: false,
+      },
+    ]);
+  });
+
+  test("waits for an explicit id before streaming JSON text", () => {
+    const parser = createRealtimeStreamParser();
+
+    expect(parser.write('{"translations":[{"text":"orphan')).toEqual([]);
+    expect(parser.write('","id":0}]}')).toEqual([]);
+  });
+});
 
 describe("createSSEParser", () => {
   test("parses data fields with or without a following space", () => {
@@ -146,5 +208,40 @@ describe("createStreamingSubtitleParser", () => {
       )
     ).toHaveLength(1);
     expect(parser.end()).toEqual([]);
+  });
+
+  describe("index realignment", () => {
+    const driftEvents = Array.from({ length: 10 }, (_, i) => ({
+      start: i * 1000,
+      end: i * 1000 + 1000,
+      text: `w${i}`,
+    }));
+
+    test("corrects drifted s/e times while _si/_ei keep raw values", () => {
+      const parser = createStreamingSubtitleParser(driftEvents);
+
+      expect(parser.write('[{"s":4,"e":6,"o":"w1 w2 w3","t":"译文"}]')).toEqual(
+        [
+          {
+            start: 1000,
+            end: 4000,
+            text: "w1 w2 w3",
+            translation: "译文",
+            _si: 4,
+            _ei: 6,
+          },
+        ]
+      );
+    });
+
+    test("still deduplicates by raw s/e after realignment", () => {
+      const parser = createStreamingSubtitleParser(driftEvents);
+
+      expect(
+        parser.write(
+          '[{"s":4,"e":6,"o":"w1 w2 w3","t":"译文"},{"s":4,"e":6,"o":"w1 w2 w3","t":"译文"}]'
+        )
+      ).toHaveLength(1);
+    });
   });
 });

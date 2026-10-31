@@ -3,6 +3,10 @@
  * @description 译文展示的样式外观常量定义模块。提供如波浪线下划线、马克笔高亮、虚线框等各种极富视觉美感的译文样式标识。
  */
 
+import { BRAND_COLOR_STRONG } from "./brand";
+
+// 閱讀（推薦）：拉開中文行高與字距、譯文略淡於原文。值會存進規則，屬於相容性契約，不要改名
+export const OPT_STYLE_READING = "cocogo_reading";
 export const OPT_STYLE_NONE = "style_none"; // 无特殊样式 (直接展示为普通文本)
 export const OPT_STYLE_LINE = "under_line"; // 普通下划直线
 export const OPT_STYLE_DOTLINE = "dot_line"; // 点状下划线
@@ -22,6 +26,7 @@ export const OPT_STYLE_BLINK = "blink"; // 译文淡入淡出的呼吸灯动效
 export const OPT_STYLE_GLOW = "glow"; // 译文文字外发光效果
 export const OPT_STYLE_COLORFUL = "colorful"; // 多彩斑斓的视觉效果
 export const OPT_STYLE_ALL = [
+  OPT_STYLE_READING,
   OPT_STYLE_NONE,
   OPT_STYLE_LINE,
   OPT_STYLE_DOTLINE,
@@ -47,6 +52,7 @@ export const DEFAULT_CUSTOM_STYLES = [
   {
     styleSlug: "custom",
     styleName: "Custom Style",
-    styleCode: `color: #0891B2;`, // 自定义样式的 CSS 原生规则字符串
+    // 自定义样式的 CSS 原生规则字符串。文字色用深一階品牌色（白底 5.36:1，達 AA）
+    styleCode: `color: ${BRAND_COLOR_STRONG};`,
   },
 ];

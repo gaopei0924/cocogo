@@ -84,7 +84,6 @@
     "tts",
     "contextMenus",
     "scripting",
-    "declarativeNetRequest",
     "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [

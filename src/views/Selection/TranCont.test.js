@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import TranCont from "./TranCont";
 import { apiTranslate } from "../../apis";
+import { TRANBOX_RESULT_ATTR } from "../../libs/tranboxResult";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -11,12 +12,33 @@ jest.mock("../../apis", () => ({
 
 jest.mock("../../config", () => ({
   API_SPE_TYPES: {
+    ai: new Set(["OpenAI"]),
     stream: new Set(["OpenAI"]),
+  },
+  OPT_TRANS_BUILTINAI: "BuiltinAI",
+  OPT_TRANS_GOOGLE: "Google",
+  OPT_TRANS_GOOGLE_2: "Google2",
+  isKeyFallbackEnabled: (setting) => setting?.fallbackOnMissingKey !== false,
+  // apis/keyFallback.js 用真的判斷：OpenAI 需要金鑰，沒填就會改用 Google 2
+  DEFAULT_API_LIST: [],
+  DEFAULT_API_SETTING: {
+    apiSlug: "Google2",
+    apiName: "Google2",
+    apiType: "Google2",
   },
 }));
 
+// 需要代入服務名稱的文案給可辨識的替身，其餘直接回傳鍵名
+const mockMessages = {
+  key_fallback_service: "Google 翻譯（{name} 尚未設定金鑰）",
+};
 jest.mock("../../hooks/I18n", () => ({
-  useI18n: () => (key) => key,
+  useI18n: () => (key) => mockMessages[key] ?? key,
+}));
+
+let mockSetting = {};
+jest.mock("../../hooks/Setting", () => ({
+  useSetting: () => ({ setting: mockSetting }),
 }));
 
 jest.mock("./CopyBtn", () => {
@@ -57,13 +79,64 @@ async function flushEffects() {
   });
 }
 
+/**
+ * 取得譯文閱讀區塊（帶 lang 屬性的元素）。
+ *
+ * @param {HTMLElement} container 渲染容器。
+ * @returns {HTMLElement|null} 譯文區塊。
+ */
+const getResultBlock = (container) => container.querySelector("[lang]");
+
+/**
+ * 取得畫面上顯示的譯文；還沒有譯文區塊時視為空字串。
+ *
+ * @param {HTMLElement} container 渲染容器。
+ * @returns {string} 目前顯示的譯文。
+ */
+const getResultText = (container) =>
+  getResultBlock(container)?.textContent ?? "";
+
+// 填好金鑰的 OpenAI，翻譯不會改用 Google（沒填金鑰的情況見最後的 key fallback 測試）
 const baseApiSetting = {
   apiSlug: "openai",
   apiName: "OpenAI",
   apiType: "OpenAI",
+  key: "sk-test",
   useStream: true,
   useBatchFetch: true,
   streamRenderMode: "realtime",
+};
+
+const google2ApiSetting = {
+  ...baseApiSetting,
+  apiSlug: "google2",
+  apiName: "Google2",
+  apiType: "Google2",
+  useStream: false,
+};
+
+const googleApiSetting = {
+  ...baseApiSetting,
+  apiSlug: "google",
+  apiName: "Google",
+  apiType: "Google",
+  useStream: false,
+};
+
+const builtinApiSetting = {
+  ...baseApiSetting,
+  apiSlug: "builtinai",
+  apiName: "BuiltinAI",
+  apiType: "BuiltinAI",
+  useStream: false,
+};
+
+const microsoftApiSetting = {
+  ...baseApiSetting,
+  apiSlug: "microsoft",
+  apiName: "Microsoft",
+  apiType: "Microsoft",
+  useStream: false,
 };
 
 /**
@@ -97,6 +170,7 @@ describe("TranCont", () => {
   beforeEach(() => {
     apiTranslate.mockReset();
     document.body.innerHTML = "";
+    mockSetting = {};
   });
 
   test("renders streaming chunks before the final translation", async () => {
@@ -106,8 +180,7 @@ describe("TranCont", () => {
     const { container, root } = renderTranCont();
     await flushEffects();
 
-    const textarea = container.querySelector("textarea");
-    expect(textarea.value).toBe("");
+    expect(getResultText(container)).toBe("");
 
     await act(async () => {
       // 模拟底层 SSE 增量返回，输出框应立即展示已经到达的部分译文。
@@ -116,16 +189,221 @@ describe("TranCont", () => {
         isComplete: false,
       });
     });
-    expect(textarea.value).toBe("阶段译文");
+    expect(getResultText(container)).toBe("阶段译文");
 
     await act(async () => {
       deferred.resolve({ trText: "最终译文" });
       await deferred.promise;
     });
-    expect(textarea.value).toBe("最终译文");
+    expect(getResultText(container)).toBe("最终译文");
 
     act(() => {
       root.unmount();
+    });
+  });
+
+  test("preserves line breaks and decodes HTML entities for Google2", async () => {
+    apiTranslate.mockResolvedValueOnce({
+      trText:
+        "First isn&#39;t &quot;plain&quot; &amp; simple<br><br> Second<br/>\tThird<br /> Fourth",
+    });
+
+    const { container, root } = renderTranCont({
+      text: "First\n\nSecond\r\nThird\rFourth",
+      apiSlug: "google2",
+      transApis: [google2ApiSetting],
+    });
+    await flushEffects();
+
+    expect(apiTranslate.mock.calls[0][0].text).toBe(
+      "First<br><br>Second<br>Third<br>Fourth"
+    );
+    const expectedText =
+      'First isn\'t "plain" & simple\n\nSecond\nThird\nFourth';
+    expect(getResultText(container)).toBe(expectedText);
+    expect(container.querySelector("[data-copy-text]").dataset.copyText).toBe(
+      expectedText
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("removes whitespace around Google line breaks", async () => {
+    apiTranslate.mockResolvedValueOnce({
+      trText: "First sentence. \n\n And you?\r\n\tWhat about her?",
+    });
+
+    const { container, root } = renderTranCont({
+      text: "第一句。\n\n你呢？\n她呢？",
+      apiSlug: "google",
+      transApis: [googleApiSetting],
+    });
+    await flushEffects();
+
+    expect(apiTranslate.mock.calls[0][0].text).toBe(
+      "第一句。\n\n你呢？\n她呢？"
+    );
+    expect(getResultText(container)).toBe(
+      "First sentence.\n\nAnd you?\nWhat about her?"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("does not normalize HTML entities or line breaks for other APIs", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "A&amp;B<br>C" });
+
+    const { container, root } = renderTranCont({ text: "A\nB" });
+    await flushEffects();
+
+    expect(apiTranslate.mock.calls[0][0].text).toBe("A\nB");
+    expect(getResultText(container)).toBe("A&amp;B<br>C");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("restores escaped line breaks from AI when the source has line breaks", async () => {
+    apiTranslate.mockResolvedValueOnce({
+      trText: "First\\n\\nSecond\\r\\nThird",
+    });
+
+    const { container, root } = renderTranCont({
+      text: "First\n\nSecond\nThird",
+    });
+    await flushEffects();
+
+    expect(getResultText(container)).toBe(
+      "First\n\nSecond\nThird"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("keeps real AI line breaks and escaped text without multiline source unchanged", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "First\n\nSecond" });
+
+    const first = renderTranCont({ text: "First\n\nSecond" });
+    await flushEffects();
+    expect(getResultText(first.container)).toBe(
+      "First\n\nSecond"
+    );
+    act(() => {
+      first.root.unmount();
+    });
+
+    apiTranslate.mockResolvedValueOnce({ trText: "Use \\n in code" });
+    const second = renderTranCont({ text: "Use a newline escape in code" });
+    await flushEffects();
+    expect(getResultText(second.container)).toBe(
+      "Use \\n in code"
+    );
+    act(() => {
+      second.root.unmount();
+    });
+  });
+
+  test("does not restore escaped line breaks for non-AI APIs", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "First\\nSecond" });
+
+    const { container, root } = renderTranCont({
+      text: "First\nSecond",
+      apiSlug: "microsoft",
+      transApis: [microsoftApiSetting],
+    });
+    await flushEffects();
+
+    expect(getResultText(container)).toBe("First\\nSecond");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("translates BuiltinAI text fragments and preserves mixed line breaks", async () => {
+    apiTranslate.mockImplementation(async ({ text }) => ({
+      trText: `translated:${text}`,
+    }));
+
+    const { container, root } = renderTranCont({
+      text: "First\n\nSecond\r\nThird\rFourth",
+      apiSlug: "builtinai",
+      transApis: [builtinApiSetting],
+    });
+    await flushEffects();
+
+    expect(apiTranslate.mock.calls.map(([args]) => args.text)).toEqual([
+      "First",
+      "Second",
+      "Third",
+      "Fourth",
+    ]);
+    expect(
+      new Set(apiTranslate.mock.calls.map(([args]) => args.signal)).size
+    ).toBe(1);
+    expect(getResultText(container)).toBe(
+      "translated:First\n\ntranslated:Second\ntranslated:Third\ntranslated:Fourth"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("shows a BuiltinAI fragment error without rendering a partial result", async () => {
+    apiTranslate.mockImplementation(async ({ text }) => {
+      if (text === "Second") {
+        throw new Error("fragment failed");
+      }
+      return { trText: `translated:${text}` };
+    });
+
+    const { container, root } = renderTranCont({
+      text: "First\nSecond",
+      apiSlug: "builtinai",
+      transApis: [builtinApiSetting],
+    });
+    await flushEffects();
+
+    expect(getResultText(container)).toBe("");
+    expect(container.textContent).toContain("fragment failed");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("aborts every BuiltinAI fragment request on unmount", async () => {
+    const first = createDeferred();
+    const second = createDeferred();
+    apiTranslate
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const { root } = renderTranCont({
+      text: "First\nSecond",
+      apiSlug: "builtinai",
+      transApis: [builtinApiSetting],
+    });
+    await flushEffects();
+
+    const signals = apiTranslate.mock.calls.map(([args]) => args.signal);
+    act(() => {
+      root.unmount();
+    });
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+
+    await act(async () => {
+      first.resolve({ trText: "translated:First" });
+      second.resolve({ trText: "translated:Second" });
+      await Promise.all([first.promise, second.promise]);
     });
   });
 
@@ -212,7 +490,7 @@ describe("TranCont", () => {
       await second.promise;
     });
 
-    expect(container.querySelector("textarea").value).toBe("新译文");
+    expect(getResultText(container)).toBe("新译文");
 
     act(() => {
       root.unmount();
@@ -240,4 +518,328 @@ describe("TranCont", () => {
       await deferred.promise;
     });
   });
+  test("譯文以閱讀區塊呈現，不再是看起來可編輯的輸入框", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "第一行\n第二行" });
+
+    const { container, root } = renderTranCont({ toLang: "zh-TW" });
+    await flushEffects();
+
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(container.querySelector("input")).toBeNull();
+
+    const block = getResultBlock(container);
+    expect(block.getAttribute("lang")).toBe("zh-TW");
+    expect(block.textContent).toBe("第一行\n第二行");
+    const blockStyle = window.getComputedStyle(block);
+    expect(blockStyle.lineHeight).toBe("1.75");
+    expect(blockStyle.whiteSpace).toBe("pre-wrap");
+
+    // 服務名稱仍然看得到，複製鈕拿到的是完整譯文
+    expect(container.textContent).toContain("OpenAI");
+    expect(container.querySelector("[data-copy-text]").dataset.copyText).toBe(
+      "第一行\n第二行"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("翻譯失敗時以錯誤提示呈現，不顯示譯文區塊", async () => {
+    apiTranslate.mockRejectedValueOnce(new Error("quota exceeded"));
+
+    const { container, root } = renderTranCont({ toLang: "zh-TW" });
+    await flushEffects();
+
+    expect(container.querySelector('[role="alert"]').textContent).toContain(
+      "quota exceeded"
+    );
+    expect(getResultBlock(container)).toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("精簡模式的譯文也標上目標語言", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "精簡譯文" });
+
+    const { container, root } = renderTranCont({
+      toLang: "zh-TW",
+      simpleStyle: true,
+    });
+    await flushEffects();
+
+    const block = getResultBlock(container);
+    expect(block.getAttribute("lang")).toBe("zh-TW");
+    expect(block.textContent).toBe("精簡譯文");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test.each([
+    ["一般模式", false],
+    ["精簡模式", true],
+  ])("%s的譯文區塊帶有標記，劃詞流程才能略過在譯文裡的選字", async (_, simpleStyle) => {
+    apiTranslate.mockResolvedValueOnce({ trText: "譯文" });
+
+    const { container, root } = renderTranCont({ simpleStyle });
+    await flushEffects();
+
+    expect(getResultBlock(container).hasAttribute(TRANBOX_RESULT_ATTR)).toBe(
+      true
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  /**
+   * 模擬串流先送出部分譯文、接著連線中斷的情況。
+   *
+   * @param {Object} props 覆蓋預設組件參數。
+   * @returns {Promise<{container: HTMLElement, root: Object}>} 渲染結果。
+   */
+  async function renderStreamThenFail(props = {}) {
+    const deferred = createDeferred();
+    apiTranslate.mockReturnValueOnce(deferred.promise);
+
+    const rendered = renderTranCont(props);
+    await flushEffects();
+
+    await act(async () => {
+      apiTranslate.mock.calls[0][0].onStreamChunk({
+        text: "已收到的部分譯文",
+        isComplete: false,
+      });
+    });
+    await act(async () => {
+      deferred.reject(new Error("network lost"));
+      await deferred.promise.catch(() => {});
+    });
+
+    return rendered;
+  }
+
+  test("串流中途失敗時，已收到的譯文和錯誤提示都留在畫面上，複製到的就是看到的內容", async () => {
+    const { container, root } = await renderStreamThenFail();
+
+    expect(getResultText(container)).toBe("已收到的部分譯文");
+    expect(container.querySelector('[role="alert"]').textContent).toContain(
+      "network lost"
+    );
+    expect(container.querySelector("[data-copy-text]").dataset.copyText).toBe(
+      "已收到的部分譯文"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("精簡模式串流中途失敗時，也保留已收到的譯文並顯示錯誤", async () => {
+    const { container, root } = await renderStreamThenFail({
+      simpleStyle: true,
+    });
+
+    expect(getResultText(container)).toBe("已收到的部分譯文");
+    expect(container.querySelector('[role="alert"]').textContent).toContain(
+      "network lost"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+});
+
+// 選用的服務沒填金鑰時，apiTranslate 會改用 Google 翻譯；畫面要標出文字實際送往的服務
+describe("TranCont key fallback", () => {
+  // 需要金鑰卻沒填的服務：apiTranslate 會改用 Google 翻譯
+  const keylessApiSetting = { ...baseApiSetting, key: "" };
+
+  const renderKeyless = (props = {}) =>
+    renderTranCont({ transApis: [keylessApiSetting], ...props });
+
+  const rerender = (root, apiSetting) => {
+    act(() => {
+      root.render(
+        <TranCont
+          text="hello"
+          fromLang="auto"
+          toLang="zh-CN"
+          apiSlug="openai"
+          transApis={[apiSetting]}
+        />
+      );
+    });
+  };
+
+  const GOOGLE_LABEL = "translated_text · Google 翻譯（OpenAI 尚未設定金鑰）";
+
+  beforeEach(() => {
+    apiTranslate.mockReset();
+    document.body.innerHTML = "";
+    mockSetting = {};
+  });
+
+  test("names Google while the text is on its way there", async () => {
+    const deferred = createDeferred();
+    apiTranslate.mockReturnValueOnce(deferred.promise);
+
+    const { container, root } = renderKeyless();
+    await flushEffects();
+    // 送出當下文字就已經往 Google 去了，載入中也不能標成使用者選的服務
+    expect(container.textContent).toContain(GOOGLE_LABEL);
+    expect(container.textContent).not.toContain("translated_text · OpenAI");
+
+    await act(async () => {
+      deferred.resolve({ trText: "你好" });
+      await deferred.promise;
+    });
+
+    expect(getResultText(container)).toBe("你好");
+    expect(container.textContent).toContain(GOOGLE_LABEL);
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("still names Google when the Google request fails", async () => {
+    apiTranslate.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    const { container, root } = renderKeyless();
+    await flushEffects();
+
+    expect(container.textContent).toContain("Failed to fetch");
+    expect(container.textContent).toContain(GOOGLE_LABEL);
+    expect(container.textContent).not.toContain("translated_text · OpenAI");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("keeps the chosen service name when it has a key", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+
+    const { container, root } = renderTranCont();
+    await flushEffects();
+
+    expect(container.textContent).toContain("translated_text · OpenAI");
+    expect(container.textContent).not.toContain("Google 翻譯");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("inserts the service name literally", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+
+    const { container, root } = renderKeyless({
+      transApis: [{ ...keylessApiSetting, apiName: "A$&B" }],
+    });
+    await flushEffects();
+
+    expect(container.textContent).toContain("Google 翻譯（A$&B 尚未設定金鑰）");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("still says the text went to Google in the simple style", async () => {
+    apiTranslate.mockRejectedValueOnce(new Error("Failed to fetch"));
+
+    const { container, root } = renderKeyless({ simpleStyle: true });
+    await flushEffects();
+
+    expect(container.textContent).toContain("Failed to fetch");
+    expect(container.textContent).toContain(
+      "Google 翻譯（OpenAI 尚未設定金鑰）"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("shows no service line in the simple style otherwise", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+
+    const { container, root } = renderTranCont({ simpleStyle: true });
+    await flushEffects();
+
+    expect(container.textContent).not.toContain("Google 翻譯");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("drops the Google label once the switch is turned off", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+    const { container, root } = renderKeyless();
+    await flushEffects();
+    expect(container.textContent).toContain(GOOGLE_LABEL);
+
+    mockSetting = { fallbackOnMissingKey: false };
+    apiTranslate.mockRejectedValueOnce(new Error("401 missing key"));
+    rerender(root, keylessApiSetting);
+    await flushEffects();
+
+    expect(apiTranslate.mock.calls[1][0].fallbackOnMissingKey).toBe(false);
+    expect(container.textContent).toContain("401 missing key");
+    expect(container.textContent).toContain("translated_text · OpenAI");
+    expect(container.textContent).not.toContain("Google 翻譯");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("drops the Google label once a key is added", async () => {
+    apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+    const { container, root } = renderKeyless();
+    await flushEffects();
+    expect(container.textContent).toContain(GOOGLE_LABEL);
+
+    apiTranslate.mockResolvedValueOnce({ trText: "哈囉" });
+    rerender(root, baseApiSetting);
+    await flushEffects();
+
+    expect(getResultText(container)).toBe("哈囉");
+    expect(container.textContent).toContain("translated_text · OpenAI");
+    expect(container.textContent).not.toContain("Google 翻譯");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test.each([
+    ["an old setting without the switch", {}, true],
+    ["the switch on", { fallbackOnMissingKey: true }, true],
+    ["the switch off", { fallbackOnMissingKey: false }, false],
+  ])(
+    "passes the user's choice to apiTranslate with %s",
+    async (_, setting, expected) => {
+      mockSetting = setting;
+      apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+
+      const { root } = renderTranCont();
+      await flushEffects();
+
+      expect(apiTranslate.mock.calls[0][0].fallbackOnMissingKey).toBe(expected);
+
+      act(() => {
+        root.unmount();
+      });
+    }
+  );
 });

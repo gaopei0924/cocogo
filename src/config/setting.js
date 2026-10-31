@@ -4,6 +4,7 @@
  */
 
 import { LogLevel } from "../libs/log";
+import { DEFAULT_UI_LANG } from "../libs/uiLanguage";
 import {
   OPT_DICT_BING,
   OPT_SUG_YOUDAO,
@@ -17,6 +18,7 @@ import {
   PROMPT_MODE_FOLLOW_API,
 } from "./prompt";
 import { DEFAULT_CUSTOM_STYLES } from "./styles";
+import { BRAND_COLOR, SURFACE_DARK } from "./brand";
 
 // --- 默认系统快捷键映射 ---
 export const OPT_SHORTCUT_TRANSLATE = "toggleTranslate"; // 切换整页双语翻译
@@ -122,7 +124,7 @@ export const DEFAULT_TRANBOX_SETTING = {
   apiSlugs: [OPT_TRANS_OPENAI], // 启用的翻译 API (支持多选)
   singleWordNoTrans: false, // 划词为单个单词时是否仅查询词典，不请求整句翻译服务
   fromLang: "auto",
-  toLang: "zh-CN",
+  toLang: "zh-TW", // 與整頁翻譯、字幕一致，預設翻成繁體中文（Popup 文字翻譯也讀這個值）
   toLang2: "en", // 第二目标语言，用于自动反向互译
   tranboxShortcut: DEFAULT_TRANBOX_SHORTCUT,
   btnOffsetX: 0, // 翻译触发球相对光标的横向偏移像素
@@ -145,12 +147,14 @@ export const DEFAULT_TRANBOX_SETTING = {
 };
 
 // --- 字幕默认样式属性 ---
+// 字幕預設底色。0.72 讓白字在雪景、白板等亮畫面上仍約有 9:1 對比（0.5 時不到 4:1）
+export const SUBTITLE_WINDOW_BG = "rgba(0, 0, 0, 0.72)";
 const SUBTITLE_WINDOW_STYLE = `padding: 0.5em 1em;
-background-color: rgba(0, 0, 0, 0.5);
+background-color: ${SUBTITLE_WINDOW_BG};
 color: white;
 line-height: 1.3;
 text-shadow: 1px 1px 2px black;
-display: inline-block`; // 字幕外层窗口的 CSS 默认样式
+display: inline-block`; // 字幕外層視窗的預設 CSS
 
 const SUBTITLE_ORIGIN_STYLE = `font-size: clamp(1rem, 2cqw, 3rem);`; // 字幕原文的默认 CSS 样式
 const SUBTITLE_TRANSLATION_STYLE = `font-size: clamp(1rem, 2cqw, 3rem);`; // 字幕译文的默认 CSS 样式
@@ -162,7 +166,10 @@ export const OPT_ENHANCE_MOBILE_OFF = "mobile_off"; // 移动端浏览器中默�
 // --- 字幕翻译核心配置 ---
 export const DEFAULT_SUBTITLE_SETTING = {
   enabled: true, // 是否自动开启视频字幕翻译功能
-  apiSlug: OPT_TRANS_OPENAI, // 默认的字幕翻译接口（改用 OpenAI：微软免费端点为共享额度，长期处于 429 限流）
+  // 預設的字幕翻譯服務。不用微軟免費翻譯，原因不是限流（舊註解寫的 429 已過時）：
+  // 它靠 edge.microsoft.com/translate/auth 取得 token，這條路由已被移除、固定回 404，
+  // 取不到 token 就無法翻譯；改打的 translatetext 是未公開端點，穩定性沒有保證。
+  apiSlug: OPT_TRANS_OPENAI,
   segSlug: "-", // 智能 AI 断句/字幕合并的算法选择 ("-" 表示禁用 AI 段落合并)
   forceSubtitleRetranslate: false, // AI 断句服务与翻译服务不同时，是否强制使用翻译服务重翻译文
   chunkLength: 2000, // 触发 AI 翻译的单包最大字幕字符数
@@ -209,12 +216,12 @@ export const OPT_MOUSE_HOVER_DISPLAY_BUBBLE = "bubble"; // 鼠标悬停翻译：
 export const DEFAULT_MOUSE_HOVER_BUBBLE_STYLE = `max-width: min(420px, calc(100vw - 32px));
 padding: 10px 12px;
 border-radius: 8px;
-background: rgb(25, 118, 210);
+background: ${SURFACE_DARK};
+border-left: 3px solid ${BRAND_COLOR};
 color: #fff;
 font-size: 14px;
 line-height: 1.5;
-box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
-backdrop-filter: blur(8px);`;
+box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);`; // 中性深色底不搶網頁配色，品牌色只留在左邊框；既有使用者已存的樣式不受影響
 export const DEFAULT_MOUSE_HOVER_SETTING = {
   useMouseHover: true, // 是否开启鼠标悬停翻译（默认开启：按住 Ctrl + 悬停段落即翻，对齐沉浸式翻译体验）
   blacklist: "", // 鼠标悬停翻译禁用的网页黑名单
@@ -228,7 +235,9 @@ export const DEFAULT_MOUSE_HOVER_SETTING = {
 export const DEFAULT_SETTING = {
   version: CURRENT_SETTINGS_VERSION,
   darkMode: "auto", // 主题外观模式 ("light" 浅色, "dark" 深色, "auto" 跟随浏览器系统)
-  uiLang: "zh", // 插件设置面板界面的显示语言（默认中文，向沉浸式翻译体验对齐）
+  // 设置面板界面语言的备援值（首次安装会依浏览器语系覆写，见 libs/uiLanguage.js）。
+  // 注意 "zh" 在本项目代表简体中文，繁体中文的代码是 "zh_TW"。
+  uiLang: DEFAULT_UI_LANG,
   // fetchLimit: DEFAULT_FETCH_LIMIT, // 最大任务数量(移至rule，作废)
   // fetchInterval: DEFAULT_FETCH_INTERVAL, // 任务间隔时间(移至rule，作废)
   minLength: TRANS_MIN_LENGTH, // 整页翻译的段落最小有效长度限制
@@ -270,4 +279,18 @@ export const DEFAULT_SETTING = {
   logLevel: LogLevel.INFO.value, // 扩展运行时的全局调试日志级别
   rootMargin: 500, // 滚动翻译机制触发时，段落距离屏幕视口边界的触发高度 (px)
   customStyles: DEFAULT_CUSTOM_STYLES, // 用于个性化译文表现的自定义 CSS 样式规则列表
+  // 選用的服務（OpenAI、Claude、DeepL…）還沒填金鑰時，是否改用免金鑰的 Google 翻譯。
+  // 預設開啟讓新安裝開箱就能翻；輸入框翻譯一律不備援，見 libs/inputTranslate.js
+  fallbackOnMissingKey: true,
 };
+
+/**
+ * 是否允許「沒有金鑰時改用 Google 翻譯」。
+ * 舊版存下的設定沒有這個欄位，視同開啟（與 DEFAULT_SETTING 一致）；只有明確關閉才停用。
+ * 字幕設定物件也帶著同名欄位，可以直接傳進來。
+ *
+ * @param {{fallbackOnMissingKey?: boolean}|null|undefined} setting 全域設定或帶有該欄位的設定物件
+ * @returns {boolean}
+ */
+export const isKeyFallbackEnabled = (setting) =>
+  setting?.fallbackOnMissingKey !== false;

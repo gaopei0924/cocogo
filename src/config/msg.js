@@ -24,7 +24,6 @@ export const MSG_TRANS_TOGGLE_STYLE = "toggle_styles"; // 广播切换译文样�
 export const MSG_OPEN_TRANBOX = "open_tranbox"; // 广播开启划词翻译面板消息
 export const MSG_TRANS_GETRULE = "trans_getrule"; // 获取网页匹配的特定规则
 export const MSG_TRANS_PUTRULE = "trans_putrule"; // 保存或应用网页翻译规则
-export const MSG_TRANS_CURRULE = "trans_currule"; // 发送当前页面所适配的有效规则
 export const MSG_TRANSBOX_TOGGLE = "toggle_transbox"; // 切换划词翻译框的显示与隐藏
 export const MSG_POPUP_TOGGLE = "toggle_popup"; // 切换 Popup 弹窗的显隐状态
 export const MSG_MOUSEHOVER_TOGGLE = "toggle_mousehover"; // 切换鼠标悬停翻译功能
@@ -33,7 +32,6 @@ export const MSG_TRANSINPUT_TOGGLE = "toggle_input_translation"; // 切换输入
 export const MSG_INPUT_TRANSLATE = "input_translate"; // 触发输入框即时翻译
 export const MSG_CONTEXT_MENUS = "context_menus"; // 更新或创建右键上下文菜单
 export const MSG_COMMAND_SHORTCUTS = "command_shortcuts"; // 获取扩展注册的全局快捷键
-export const MSG_INJECT_JS = "inject_js"; // 在主文档环境中注入并运行 inline JS
 export const MSG_INJECT_CSS = "inject_css"; // 在主文档或 Shadow Root 中注入自定义 CSS
 export const MSG_UPDATE_CSP = "update_csp"; // 请求后台脚本动态更新内容安全策略(CSP)及请求头 Origin
 export const MSG_BUILTINAI_DETECT = "builtinai_detect"; // 调用内置 AI 执行语言检测
@@ -44,16 +42,13 @@ export const MSG_OPEN_SEPARATE_WINDOW = "open_separate_window"; // 请求后台�
 export const PORT_STREAM_FETCH = "kiss_stream_fetch"; // 双向长连接端口名称：用于大模型翻译时的流式输出通道
 export const MSG_UPDATE_ICON = "update_icon"; // 通知后台脚本更新扩展的工具栏图标状态 (激活/灰色状态)
 export const MSG_SHA256 = "sha256"; // 请求后台脚本代算 SHA-256 签名
+export const MSG_SYNC_RULES = "sync_rules"; // 請背景頁同步個人規則（content.js 不打包 webdav）
+export const MSG_SYNC_DATA = "sync_data"; // 請背景頁同步單一設定檔並回傳結果（設定頁的 useStorage）
 
 // --- 用于 Window.postMessage 与自定义事件通信的事件名称 ---
-export const EVENT_KISS_INNER = "cocogo_inner"; // 插件沙箱/内容脚本内部事件
 export const EVENT_KISS_TRANSLATOR = "cocogo_translator"; // 暴露给网页环境的外部交互事件
 
 // --- 视频与字幕翻译特定消息类型 ---
 // ⚠️ 此值同时被硬编码在 src/injectors/xmlhttp.js 中（注入器以序列化方式送入页面环境，
 //    无法 import 常量）。两处必须同步修改，否则 YouTube 字幕拦截会「静默失效」。
 export const MSG_XHR_DATA_YOUTUBE = "COCOGO_XHR_DATA_YOUTUBE"; // 传递 YouTube 拦截到的字幕 XHR 数据
-
-// --- 字幕菜单控制状态类型 ---
-export const MSG_MENUS_PROGRESSED = "progressed"; // 进度事件
-export const MSG_MENUS_UPDATEFORM = "updateFormData"; // 更新表单参数数据

@@ -22,11 +22,22 @@ import {
   OPT_SYNCTYPE_WORKER,
   OPT_SYNCTYPE_WEBDAV,
   OPT_SYNCTYPE_GIST,
-  OPT_SYNCTOKEN_PERFIX,
 } from "../../config";
 import { useState } from "react";
 import { changeSyncEncryptKey, syncSettingAndRules } from "../../libs/sync";
+import {
+  SHARE_FORMAT_ENCRYPTED,
+  SHARE_FORMAT_LEGACY,
+  decodeShareString,
+  detectShareStringFormat,
+  encodeShareString,
+} from "../../libs/shareString";
+import SharePassphraseDialog, {
+  SHARE_DIALOG_CREATE,
+  SHARE_DIALOG_UNLOCK,
+} from "./SharePassphraseDialog";
 import { useAlert } from "../../hooks/Alert";
+import { useConfirm } from "../../hooks/Confirm";
 import { useSetting } from "../../hooks/Setting";
 import { kissLog } from "../../libs/log";
 import SyncIcon from "@mui/icons-material/Sync";
@@ -36,6 +47,37 @@ import EditIcon from "@mui/icons-material/Edit";
 import VisibilityIcon from "@mui/icons-material/Visibility";
 import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
 
+// 確認框裡最多顯示的網址長度（網址來自分享字串，不可信）；主機名稱在最前面，截掉尾端不影響辨認
+const MAX_SHOWN_SYNC_URL_LENGTH = 200;
+
+const shortenUrl = (url) =>
+  url.length > MAX_SHOWN_SYNC_URL_LENGTH
+    ? `${url.slice(0, MAX_SHOWN_SYNC_URL_LENGTH)}…`
+    : url;
+
+/**
+ * 確認框中的一列「標籤＋值」；值可能是很長的網址，允許任意處換行。
+ * 確認框的內文放在 <p> 裡，所以只能用行內元素（以 display: block 換行）。
+ */
+function ShareTargetField({ label, value }) {
+  return (
+    <Box component="span" sx={{ display: "block", mt: 1.5 }}>
+      {label}
+      <Box
+        component="span"
+        sx={{
+          display: "block",
+          color: "text.primary",
+          fontFamily: "monospace",
+          overflowWrap: "anywhere",
+        }}
+      >
+        {value}
+      </Box>
+    </Box>
+  );
+}
+
 /**
  * 云端备份与同步设置主面板组件 (SyncSetting)
  */
@@ -44,6 +86,7 @@ export default function SyncSetting() {
   // 全局同步数据状态 Hook
   const { sync, updateSync } = useSync();
   const alert = useAlert();
+  const confirm = useConfirm();
   // 数据同步过程中的 Loading 状态
   const [loading, setLoading] = useState(false);
   // 同步加密口令只能通过弹窗设定/修改，避免主表单直接误改导致云端密文不可读。
@@ -56,6 +99,9 @@ export default function SyncSetting() {
   // 敏感字段默认隐藏，用户可临时切换明文查看。
   const [showSyncKey, setShowSyncKey] = useState(false);
   const [showSyncEncryptKey, setShowSyncEncryptKey] = useState(false);
+  // 分享字串對話框：create＝設定分享密碼並複製，unlock＝輸入分享密碼以匯入
+  const [shareDialogMode, setShareDialogMode] = useState(null);
+  const [pendingShareString, setPendingShareString] = useState("");
   const { reloadSetting } = useSetting();
 
   const getSyncErrorMessage = (err, fallback = i18n("sync_failed")) => {
@@ -99,61 +145,113 @@ export default function SyncSetting() {
     }
   };
 
-  // 将当前同步服务的 Url、User、Key 生成一段 Base64 分享口令以支持跨设备一键同步导入
-  const handleGenerateShareString = async () => {
+  // 🔒 分享字串含同步密碼與同步加密密碼：一律以分享密碼加密（見 libs/shareString.js），
+  //    而且不把字串或剪貼簿內容寫進記錄。
+  const handleGenerateShareString = () => {
+    setShareDialogMode(SHARE_DIALOG_CREATE);
+  };
+
+  const closeShareDialog = () => {
+    setShareDialogMode(null);
+    setPendingShareString("");
+  };
+
+  // 以分享密碼加密目前的同步連線設定並複製；失敗時由對話框顯示錯誤
+  const handleCreateShareString = async (passphrase) => {
+    const shareString = await encodeShareString(
+      { syncType, syncUrl, syncUser, syncKey, syncEncryptKey },
+      passphrase
+    );
+    await navigator.clipboard.writeText(shareString);
+    closeShareDialog();
+    alert.success(i18n("share_string_copied"));
+  };
+
+  // 🔒 分享字串會整組取代目前的同步連線；精心製作的字串可能把同步導向別人的伺服器，
+  //    之後同步時設定與規則就會上傳到那裡。已有連線時，先列出它要連去哪裡讓使用者確認。
+  //    只顯示同步方式與網址，不顯示字串裡的密碼。
+  const confirmReplaceSync = async (config) => {
+    const hasSyncConnection = [
+      syncUrl,
+      syncUser,
+      syncKey,
+      syncEncryptKey,
+    ].some(Boolean);
+    if (!hasSyncConnection) {
+      return true;
+    }
+
+    const confirmed = await confirm({
+      title: i18n("share_string_replace_sync_title"),
+      message: (
+        <>
+          {i18n("share_string_replace_sync_message")}
+          <ShareTargetField
+            label={i18n("data_sync_type")}
+            value={config.syncType}
+          />
+          {/* Gist 的連線目標由 GitHub 權杖決定，網址欄位沒有意義 */}
+          {config.syncType !== OPT_SYNCTYPE_GIST && (
+            <ShareTargetField
+              label={i18n("data_sync_url")}
+              value={shortenUrl(config.syncUrl)}
+            />
+          )}
+        </>
+      ),
+      confirmText: i18n("share_string_replace_sync_action"),
+      cancelText: i18n("cancel"),
+    });
+    return confirmed === true;
+  };
+
+  // 以分享密碼解開剪貼簿裡的加密分享字串並套用。
+  // 確認框疊在分享密碼對話框上：寫入失敗時，錯誤仍由分享密碼對話框顯示
+  const handleUnlockShareString = async (passphrase) => {
+    const { config } = await decodeShareString(pendingShareString, passphrase);
+    if (!(await confirmReplaceSync(config))) {
+      closeShareDialog();
+      return;
+    }
+    await updateSync(config);
+    closeShareDialog();
+    alert.success(i18n("share_string_imported"));
+  };
+
+  // 舊版 cg_ 字串只是 base64、沒有加密：仍可匯入，但要提醒使用者
+  const importLegacyShareString = async (text) => {
     try {
-      const base64Config = btoa(
-        JSON.stringify({
-          syncType: syncType,
-          syncUrl: syncUrl,
-          syncUser: syncUser,
-          syncKey: syncKey,
-          syncEncryptKey: syncEncryptKey,
-        })
-      );
-      const shareString = `${OPT_SYNCTOKEN_PERFIX}${base64Config}`;
-      await navigator.clipboard.writeText(shareString);
-      kissLog("Share string copied to clipboard", shareString);
-    } catch (error) {
-      kissLog("Failed to copy share string to clipboard", error);
+      const { config } = await decodeShareString(text);
+      if (!(await confirmReplaceSync(config))) {
+        return;
+      }
+      await updateSync(config);
+      alert.warning(i18n("share_string_legacy_imported"));
+    } catch (err) {
+      kissLog("import legacy share string", err?.code || err?.name || "error");
+      alert.error(i18n("share_string_invalid"));
     }
   };
 
-  // 从系统剪贴板中读取分享口令并进行解析，一键恢复同步服务连接
+  // 從剪貼簿讀取分享字串：加密格式先詢問分享密碼，舊版格式直接匯入並警告
   const handleImportFromClipboard = async () => {
+    let text;
     try {
-      const text = await navigator.clipboard.readText();
-      kissLog("read_clipboard", text);
-      if (text.startsWith(OPT_SYNCTOKEN_PERFIX)) {
-        const base64Config = text.slice(OPT_SYNCTOKEN_PERFIX.length);
-        const jsonString = atob(base64Config);
-        const updatedConfig = JSON.parse(jsonString);
+      text = await navigator.clipboard.readText();
+    } catch (err) {
+      kissLog("read clipboard", err?.name || "error");
+      alert.error(i18n("share_string_read_failed"));
+      return;
+    }
 
-        // 验证同步服务类型是否合法
-        if (!OPT_SYNCTYPE_ALL.includes(updatedConfig.syncType)) {
-          kissLog("error syncType", updatedConfig.syncType);
-          return;
-        }
-
-        if (
-          updatedConfig.syncUrl ||
-          updatedConfig.syncType === OPT_SYNCTYPE_GIST
-        ) {
-          updateSync({
-            syncType: updatedConfig.syncType,
-            syncUrl: updatedConfig.syncUrl,
-            syncUser: updatedConfig.syncUser,
-            syncKey: updatedConfig.syncKey,
-            syncEncryptKey: updatedConfig.syncEncryptKey || "",
-          });
-        } else {
-          kissLog("Invalid config structure");
-        }
-      } else {
-        kissLog("Invalid share string", text);
-      }
-    } catch (error) {
-      kissLog("Failed to read from clipboard or parse JSON", error);
+    const format = detectShareStringFormat(text);
+    if (format === SHARE_FORMAT_ENCRYPTED) {
+      setPendingShareString(text);
+      setShareDialogMode(SHARE_DIALOG_UNLOCK);
+    } else if (format === SHARE_FORMAT_LEGACY) {
+      await importLegacyShareString(text);
+    } else {
+      alert.error(i18n("share_string_invalid"));
     }
   };
 
@@ -385,10 +483,11 @@ export default function SyncSetting() {
           >
             {i18n("sync_now")}
           </LoadingButton>
-          {/* 生成同步分享码并拷贝到剪贴板 */}
+          {/* 以分享密碼加密同步設定並複製到剪貼簿（連線設定完整時才能使用） */}
           <Button
             size="small"
             variant="outlined"
+            disabled={(!isGistSync && !syncUrl) || !syncKey}
             onClick={handleGenerateShareString}
             startIcon={<ContentCopyIcon />}
           >
@@ -453,6 +552,15 @@ export default function SyncSetting() {
           </LoadingButton>
         </DialogActions>
       </Dialog>
+      <SharePassphraseDialog
+        mode={shareDialogMode}
+        onClose={closeShareDialog}
+        onSubmit={
+          shareDialogMode === SHARE_DIALOG_UNLOCK
+            ? handleUnlockShareString
+            : handleCreateShareString
+        }
+      />
     </Box>
   );
 }

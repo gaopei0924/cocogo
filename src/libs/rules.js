@@ -15,40 +15,62 @@ import {
 } from "../config";
 import { loadOrFetchSubRules } from "./subRules";
 import { getRulesWithDefault, setRules, getDisabledSubRules } from "./storage";
-import { trySyncRules } from "./sync";
+import { trySyncRulesPolyfill } from "./syncPolyfill";
 import { kissLog } from "./log";
+import { stripRuleScripts } from "./ruleSecurity";
+import { sanitizeRemoteCss } from "./cssSanitize";
+
+// 規則中會注入網頁的 CSS：injectCss 是整份樣式表，其餘是加在譯文或目標元素上的宣告
+const RULE_CSS_KEYS = Object.freeze([
+  "injectCss",
+  "termsStyle",
+  "highlightStyle",
+  "textExtStyle",
+  "selectStyle",
+  "parentStyle",
+  "grandStyle",
+]);
+
+// 清理後與原值不同的 CSS 欄位：[[key, 清理後的 CSS], ...]
+const unsafeCssFields = (rule) =>
+  RULE_CSS_KEYS.filter((key) => typeof rule[key] === "string" && rule[key])
+    .map((key) => [key, sanitizeRemoteCss(rule[key])])
+    .filter(([key, css]) => css !== rule[key]);
 
 /**
- * 遠端訂閱規則中禁止攜帶的可執行腳本欄位。
- * 這些欄位會被 Sval 直譯器實際執行（見 libs/translator.js），
- * 若允許來自遠端，等同讓訂閱來源持有者在使用者造訪的任何網頁執行任意 JS。
+ * 移除遠端規則 CSS 中會載入外部資源的寫法（url()、@import 等，見 libs/cssSanitize.js）。
+ * 版面修正這類單純的宣告照常保留，預設訂閱規則的 injectCss 就是這種用法。
+ * @param {object|null|undefined} rule
+ * @returns {object|null|undefined} 有變動時回傳新物件，否則回傳原引用
  */
-const REMOTE_FORBIDDEN_SCRIPT_KEYS = [
-  "injectJs",
-  "transStartHook",
-  "transEndHook",
-];
-
-/**
- * 剝除遠端訂閱規則中的可執行腳本欄位。
- *
- * 安全邊界：只信任使用者本機輸入的個人規則可攜帶腳本；任何經由網路取得的規則
- * 一律視為不可信資料。同時滿足 Chrome MV3 對「以直譯器執行遠端取得指令」的禁止規定。
- *
- * @param {object|null} rule 由遠端訂閱來源取得並比對成功的規則物件
- * @returns {object|null} 已剝除腳本欄位的新規則物件（不變更傳入物件）
- */
-function sanitizeRemoteRule(rule) {
-  if (!rule) {
+const stripRuleCssResources = (rule) => {
+  if (!rule || typeof rule !== "object") {
     return rule;
   }
+  const fields = unsafeCssFields(rule);
+  if (fields.length === 0) {
+    return rule;
+  }
+  kissLog(
+    "remote rule: removed external resources from CSS",
+    fields.map(([key]) => key)
+  );
+  return { ...rule, ...Object.fromEntries(fields) };
+};
 
-  // 以空字串覆寫而非 delete：下游 mergeRules 以 `?.trim()` 判斷是否覆蓋，
-  // 空字串會被視為「未設定」而繼續繼承，行為與使用者未填寫完全一致。
-  return {
-    ...rule,
-    ...Object.fromEntries(REMOTE_FORBIDDEN_SCRIPT_KEYS.map((key) => [key, ""])),
-  };
+/**
+ * 清理遠端訂閱規則：剝除可執行腳本欄位，並讓 CSS 不能載入或外送任何資源。
+ *
+ * 安全邊界：只信任使用者本機輸入的個人規則可攜帶腳本與任意 CSS；任何經由網路取得的規則
+ * 一律視為不可信資料。同時滿足 Chrome MV3 對「以直譯器執行遠端取得指令」的禁止規定。
+ * 腳本欄位清單統一定義於 libs/ruleSecurity.js。
+ * CSS 不能執行程式碼，但 url() 搭配屬性選擇器能把頁面內容送出去，所以只拿掉外部資源。
+ *
+ * @param {object|null} rule 由遠端訂閱來源取得並比對成功的規則物件
+ * @returns {object|null} 清理後的規則物件（不變更傳入物件）
+ */
+export function sanitizeRemoteRule(rule) {
+  return stripRuleCssResources(stripRuleScripts(rule));
 }
 
 /**
@@ -417,8 +439,11 @@ export const checkRules = (rules) => {
  * 保存或更新单条用户自定义规则。
  * 检查是否存在冲突并进行属性合并，最后同步更新规则列表。
  * @param {Object} curRule 待保存的规则对象
+ * @param {Function} [syncRules] 存檔後觸發的雲端同步。背景頁直接傳入 sync.js 的 trySyncRules；
+ *   其餘環境經由 syncPolyfill（擴充功能前台請背景頁代為同步，油猴在本地同步）。
+ *   本檔會被打包進 content.js，不能直接 import sync.js，否則會連同 webdav 一起打包。
  */
-export const saveRule = async (curRule) => {
+export const saveRule = async (curRule, syncRules = trySyncRulesPolyfill) => {
   // 获取当前所有的规则列表
   const rules = await getRulesWithDefault();
 
@@ -466,5 +491,5 @@ export const saveRule = async (curRule) => {
   await setRules(rules);
 
   // 触发跨端/多终端规则同步
-  trySyncRules();
+  syncRules();
 };

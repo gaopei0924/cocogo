@@ -26,20 +26,129 @@ import { useTheme, alpha } from "@mui/material/styles";
 import Logo from "../../components/Logo";
 import { isValidWord } from "../../libs/utils";
 import { useDarkMode } from "../../hooks/ColorMode";
+import { BRAND_NAME } from "../../config/brand";
+
+/**
+ * 標頭按鈕的共用樣式。hover 一律用中性的 action.hover，不再每顆按鈕各自一種顏色；
+ * 透明度一律交給 alpha() 計算，避免 `rgb(...)` + "20" 這種瀏覽器會整條丟掉的無效值。
+ *
+ * @param {import("@mui/material/styles").Theme} theme MUI 主題。
+ * @returns {Object} sx 樣式物件。
+ */
+const getHeaderBtnSx = (theme) => ({
+  borderRadius: "6px",
+  padding: "5px",
+  minWidth: "30px",
+  minHeight: "30px",
+  color: theme.palette.text.secondary,
+  backgroundColor: "transparent",
+  transition: "background-color .2s ease, color .2s ease",
+  "&:hover": {
+    backgroundColor: theme.palette.action.hover,
+  },
+});
+
+/**
+ * 切換鈕樣式：只有「已啟用」時才用主色加淡底，未啟用維持次要文字色。
+ *
+ * @param {import("@mui/material/styles").Theme} theme MUI 主題。
+ * @param {boolean} pressed 是否為啟用狀態。
+ * @returns {Object} sx 樣式物件。
+ */
+const getToggleBtnSx = (theme, pressed) => {
+  const baseSx = getHeaderBtnSx(theme);
+  if (!pressed) {
+    return baseSx;
+  }
+
+  return {
+    ...baseSx,
+    color: theme.palette.primary.main,
+    backgroundColor: alpha(theme.palette.primary.main, 0.12),
+    "&:hover": {
+      backgroundColor: alpha(theme.palette.primary.main, 0.2),
+    },
+  };
+};
+
+/**
+ * 關閉鈕樣式：唯一帶語意色的按鈕，hover 時轉為錯誤色提示「會關掉」。
+ *
+ * @param {import("@mui/material/styles").Theme} theme MUI 主題。
+ * @returns {Object} sx 樣式物件。
+ */
+const getCloseBtnSx = (theme) => ({
+  ...getHeaderBtnSx(theme),
+  "&:hover": {
+    backgroundColor: alpha(theme.palette.error.main, 0.12),
+    color: theme.palette.error.main,
+  },
+});
+
+const HEADER_ICON_SX = { width: 16, height: 16 };
+
+// 滑鼠移出按鈕後取消焦點，避免點完後一直停留在焦點樣式
+const blurOnLeave = (e) => e.currentTarget.blur();
+
+/**
+ * 標頭的圖示按鈕。aria-label 與 title 用同一段文字，螢幕閱讀器與滑鼠提示一致。
+ *
+ * @param {Object} props
+ * @param {string} props.label 按鈕的可讀名稱。
+ * @param {Function} props.onClick 點擊回呼。
+ * @param {Object} props.sx 按鈕樣式。
+ * @param {boolean} [props.pressed] 切換鈕的啟用狀態；一般按鈕不傳。
+ * @param {React.ReactNode} props.children 圖示。
+ */
+function HeaderIconButton({ label, onClick, sx, pressed, children }) {
+  return (
+    <IconButton
+      size="small"
+      aria-label={label}
+      title={label}
+      aria-pressed={pressed}
+      onClick={onClick}
+      onMouseLeave={blurOnLeave}
+      sx={sx}
+    >
+      {children}
+    </IconButton>
+  );
+}
+
+/**
+ * 依目前主題模式挑選圖示（三段循環，不是開關，所以不加 aria-pressed）。
+ *
+ * @param {string} darkMode "dark" | "auto" | "light"
+ * @returns {JSX.Element} 對應的圖示。
+ */
+function DarkModeStateIcon({ darkMode }) {
+  if (darkMode === "dark") {
+    return <DarkModeIcon sx={HEADER_ICON_SX} />;
+  }
+  if (darkMode === "auto") {
+    return <BrightnessAutoIcon sx={HEADER_ICON_SX} />;
+  }
+  return <LightModeIcon sx={HEADER_ICON_SX} />;
+}
 
 /**
  * 划词翻译框的顶部导航栏组件
+ *
+ * 狀態語意（容易搞反，集中寫在這裡）：
+ * - hideClickAway=false 代表點外面不會關閉，也就是「已鎖定」。
+ * - followSelection=false 代表翻譯框停在原地，也就是「已釘住」。
  *
  * @param {Object} props
  * @param {Function} props.setShowBox - 控制划词翻译框显隐的 React setter
  * @param {boolean} props.simpleStyle - 极简模式开关状态
  * @param {Function} props.setSimpleStyle - 控制极简模式开关的 React setter
- * @param {boolean} props.hideClickAway - 点击外部是否自动隐藏划词框的锁定开关状态
- * @param {Function} props.setHideClickAway - 锁定开关的 React setter
- * @param {boolean} props.followSelection - 划词框是否紧跟选区的定位锁定状态
- * @param {Function} props.setFollowSelection - 定位锁定状态的 React setter
+ * @param {boolean} props.hideClickAway - 点击外部是否自动隐藏划词框
+ * @param {Function} props.setHideClickAway - 对应的 React setter
+ * @param {boolean} props.followSelection - 划词框是否跟随选区移动
+ * @param {Function} props.setFollowSelection - 对应的 React setter
  */
-function TranBoxHeader({
+export function TranBoxHeader({
   setShowBox,
   simpleStyle,
   setSimpleStyle,
@@ -52,29 +161,14 @@ function TranBoxHeader({
   const i18n = useI18n();
   const { darkMode, toggleDarkMode } = useDarkMode();
 
-  const iconColor = theme.palette.text.secondary;
+  const locked = !hideClickAway;
+  const pinned = !followSelection;
 
   // 请求在独立的无边框小窗口中打开翻译框
   const openSeparateWindow = useCallback(() => {
     sendBgMsg(MSG_OPEN_SEPARATE_WINDOW);
     // REVIEW: 在独立小窗口中打开翻译后，并未同时调用 setShowBox(false) 来隐藏当前页面上的划词翻译框，这可能导致页面上残留已打开的翻译框，体验上可进一步优化。
   }, []);
-
-  // 鼠标移出按钮后，自动取消焦点
-  const blurOnLeave = (e) => e.currentTarget.blur();
-
-  // 顶部操作图标按钮的基础通用样式配置
-  const baseBtnStyle = {
-    borderRadius: "6px",
-    padding: "5px",
-    minWidth: "30px",
-    minHeight: "30px",
-    transition: "all 0.2s ease",
-    backgroundColor: "transparent",
-    "& svg": {
-      color: iconColor,
-    },
-  };
 
   return (
     <Box
@@ -100,7 +194,7 @@ function TranBoxHeader({
           minWidth: 0,
         }}
       >
-        {/* 左侧：Logo 图标与版本号显示 */}
+        {/* 左側：Logo 與品牌名。Logo 不可點，所以不給 hover 效果；版本號對讀者沒有用，拿掉 */}
         <Stack
           direction="row"
           alignItems="center"
@@ -118,15 +212,10 @@ function TranBoxHeader({
               borderRadius: "4px",
               backgroundColor: theme.palette.background.paper,
               border: `1px solid ${theme.palette.divider}`,
-              transition: "all 0.2s ease",
-              "&:hover": {
-                boxShadow: theme.shadows[2],
-                transform: "translateY(-1px)",
-                backgroundColor: theme.palette.action.hover,
-              },
             }}
           >
-            <Logo size={16} />
+            {/* 右邊已經寫出品牌名，圖片設為裝飾，螢幕閱讀器才不會念兩次 */}
+            <Logo size={16} alt="" />
           </Box>
 
           <Typography
@@ -141,7 +230,7 @@ function TranBoxHeader({
               whiteSpace: "nowrap",
             }}
           >
-            {`${process.env.REACT_APP_NAME} v${process.env.REACT_APP_VERSION}`}
+            {BRAND_NAME}
           </Typography>
         </Stack>
 
@@ -154,187 +243,74 @@ function TranBoxHeader({
         >
           {/* 独立窗口打开 */}
           {isExt && (
-            <IconButton
-              size="small"
-              title={i18n("open_separate_window")}
+            <HeaderIconButton
+              label={i18n("open_separate_window")}
               onClick={openSeparateWindow}
-              onMouseLeave={blurOnLeave}
-              sx={{
-                ...baseBtnStyle,
-                "&:hover": {
-                  backgroundColor: theme.palette.primary.light + "20",
-                  transform: "scale(1.05)",
-                  boxShadow: theme.shadows[2],
-                  "& svg": { color: theme.palette.primary.main },
-                },
-                "&:active": {
-                  transform: "scale(0.95)",
-                  backgroundColor: theme.palette.primary.light + "40",
-                },
-              }}
+              sx={getHeaderBtnSx(theme)}
             >
-              <OpenInNewIcon sx={{ width: 16, height: 16 }} />
-            </IconButton>
+              <OpenInNewIcon sx={HEADER_ICON_SX} />
+            </HeaderIconButton>
           )}
 
-          {/* 锁定划词框 (点击外部不消失) */}
-          <IconButton
-            size="small"
-            title={i18n("btn_tip_click_away")}
-            onMouseLeave={blurOnLeave}
+          {/* 鎖定：點翻譯框外面也不會關閉 */}
+          <HeaderIconButton
+            label={i18n("tranbox_lock")}
+            pressed={locked}
             onClick={() => setHideClickAway((pre) => !pre)}
-            sx={{
-              ...baseBtnStyle,
-              "&:hover": {
-                backgroundColor: theme.palette.success.light + "20",
-                transform: "scale(1.05)",
-                boxShadow: theme.shadows[2],
-                "& svg": { color: theme.palette.success.main },
-              },
-              "&:active": {
-                transform: "scale(0.95)",
-                backgroundColor: theme.palette.success.light + "40",
-              },
-            }}
+            sx={getToggleBtnSx(theme, locked)}
           >
-            {hideClickAway ? (
-              <LockOpenIcon
-                sx={{
-                  width: 16,
-                  height: 16,
-                  color: theme.palette.success.main,
-                }}
-              />
+            {locked ? (
+              <LockIcon sx={HEADER_ICON_SX} />
             ) : (
-              <LockIcon sx={{ width: 16, height: 16 }} />
+              <LockOpenIcon sx={HEADER_ICON_SX} />
             )}
-          </IconButton>
+          </HeaderIconButton>
 
-          {/* 固定位置/跟随划词选区位置切换 */}
-          <IconButton
-            size="small"
-            title={i18n("btn_tip_follow_selection")}
-            onMouseLeave={blurOnLeave}
+          {/* 釘住：翻譯框停在原地，不跟著選取文字移動 */}
+          <HeaderIconButton
+            label={i18n("tranbox_pin")}
+            pressed={pinned}
             onClick={() => setFollowSelection((pre) => !pre)}
-            sx={{
-              ...baseBtnStyle,
-              "&:hover": {
-                backgroundColor: theme.palette.warning.light + "20",
-                transform: "scale(1.05)",
-                boxShadow: theme.shadows[2],
-                "& svg": { color: theme.palette.warning.main },
-              },
-              "&:active": {
-                transform: "scale(0.95)",
-                backgroundColor: theme.palette.warning.light + "40",
-              },
-            }}
+            sx={getToggleBtnSx(theme, pinned)}
           >
-            {followSelection ? (
-              <PushPinOutlinedIcon
-                sx={{
-                  width: 16,
-                  height: 16,
-                  color: theme.palette.warning.main,
-                }}
-              />
+            {pinned ? (
+              <PushPinIcon sx={HEADER_ICON_SX} />
             ) : (
-              <PushPinIcon sx={{ width: 16, height: 16 }} />
+              <PushPinOutlinedIcon sx={HEADER_ICON_SX} />
             )}
-          </IconButton>
+          </HeaderIconButton>
 
-          {/* 极简折叠样式切换 */}
-          <IconButton
-            size="small"
-            title={i18n("btn_tip_simple_style")}
-            onMouseLeave={blurOnLeave}
+          {/* 精簡模式 */}
+          <HeaderIconButton
+            label={i18n("tranbox_compact")}
+            pressed={Boolean(simpleStyle)}
             onClick={() => setSimpleStyle((pre) => !pre)}
-            sx={{
-              ...baseBtnStyle,
-              "&:hover": {
-                backgroundColor: theme.palette.info.light + "20",
-                transform: "scale(1.05)",
-                boxShadow: theme.shadows[2],
-                "& svg": { color: theme.palette.info.main },
-              },
-              "&:active": {
-                transform: "scale(0.95)",
-                backgroundColor: theme.palette.info.light + "40",
-              },
-            }}
+            sx={getToggleBtnSx(theme, Boolean(simpleStyle))}
           >
             {simpleStyle ? (
-              <UnfoldMoreIcon
-                sx={{ width: 16, height: 16, color: theme.palette.info.main }}
-              />
+              <UnfoldMoreIcon sx={HEADER_ICON_SX} />
             ) : (
-              <UnfoldLessIcon sx={{ width: 16, height: 16 }} />
+              <UnfoldLessIcon sx={HEADER_ICON_SX} />
             )}
-          </IconButton>
+          </HeaderIconButton>
 
           {/* 深色/浅色/自动主题模式切换 */}
-          <IconButton
-            size="small"
-            title={i18n("btn_tip_dark_mode")}
-            onMouseLeave={blurOnLeave}
+          <HeaderIconButton
+            label={i18n("btn_tip_dark_mode")}
             onClick={toggleDarkMode}
-            sx={{
-              ...baseBtnStyle,
-              "&:hover": {
-                backgroundColor: theme.palette.warning.light + "20",
-                transform: "scale(1.05)",
-                boxShadow: theme.shadows[2],
-                "& svg": { color: theme.palette.warning.main },
-              },
-              "&:active": {
-                transform: "scale(0.95)",
-                backgroundColor: theme.palette.warning.light + "40",
-              },
-            }}
+            sx={getHeaderBtnSx(theme)}
           >
-            {darkMode === "dark" ? (
-              <DarkModeIcon
-                sx={{
-                  width: 16,
-                  height: 16,
-                  color: theme.palette.warning.main,
-                }}
-              />
-            ) : darkMode === "auto" ? (
-              <BrightnessAutoIcon
-                sx={{
-                  width: 16,
-                  height: 16,
-                  color: theme.palette.info.main,
-                }}
-              />
-            ) : (
-              <LightModeIcon sx={{ width: 16, height: 16 }} />
-            )}
-          </IconButton>
+            <DarkModeStateIcon darkMode={darkMode} />
+          </HeaderIconButton>
 
           {/* 关闭翻译框 */}
-          <IconButton
-            size="small"
-            title={i18n("close")}
-            onMouseLeave={blurOnLeave}
+          <HeaderIconButton
+            label={i18n("close")}
             onClick={() => setShowBox(false)}
-            sx={{
-              ...baseBtnStyle,
-              "&:hover": {
-                backgroundColor: theme.palette.error.light + "20",
-                transform: "scale(1.05)",
-                boxShadow: theme.shadows[2],
-                "& svg": { color: theme.palette.error.main },
-              },
-              "&:active": {
-                transform: "scale(0.95)",
-                backgroundColor: theme.palette.error.light + "40",
-              },
-            }}
+            sx={getCloseBtnSx(theme)}
           >
-            <CloseIcon sx={{ width: 16, height: 16 }} />
-          </IconButton>
+            <CloseIcon sx={HEADER_ICON_SX} />
+          </HeaderIconButton>
         </Stack>
       </Stack>
     </Box>
@@ -363,8 +339,8 @@ function TranBoxContent({
 }) {
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
-  const scrollbarTrackColor =
-    theme.palette.mode === "dark" ? "#1f1f23" : theme.palette.background.paper;
+  // 捲軸軌道跟底板同色；深色模式不再另用一套 #1f1f23，和主題的石板藍底板對齊
+  const scrollbarTrackColor = theme.palette.background.paper;
   const scrollbarThumbColor =
     theme.palette.mode === "dark"
       ? alpha(theme.palette.text.primary, 0.28)

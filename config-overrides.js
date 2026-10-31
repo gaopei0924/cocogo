@@ -5,7 +5,10 @@ const MiniCssExtractPlugin = require("mini-css-extract-plugin");
 const TerserPlugin = require("terser-webpack-plugin");
 // const webpack = require("webpack");
 
-console.log("process.env.REACT_APP_CLIENT", process.env.REACT_APP_CLIENT);
+// 擴充功能 Popup 與設定頁專用範本：lang="zh-Hant-TW"、標題為品牌名、不載入遠端資源。
+// 放在 src/：public/ 會被原封不動複製進每個建置輸出，範本放那裡就會跟著上架。
+// public/index.html 帶有 SEO 與社群分享標記，只留給 web 版首頁與油猴版使用。
+const extensionHtml = paths.appSrc + "/extension.html";
 
 // 方案 A：浏览器扩展的 Webpack 覆盖配置 (Popup, Options, Background, Content Scripts)
 const extWebpack = (config, env) => {
@@ -59,7 +62,7 @@ const extWebpack = (config, env) => {
     new HtmlWebpackPlugin({
       inject: true,
       chunks: ["options"],
-      template: paths.appHtml,
+      template: extensionHtml,
       filename: "options.html",
       minify,
     }),
@@ -67,7 +70,7 @@ const extWebpack = (config, env) => {
     new HtmlWebpackPlugin({
       inject: true,
       chunks: ["popup"],
-      template: paths.appHtml,
+      template: extensionHtml,
       filename: "popup.html",
       minify,
     }),
@@ -85,7 +88,8 @@ const extWebpack = (config, env) => {
 // 方案 B：油猴脚本 (Userscript) 编译覆盖配置
 const userscriptWebpack = (config, env) => {
   // 定义油猴脚本特有的 Meta 元数据头部信息 banner
-  // REVIEW: @connect 声明中 generativelanguage.googleapis.com 出现了两次，建议删除一行冗余配置。
+  // @connect 只列程式實際會連線的網域。微軟相關：微軟翻譯走 edge.microsoft.com（src/apis/trans.js），
+  // Azure 翻譯走 api.cognitive.microsofttranslator.com（src/config/api.js），Bing 詞典走 www.bing.com
   const banner = `// ==UserScript==
 // @name          ${process.env.REACT_APP_NAME}
 // @namespace     ${process.env.REACT_APP_HOMEPAGE}
@@ -117,14 +121,12 @@ const userscriptWebpack = (config, env) => {
 // @connect       translate-pa.googleapis.com
 // @connect       generativelanguage.googleapis.com
 // @connect       api.cognitive.microsofttranslator.com
-// @connect       api-edge.cognitive.microsofttranslator.com
 // @connect       edge.microsoft.com
 // @connect       bing.com
 // @connect       api-free.deepl.com
 // @connect       api.deepl.com
 // @connect       www2.deepl.com
 // @connect       api.openai.com
-// @connect       generativelanguage.googleapis.com
 // @connect       openai.azure.com
 // @connect       workers.dev
 // @connect       github.io
@@ -141,6 +143,7 @@ const userscriptWebpack = (config, env) => {
 // @connect       ephone.ai
 // @connect       translate.volcengine.com
 // @connect       dict.youdao.com
+// @connect       zdic.net
 // @connect       api.anthropic.com
 // @connect       api.deepseek.com
 // @connect       opencode.ai

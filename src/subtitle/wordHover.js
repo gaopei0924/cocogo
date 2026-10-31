@@ -1,6 +1,8 @@
 import { apiMicrosoftDict } from "../apis/index.js";
 import { logger } from "../libs/log.js";
 import { trustedTypesHelper } from "../libs/trustedTypes.js";
+import { BRAND_COLOR } from "../config/brand.js";
+import { publishAddWord } from "../libs/addWordChannel.js";
 
 /**
  * 动态向网页 document.head 中注入生词 hover 及详情气泡弹窗所需的 CSS 样式
@@ -11,12 +13,13 @@ export const addWordHoverStyles = () => {
 
   const style = document.createElement("style");
   style.id = "kiss-word-hover-styles";
+  // 強調色取自品牌色票（取代殘留的舊淺藍）；在 90% 黑的氣泡底上對比約 4.7:1 以上，符合 AA
   style.textContent = `
     /* 鼠标 hover 的单词样式：呈现下划线，指示可点击查词 */
     .kiss-word-hover {
       cursor: pointer;
       text-decoration: underline;
-      text-decoration-color: #4fc3f7;
+      text-decoration-color: ${BRAND_COLOR};
       text-decoration-thickness: 2px;
     }
 
@@ -45,7 +48,7 @@ export const addWordHoverStyles = () => {
       margin-bottom: 8px;
       font-weight: bold;
       font-size: 16px;
-      color: #4fc3f7;
+      color: ${BRAND_COLOR};
     }
 
     /* 关闭气泡弹窗的 X 按钮 */
@@ -83,7 +86,7 @@ export const addWordHoverStyles = () => {
 
     /* 词性前缀标记（如 n. / v. 等） */
     .kiss-word-pos {
-      color: #4fc3f7;
+      color: ${BRAND_COLOR};
       font-weight: bold;
     }
 
@@ -132,6 +135,14 @@ export function wrapWordsWithSpans(text) {
     '<span class="kiss-subtitle-word" data-word="$1">$1</span>'
   );
 }
+
+// 氣泡標題列：單字與關閉鈕。
+// 不能寫行內 onclick：HTML 會先經過 DOMPurify（trustedTypesHelper.createHTML），事件屬性會被拿掉，
+// 關閉鈕的點擊改由 #setTooltipContent 在寫入內容後另外綁定
+const tooltipHeaderHtml = (word) => `<div class="kiss-word-tooltip-header">
+          <span>${word}</span>
+          <button type="button" class="kiss-word-tooltip-close">×</button>
+        </div>`;
 
 export class WordTooltipController {
   constructor({ getVideoContainer, getTimestamp }) {
@@ -262,14 +273,8 @@ export class WordTooltipController {
         timestamp,
       });
 
-      if (this.tooltipEl) {
-        this.tooltipEl.innerHTML =
-          trustedTypesHelper.createHTML(`<div class="kiss-word-tooltip-header">
-        <span>${word}</span>
-        <button class="kiss-word-tooltip-close" onclick="this.closest('.kiss-word-tooltip').remove()">×</button>
-      </div>
+      this.#setTooltipContent(`${tooltipHeaderHtml(word)}
       <div class="kiss-word-definition">Failed to load definition</div>`);
-      }
     }
   }
 
@@ -310,8 +315,9 @@ export class WordTooltipController {
     return { phonetic, definition, examples };
   }
 
+  // 🔒 走模組內的生詞通道，不在 document 上派送事件（見 libs/addWordChannel.js）
   #dispatchAddWord(detail) {
-    document.dispatchEvent(new CustomEvent("kiss-add-word", { detail }));
+    publishAddWord(detail);
   }
 
   #renderDictionaryResult(word, dictResult) {
@@ -319,10 +325,7 @@ export class WordTooltipController {
       dictResult &&
       (dictResult.trs || dictResult.aus || dictResult.sentences)
     ) {
-      let content = `<div class="kiss-word-tooltip-header">
-          <span>${word}</span>
-          <button class="kiss-word-tooltip-close" onclick="this.closest('.kiss-word-tooltip').remove()">×</button>
-        </div>`;
+      let content = tooltipHeaderHtml(word);
 
       if (dictResult.aus && dictResult.aus.length > 0) {
         content += "<div>";
@@ -350,19 +353,20 @@ export class WordTooltipController {
         content += "</div>";
       }
 
-      if (this.tooltipEl) {
-        this.tooltipEl.innerHTML = trustedTypesHelper.createHTML(content);
-      }
+      this.#setTooltipContent(content);
       return;
     }
 
-    if (this.tooltipEl) {
-      this.tooltipEl.innerHTML =
-        trustedTypesHelper.createHTML(`<div class="kiss-word-tooltip-header">
-          <span>${word}</span>
-          <button class="kiss-word-tooltip-close" onclick="this.closest('.kiss-word-tooltip').remove()">×</button>
-        </div>
+    this.#setTooltipContent(`${tooltipHeaderHtml(word)}
         <div class="kiss-word-definition">No definition found</div>`);
-    }
+  }
+
+  // 寫入氣泡內容並綁定關閉鈕；查詢期間氣泡已被關閉（tooltipEl 為 null）時直接略過
+  #setTooltipContent(html) {
+    if (!this.tooltipEl) return;
+    this.tooltipEl.innerHTML = trustedTypesHelper.createHTML(html);
+    this.tooltipEl
+      .querySelector(".kiss-word-tooltip-close")
+      ?.addEventListener("click", () => this.hideWordTooltip());
   }
 }
