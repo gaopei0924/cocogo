@@ -27,10 +27,12 @@ jest.mock("react-markdown", () => {
 jest.mock("./TranCont", () => {
   const React = require("react");
 
-  return ({ apiSlug }) =>
+  return ({ apiSlug, fromLang, toLang }) =>
     React.createElement("div", {
       "data-testid": "tran-cont",
       "data-api-slug": apiSlug,
+      "data-from-lang": fromLang,
+      "data-to-lang": toLang,
     });
 });
 
@@ -289,6 +291,68 @@ describe("TranForm translation service selection", () => {
       root.unmount();
     });
   });
+});
+
+describe("🔒 TranForm 下拉選單的隱藏自動填入輸入框", () => {
+  // 劃詞翻譯框掛在 open shadow root，防護罩不擋 input 事件；網頁改 MUI 隱藏輸入框的值再派送
+  // input 事件，就能換掉翻譯服務或語言、讓框裡的文字用使用者的金鑰重新翻譯
+  const nativeValueSetter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value"
+  ).set;
+
+  const transApis = [
+    { apiSlug: "google", apiName: "Google", apiType: "Google" },
+    { apiSlug: "openai", apiName: "OpenAI", apiType: "OpenAI" },
+  ];
+
+  const tranConts = (container) =>
+    [...container.querySelectorAll('[data-testid="tran-cont"]')].map((el) => ({
+      apiSlug: el.getAttribute("data-api-slug"),
+      fromLang: el.getAttribute("data-from-lang"),
+      toLang: el.getAttribute("data-to-lang"),
+    }));
+
+  beforeEach(() => {
+    apiDict.mockReset();
+    document.body.innerHTML = "";
+  });
+
+  test.each([
+    ["apiSlugs", "openai"],
+    ["fromLang", "ja"],
+    ["toLang", "en"],
+  ])(
+    "網頁偽造 %s 的 input 事件不會改設定、不會重新翻譯",
+    async (name, value) => {
+      const { container, root } = renderTranForm({
+        text: "hello",
+        apiSlugs: ["google"],
+        transApis,
+        simpleStyle: false,
+      });
+      await flushEffects();
+      const before = tranConts(container);
+      expect(before).toEqual([
+        { apiSlug: "google", fromLang: "en", toLang: "zh-CN" },
+      ]);
+
+      const input = container.querySelector(`input[name="${name}"]`);
+      nativeValueSetter.call(input, value);
+      const forged = new Event("input", { bubbles: true });
+      await act(async () => {
+        input.dispatchEvent(forged);
+        await Promise.resolve();
+      });
+
+      expect(forged.isTrusted).toBe(false);
+      expect(tranConts(container)).toEqual(before);
+
+      act(() => {
+        root.unmount();
+      });
+    }
+  );
 });
 
 describe("TranForm added words", () => {

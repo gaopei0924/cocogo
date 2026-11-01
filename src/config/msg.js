@@ -44,9 +44,10 @@ export const MSG_UPDATE_ICON = "update_icon"; // 通知后台脚本更新扩展�
 export const MSG_SHA256 = "sha256"; // 请求后台脚本代算 SHA-256 签名
 export const MSG_SYNC_RULES = "sync_rules"; // 請背景頁同步個人規則（content.js 不打包 webdav）
 export const MSG_SYNC_DATA = "sync_data"; // 請背景頁同步單一設定檔並回傳結果（設定頁的 useStorage）
+export const MSG_RELAY_TO_FRAMES = "relay_to_frames"; // 頂層 frame 請背景頁把指令廣播給同分頁的所有 frame（見 libs/frameRelay.js）
 
-// --- 用于 Window.postMessage 与自定义事件通信的事件名称 ---
-export const EVENT_KISS_TRANSLATOR = "cocogo_translator"; // 暴露给网页环境的外部交互事件
+// 🔒 原本有公開給網頁的 CustomEvent "cocogo_translator"，任何網頁都能藉它叫 Cocogo 翻譯、
+//    花掉使用者的額度；Cocogo 自己沒有用到，已整個移除，請勿再加回網頁可觸發的指令入口。
 
 // --- 视频与字幕翻译特定消息类型 ---
 // ⚠️ 此值同时被硬编码在 src/injectors/xmlhttp.js 中（注入器以序列化方式送入页面环境，

@@ -34,6 +34,7 @@ import { isValidWord, isSingleChineseChar } from "../../libs/utils";
 import { publishAddWord } from "../../libs/addWordChannel";
 import { kissLog } from "../../libs/log";
 import { tryDetectLang } from "../../libs/detect";
+import { ignoreSelectAutofill } from "../../libs/trustedEvent";
 
 /**
  * 翻译交互核心表单组件 (集成源/目标语言选择、多引擎翻译、词典展示、汉典展示、语言检测与文本输入)
@@ -235,6 +236,8 @@ export default function TranForm({
         <>
           <Box>
             {/* 各类服务参数、语种设置下拉菜单网格 */}
+            {/* 🔒 劃詞翻譯框掛在 open shadow root，每個下拉選單的 onChange 都用 ignoreSelectAutofill 包住，
+                網頁改 MUI 隱藏的自動填入輸入框換不掉服務或語言（見 libs/trustedEvent.js） */}
             <Grid container spacing={2} columns={12}>
               {/* 多选框：允许同时勾选多个翻译引擎进行结果对比 */}
               <Grid item xs={xs} md={md}>
@@ -249,10 +252,10 @@ export default function TranForm({
                   value={activeApiSlugs}
                   name="apiSlugs"
                   label={i18n("translate_service_multiple")}
-                  onChange={(e) => {
+                  onChange={ignoreSelectAutofill((e) => {
                     setHasUserChangedApiSlugs(true);
                     setApiSlugs(e.target.value);
-                  }}
+                  })}
                 >
                   {optApis.map(({ key, name }) => (
                     <MenuItem key={key} value={key}>
@@ -271,9 +274,9 @@ export default function TranForm({
                   name="fromLang"
                   value={fromLang}
                   label={i18n("from_lang")}
-                  onChange={(e) => {
+                  onChange={ignoreSelectAutofill((e) => {
                     setFromLang(e.target.value);
-                  }}
+                  })}
                 >
                   {OPT_LANGS_FROM.map(([lang, name]) => (
                     <MenuItem key={lang} value={lang}>
@@ -292,9 +295,9 @@ export default function TranForm({
                   name="toLang"
                   value={toLang}
                   label={i18n("to_lang")}
-                  onChange={(e) => {
+                  onChange={ignoreSelectAutofill((e) => {
                     setToLang(e.target.value);
-                  }}
+                  })}
                 >
                   {OPT_LANGS_TO.map(([lang, name]) => (
                     <MenuItem key={lang} value={lang}>
@@ -319,9 +322,9 @@ export default function TranForm({
                       name="toLang2"
                       value={toLang2}
                       label={i18n("to_lang2")}
-                      onChange={(e) => {
+                      onChange={ignoreSelectAutofill((e) => {
                         setToLang2(e.target.value);
-                      }}
+                      })}
                     >
                       {OPT_LANGS_TO.map(([lang, name]) => (
                         <MenuItem key={lang} value={lang}>
@@ -342,9 +345,9 @@ export default function TranForm({
                       name="enDict"
                       value={enDict}
                       label={i18n("english_dict")}
-                      onChange={(e) => {
+                      onChange={ignoreSelectAutofill((e) => {
                         setEnDict(e.target.value);
-                      }}
+                      })}
                     >
                       <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
                       {OPT_DICT_ALL.map((item) => (
@@ -366,9 +369,9 @@ export default function TranForm({
                       name="enSug"
                       value={enSug}
                       label={i18n("english_suggest")}
-                      onChange={(e) => {
+                      onChange={ignoreSelectAutofill((e) => {
                         setEnSug(e.target.value);
-                      }}
+                      })}
                     >
                       <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
                       {OPT_SUG_ALL.map((item) => (
@@ -390,9 +393,9 @@ export default function TranForm({
                       name="langDetector"
                       value={langDetector}
                       label={i18n("detected_lang")}
-                      onChange={(e) => {
+                      onChange={ignoreSelectAutofill((e) => {
                         setLangDetector(e.target.value);
-                      }}
+                      })}
                     >
                       <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
                       {OPT_LANGDETECTOR_ALL.map((item) => (

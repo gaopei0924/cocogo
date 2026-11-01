@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import { sleep, limitNumber } from "../libs/utils";
 import { isMobile } from "../libs/mobile";
+import { isTrustedEvent } from "../libs/trustedEvent";
 import useAutoHideTranBtn from "./useAutoHideTranBtn";
 import {
   APP_CONSTS,
@@ -365,8 +366,11 @@ export default function useSelectionController({
     ]
   );
 
+  // 🔒 只認真實的放開滑鼠／觸控：網頁能先用程式選好任意文字再派送 mouseup，
+  //    劃詞即翻譯模式下會直接開框翻譯（還有字典與語音預載），花掉使用者的額度
   const handleSelectionEvent = useCallback(
     async (e) => {
+      if (!isTrustedEvent(e)) return;
       if (e.button === 2) return;
       if (isTranButtonEvent(e)) return;
 
@@ -495,8 +499,9 @@ export default function useSelectionController({
         ? "dblclick"
         : "mouseup";
 
+    // 🔒 同上：網頁拿得到翻譯框的 open shadow root，能在框裡選字後派送偽造事件
     function handleInteract(e) {
-      if (!isTranboxEvent(e)) return;
+      if (!isTrustedEvent(e) || !isTranboxEvent(e)) return;
       const target = getOriginalEventTarget(e);
       const selectionRoot = getSelectionRootFromEvent(e);
       const selection = selectionRoot.getSelection?.() || window.getSelection();

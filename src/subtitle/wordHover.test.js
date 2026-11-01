@@ -5,6 +5,15 @@ import { addWordHoverStyles, WordTooltipController } from "./wordHover";
 jest.mock("../apis/index.js", () => ({
   apiMicrosoftDict: jest.fn(),
 }));
+// jsdom 無法把事件設成 isTrusted，帶 mockTrusted 標記的事件視為真實的滑鼠移入
+jest.mock("../libs/trustedEvent", () => {
+  const actual = jest.requireActual("../libs/trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
 
 describe("addWordHoverStyles", () => {
   beforeEach(() => {
@@ -61,5 +70,59 @@ describe("WordTooltipController close button", () => {
 
     expect(document.querySelector(".kiss-word-tooltip")).toBeNull();
     expect(controller.tooltipEl).toBeNull();
+  });
+});
+
+describe("WordTooltipController hover lookup", () => {
+  const createWordSpan = (word = "hello") => {
+    const root = document.createElement("div");
+    const span = document.createElement("span");
+    span.className = "kiss-subtitle-word";
+    span.dataset.word = word;
+    span.textContent = word;
+    root.appendChild(span);
+    document.body.appendChild(root);
+    return { root, span };
+  };
+
+  const pointerEnter = (trusted) => {
+    const event = new Event("pointerenter");
+    if (trusted) event.mockTrusted = true;
+    return event;
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    document.body.innerHTML = "";
+    apiMicrosoftDict.mockReset();
+    apiMicrosoftDict.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test("🔒 a page-forged pointerenter does not look the word up", () => {
+    const controller = new WordTooltipController({});
+    const { root, span } = createWordSpan();
+    controller.attachSpanListeners(root);
+
+    span.dispatchEvent(pointerEnter(false));
+    jest.advanceTimersByTime(500);
+
+    expect(apiMicrosoftDict).not.toHaveBeenCalled();
+    expect(span.classList.contains("kiss-word-hover")).toBe(false);
+  });
+
+  test("a real hover still looks the word up", () => {
+    const controller = new WordTooltipController({});
+    const { root, span } = createWordSpan("library");
+    controller.attachSpanListeners(root);
+
+    span.dispatchEvent(pointerEnter(true));
+    jest.advanceTimersByTime(500);
+
+    expect(apiMicrosoftDict).toHaveBeenCalledWith("library");
+    controller.destroy();
   });
 });

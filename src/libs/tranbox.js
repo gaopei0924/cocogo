@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import createCache from "@emotion/cache";
 import { CacheProvider } from "@emotion/react";
 import Slection from "../views/Selection";
+import { shieldUntrustedEvents } from "./trustedEvent";
 import {
   DEFAULT_TRANBOX_SETTING,
   APP_CONSTS,
@@ -48,6 +49,13 @@ export class TransboxManager {
 
       document.body.appendChild(this.#container);
       this.#shadowContainer = this.#container.attachShadow({ mode: "open" });
+      // 🔒 劃詞翻譯框開著時，網頁能從 open shadow root 點框裡的按鈕、選單（多服務翻譯、
+      //    語音、AI 字典、另開視窗）。React 掛載前加上防護罩擋掉偽造事件，見 libs/trustedEvent.js。
+      //    殘留風險：focus()／blur() 與 execCommand("insertText") 產生的是 isTrusted 事件，
+      //    框開著時網頁仍能在輸入框塞字再 blur() 觸發翻譯；只有 closed shadow root 擋得住，
+      //    但那會讓依賴 composedPath 的劃詞判斷與框內 Alt+I 失效，因此接受（需使用者先開框）。
+      //    下拉選單（服務、語言）不在殘留範圍：TranForm 用 ignoreSelectAutofill 擋 MUI 隱藏輸入框的 input。
+      shieldUntrustedEvents(this.#shadowContainer);
       const shadowRootElement = document.createElement("div");
       shadowRootElement.className = `${APP_CONSTS.boxID}_wrapper notranslate`;
       this.#shadowContainer.appendChild(shadowRootElement);

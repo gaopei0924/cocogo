@@ -3,6 +3,7 @@ import { logger } from "../libs/log.js";
 import { trustedTypesHelper } from "../libs/trustedTypes.js";
 import { BRAND_COLOR } from "../config/brand.js";
 import { publishAddWord } from "../libs/addWordChannel.js";
+import { isTrustedEvent } from "../libs/trustedEvent";
 
 /**
  * 动态向网页 document.head 中注入生词 hover 及详情气泡弹窗所需的 CSS 样式
@@ -182,7 +183,10 @@ export class WordTooltipController {
     this.hideWordTooltip();
   }
 
+  // 🔒 只認真實的滑鼠移入：字幕單字掛在 YouTube 頁面 DOM，網頁腳本能派送偽造的
+  //    pointerenter 讓 Cocogo 逐字查字典（對外網路請求）
   #handleWordHover(event, getTimestamp) {
+    if (!isTrustedEvent(event)) return;
     const target = event.target;
     if (!target.classList.contains("kiss-subtitle-word")) return;
 

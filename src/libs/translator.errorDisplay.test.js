@@ -9,6 +9,16 @@ jest.mock("./log", () => ({
   ...jest.requireActual("./log"),
   kissLog: jest.fn(),
 }));
+// 🔒 懸停翻譯只認真實的滑鼠移動；jsdom 無法把事件設成 isTrusted，
+// 帶 mockTrusted 標記的事件視為真實操作
+jest.mock("./trustedEvent", () => {
+  const actual = jest.requireActual("./trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
 
 const { apiTranslate } = require("../apis");
 const { kissLog } = require("./log");
@@ -50,6 +60,17 @@ const flushAsync = async () => {
   for (let i = 0; i < 5; i += 1) {
     await Promise.resolve();
   }
+};
+
+// 使用者真實的滑鼠移動（見上方 trustedEvent 替身）
+const realMouseMove = () => {
+  const event = new MouseEvent("mousemove", {
+    bubbles: true,
+    clientX: 20,
+    clientY: 20,
+  });
+  event.mockTrusted = true;
+  return event;
 };
 
 const createTranslator = (rule = {}, setting = {}) =>
@@ -162,6 +183,48 @@ describe("Translator error display", () => {
     expect(detail).not.toContain(GEMINI_KEY);
   });
 
+  test("the retry icon ignores page-forged clicks and Enter presses, and retries on real ones", async () => {
+    apiTranslate.mockRejectedValue(leakyHttpError());
+    document.body.innerHTML =
+      '<main id="root"><p id="target">Hello world</p></main>';
+
+    createTranslator();
+    await flushAsync();
+    const retryIcon = document.querySelector(`.${Translator.KISS_CLASS.retry}`);
+    const callsAfterError = apiTranslate.mock.calls.length;
+    expect(callsAfterError).toBeGreaterThan(0);
+
+    // 🔒 網頁能找到重試圖示（在網頁 DOM 裡）並反覆派送 click，每次都會送出新的翻譯請求
+    retryIcon.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true })
+    );
+    retryIcon.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true })
+    );
+    await flushAsync();
+    expect(apiTranslate).toHaveBeenCalledTimes(callsAfterError);
+
+    const realClick = new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+    });
+    realClick.mockTrusted = true;
+    retryIcon.dispatchEvent(realClick);
+    await flushAsync();
+    expect(apiTranslate.mock.calls.length).toBeGreaterThan(callsAfterError);
+
+    const afterClick = apiTranslate.mock.calls.length;
+    const nextIcon = document.querySelector(`.${Translator.KISS_CLASS.retry}`);
+    const realEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+    });
+    realEnter.mockTrusted = true;
+    nextIcon.dispatchEvent(realEnter);
+    await flushAsync();
+    expect(apiTranslate.mock.calls.length).toBeGreaterThan(afterClick);
+  });
+
   test("copy button copies the same page-safe text", async () => {
     const writeText = jest.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", {
@@ -216,11 +279,7 @@ describe("Translator error display", () => {
         },
       }
     );
-    document
-      .getElementById("target")
-      .dispatchEvent(
-        new MouseEvent("mousemove", { bubbles: true, clientX: 20, clientY: 20 })
-      );
+    document.getElementById("target").dispatchEvent(realMouseMove());
     jest.advanceTimersByTime(100);
     await flushAsync();
 
@@ -254,11 +313,7 @@ describe("Translator error display", () => {
         },
       }
     );
-    document
-      .getElementById("target")
-      .dispatchEvent(
-        new MouseEvent("mousemove", { bubbles: true, clientX: 20, clientY: 20 })
-      );
+    document.getElementById("target").dispatchEvent(realMouseMove());
     jest.advanceTimersByTime(100);
     await flushAsync();
 

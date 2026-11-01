@@ -15,6 +15,7 @@ import { resolveApiPromptSettings } from "../config/prompt";
 import { isMobile } from "./mobile";
 import { genEventName, removeEndchar, matchInputStr, sleep } from "./utils";
 import { stepShortcutRegister } from "./shortcut";
+import { isTrustedEvent } from "./trustedEvent";
 import { apiTranslate } from "../apis";
 import { createLoadingSVG } from "./svg";
 import { logger } from "./log";
@@ -566,7 +567,12 @@ export class InputTranslator {
       passive: false,
     });
 
+    // 🔒 按鈕掛在網頁 DOM，網頁先 focus 自己的輸入框、再對按鈕 click() 就能拿使用者的金鑰
+    //    翻譯它指定的文字並讀回譯文，所以只認真實的點擊與觸控。
+    //    殘留風險：網頁能改按鈕樣式（變透明、放大、跟著游標），讓使用者下一次真實的點擊落在按鈕上，
+    //    跟劃詞按鈕同一類 UI 偽裝，isTrusted 分辨不出來，說明見 views/Selection/TranBtn.js
     const handleTrigger = (e) => {
+      if (!isTrustedEvent(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (this.#activeInput) this.#activeInput.focus();

@@ -1,7 +1,9 @@
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { isMobile } from "../../libs/mobile";
 import { BRAND_MARK } from "../../libs/svg";
 import { newI18n } from "../../config/i18n";
+import { isTrustedEvent } from "../../libs/trustedEvent";
 
 // 桌面 24px（原本 20px 太小，不好點也不好找）；行動裝置維持 32px 觸控尺寸
 const BTN_SIZE = isMobile ? 32 : 24;
@@ -14,6 +16,46 @@ const getLabel = (uiLang) => newI18n(uiLang)(LABEL_KEY);
 const BTN_RADIUS = Math.round(
   (BRAND_MARK.background.rx / BRAND_MARK.background.width) * BTN_SIZE
 );
+
+const ACTIVATION_KEYS = Object.freeze(["Enter", " "]);
+const CAPTURE = Object.freeze({ capture: true });
+// 使用者用滑鼠或觸控操作過，之前按的 Tab 就不再代表「用鍵盤移到這顆按鈕」
+const POINTER_EVENT_TYPES = Object.freeze([
+  "pointerdown",
+  "mousedown",
+  "touchstart",
+]);
+
+/**
+ * 🔒 記住使用者最近一次真實的鍵盤或指標操作是不是 Tab。
+ * 網頁用 focus() 搶焦點時也會產生 isTrusted 的 focus 事件，分不出是誰移的焦點；
+ * 但網頁造不出 isTrusted 的 Tab，所以「焦點移進來之前，使用者最後按的是 Tab」才算鍵盤導覽。
+ * @returns {{ current: boolean }} 最近一次真實操作是否為 Tab
+ */
+function useLastInputWasTab() {
+  const lastWasTabRef = useRef(false);
+
+  useEffect(() => {
+    const handleKey = (e) => {
+      if (isTrustedEvent(e)) lastWasTabRef.current = e.key === "Tab";
+    };
+    const handlePointer = (e) => {
+      if (isTrustedEvent(e)) lastWasTabRef.current = false;
+    };
+    window.addEventListener("keydown", handleKey, CAPTURE);
+    POINTER_EVENT_TYPES.forEach((type) =>
+      window.addEventListener(type, handlePointer, CAPTURE)
+    );
+    return () => {
+      window.removeEventListener("keydown", handleKey, CAPTURE);
+      POINTER_EVENT_TYPES.forEach((type) =>
+        window.removeEventListener(type, handlePointer, CAPTURE)
+      );
+    };
+  }, []);
+
+  return lastWasTabRef;
+}
 
 /**
  * 划词翻译悬浮触发按钮组件 (网页上划词后出现的蓝色小图标)
@@ -38,12 +80,37 @@ export default function TranBtn({
   const left = position.x + btnOffsetX;
   const top = position.y + btnOffsetY;
 
-  // 用 Tab 聚焦後可用 Enter 或空白鍵觸發，跟真正的按鈕一樣
+  const lastInputWasTabRef = useLastInputWasTab();
+  // 焦點是不是使用者用 Tab 移進來的；網頁 focus() 搶來的焦點不算
+  const focusedByKeyboardRef = useRef(false);
+
+  // 🔒 按鈕掛在網頁的 body（不在 shadow root 裡），網頁找得到 .KT-tranbtn 並派送偽造事件，
+  //    讓 Cocogo 翻譯網頁自己選好的文字；只有真實的點擊、觸控、懸停與按鍵才觸發。
+  //    殘留風險（UI 偽裝）：按鈕的樣式、位置、圖層都在網頁手上，網頁能把它變透明、蓋上自己的圖案，
+  //    或讓它跟著游標走，使用者下一次真實的點擊就落在按鈕上，isTrusted 分辨不出來。
+  //    尺寸或透明度檢查擋不住「跟著游標的透明按鈕」，還會被網頁本身的 CSS 誤傷；
+  //    真正擋得住要靠 IntersectionObserver v2 或把觸發點移出網頁 DOM，因此接受。
+  //    前提仍是使用者剛真的選過字讓按鈕出現，每次選字最多被利用一次（之後按鈕就收起）。
+  const handleTrigger = (e) => {
+    if (!isTrustedEvent(e)) return;
+    onTrigger(e);
+  };
+
+  const handleFocus = () => {
+    focusedByKeyboardRef.current = lastInputWasTabRef.current;
+  };
+  const handleBlur = () => {
+    focusedByKeyboardRef.current = false;
+  };
+
+  // 用 Tab 聚焦後可用 Enter 或空白鍵觸發，跟真正的按鈕一樣。
+  // 🔒 網頁能 focus() 這顆按鈕，讓使用者下一次按空白鍵（捲動、翻頁）變成翻譯；
+  //    焦點不是用 Tab 移進來的就不攔按鍵，空白鍵照常捲動頁面
   const handleKeyDown = (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onTrigger(e);
-    }
+    if (!ACTIVATION_KEYS.includes(e.key)) return;
+    if (!focusedByKeyboardRef.current) return;
+    e.preventDefault();
+    handleTrigger(e);
   };
 
   const buttonElement = (
@@ -64,8 +131,10 @@ export default function TranBtn({
       // 阻止点击按钮时清除文本选区，防止 Hook 立刻隐藏按钮
       // REVIEW: 悬浮按钮使用 position: "absolute" 且挂载在 document.body 下。若网页的 body 元素包含 position: relative 或 transform 属性，会建立新的包含块，可能导致悬浮按钮相对于选区发生严重的定位偏差。为规避这一宿主页面样式的干扰，建议将定位方式改为 position: "fixed"，或直接挂载在插件独立的 Shadow DOM 内。
       onMouseDown={(e) => e.preventDefault()}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
       onKeyDown={handleKeyDown}
-      {...{ [btnEvent]: onTrigger }}
+      {...{ [btnEvent]: handleTrigger }}
     >
       {/* 品牌标记：几何一律取自 libs/svg.js 的 BRAND_MARK，不在此处复制路径资料 */}
       {/* 尺寸同時寫在行內樣式：按鈕掛在宿主網頁，網頁的 svg { width: … } 會蓋過屬性 */}

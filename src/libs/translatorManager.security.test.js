@@ -1,11 +1,12 @@
 /**
- * 安全回歸測試（管理器層級）：網頁可觸達的訊息管道不得改寫白名單外的規則欄位。
+ * 安全回歸測試（管理器層級）：網頁不得叫 Cocogo 翻譯，也不得改寫白名單外的規則欄位。
  *
- * 網頁可觸達的管道：
- * - 公開事件 CustomEvent("cocogo_translator")：每個頁面都有
- * - window "message"：iframe 內（以及油猴模式）
- * 兩者都會走到 MSG_TRANS_PUTRULE → Translator.updateRule。這裡使用真正的 Translator，
- * 確認從網頁送出 transStartHook 後，即使開始翻譯也讀不到任何 API 金鑰。
+ * - 公開事件 CustomEvent("cocogo_translator")：已移除，網頁送來一律無效。
+ * - 擴充功能模式：頂層 frame 經背景頁（sendBgMsg → tabs.sendMessage）把指令廣播給 iframe，
+ *   iframe 完全不聽 window message，父頁面的網頁腳本 postMessage 也就叫不動它。
+ * - 油猴模式沒有背景頁，仍以 window message 轉發，過濾規則不變：只收父視窗、可轉發的動作，
+ *   規則更新照樣經過白名單。
+ * 這裡使用真正的 Translator，確認網頁送出 transStartHook 後，即使開始翻譯也讀不到任何 API 金鑰。
  */
 jest.mock("../apis", () => ({ apiTranslate: jest.fn() }));
 jest.mock("./msg", () => ({ sendBgMsg: jest.fn() }));
@@ -17,6 +18,7 @@ jest.mock("./browser", () => ({
     },
   },
 }));
+const mockPopupOptions = [];
 // CRA 的 Jest 預設 resetMocks: true，會在每個測試前清掉 mockImplementation，
 // 這些與頁面 UI 相關的模組改用普通類別替身
 jest.mock("./tranbox", () => ({
@@ -33,7 +35,11 @@ jest.mock("./inputTranslate", () => ({
   },
 }));
 jest.mock("./popupManager", () => ({
+  // 頁面內 Popup 會拿到 processActions，用來模擬頂層頁面自己的介面發出的指令
   PopupManager: class {
+    constructor(options) {
+      mockPopupOptions.push(options);
+    }
     destroy() {}
     toggle() {}
   },
@@ -45,12 +51,14 @@ jest.mock("./fabManager", () => ({
 }));
 
 const { apiTranslate } = require("../apis");
+const { sendBgMsg } = require("./msg");
 const { sendIframeMsg } = require("./iframe");
+const { browser } = require("./browser");
 const {
   DEFAULT_API_LIST,
-  EVENT_KISS_TRANSLATOR,
   MSG_OPEN_TRANBOX,
   MSG_POPUP_TOGGLE,
+  MSG_RELAY_TO_FRAMES,
   MSG_TRANS_PUTRULE,
   MSG_TRANS_TOGGLE,
 } = require("../config");
@@ -122,11 +130,33 @@ function createManager({ isIframe = false, isUserscript = false } = {}) {
   return manager;
 }
 
+// 以前公開給網頁的事件名稱；寫死字串，確認移除後網頁照舊送也沒有任何作用
+const LEGACY_PUBLIC_EVENT = "cocogo_translator";
+
 const dispatchPageEvent = (detail) =>
-  window.dispatchEvent(new CustomEvent(EVENT_KISS_TRANSLATOR, { detail }));
+  window.dispatchEvent(new CustomEvent(LEGACY_PUBLIC_EVENT, { detail }));
 
 const dispatchWindowMessage = (data, source = window.parent) =>
   window.dispatchEvent(new MessageEvent("message", { data, source }));
+
+// 最後註冊的 runtime.onMessage 處理器（等同背景頁、工具列 Popup 送來的訊息）
+const runtimeHandler = () => {
+  const { calls } = browser.runtime.onMessage.addListener.mock;
+  return calls[calls.length - 1][0];
+};
+
+const sendRuntimeMessage = (message) => {
+  const sendResponse = jest.fn();
+  const keepOpen = runtimeHandler()(message, {}, sendResponse);
+  return { keepOpen, sendResponse };
+};
+
+// 頂層頁面自己的介面（頁面內 Popup、懸浮球、觸控手勢）發出的指令
+const processFromPageUi = (message) =>
+  mockPopupOptions[mockPopupOptions.length - 1].processActions(message);
+
+const relayCalls = () =>
+  sendBgMsg.mock.calls.filter(([action]) => action === MSG_RELAY_TO_FRAMES);
 
 const flushAsync = async () => {
   jest.runOnlyPendingTimers();
@@ -153,11 +183,13 @@ describe("TranslatorManager page-message security boundary", () => {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    mockPopupOptions.length = 0;
     document.documentElement.innerHTML = "<head></head><body></body>";
     document.documentElement.removeAttribute("data-leak");
     document.body.innerHTML =
       '<main id="root"><p>Hello world from a book</p></main>';
     apiTranslate.mockResolvedValue({ trText: "Translated", isSame: false });
+    sendBgMsg.mockResolvedValue(true);
     global.IntersectionObserver = class {
       constructor(cb) {
         this.cb = cb;
@@ -179,130 +211,319 @@ describe("TranslatorManager page-message security boundary", () => {
     activeManagers.length = 0;
     jest.runOnlyPendingTimers();
     jest.useRealTimers();
+    // 還原 spyOn（例如 window.addEventListener），避免斷言失敗時汙染後面的測試
+    jest.restoreAllMocks();
   });
 
-  test("a page CustomEvent cannot set scripts or non-allowed fields, and no key leaks", async () => {
-    const manager = createManager();
+  describe("the removed public event", () => {
+    test.each([
+      ["the top frame", { isIframe: false }],
+      ["an iframe", { isIframe: true }],
+      ["a userscript page", { isUserscript: true }],
+    ])("does nothing at all in %s", async (_label, options) => {
+      const manager = createManager(options);
+      const before = manager._translator.rule;
+      const innerListener = jest.fn();
+      const unsubscribe = subscribeInnerAction(innerListener);
 
-    dispatchPageEvent({
-      action: MSG_TRANS_PUTRULE,
-      args: { ...ATTACK_ARGS, toLang: "ja" },
-    });
+      dispatchPageEvent({
+        action: MSG_TRANS_PUTRULE,
+        args: { ...ATTACK_ARGS, toLang: "ja", apiSlug: "Claude" },
+      });
+      dispatchPageEvent({ action: MSG_TRANS_TOGGLE });
+      dispatchPageEvent({
+        action: MSG_OPEN_TRANBOX,
+        args: { text: "spend the user's API quota" },
+      });
+      dispatchPageEvent({ action: MSG_POPUP_TOGGLE });
+      await flushAsync();
 
-    expectNoScriptsOrForeignFields(manager._translator.rule);
-    expect(manager._translator.rule.toLang).toBe("ja");
-
-    dispatchPageEvent({ action: MSG_TRANS_TOGGLE });
-    await flushAsync();
-
-    expect(apiTranslate).toHaveBeenCalled();
-    expect(leakAttr()).toBeNull();
-  });
-
-  test("an iframe postMessage from the parent cannot set scripts or non-allowed fields", async () => {
-    const manager = createManager({ isIframe: true });
-
-    dispatchWindowMessage({
-      action: MSG_TRANS_PUTRULE,
-      args: { ...ATTACK_ARGS, fromLang: "de" },
-    });
-
-    expectNoScriptsOrForeignFields(manager._translator.rule);
-    expect(manager._translator.rule.fromLang).toBe("de");
-
-    dispatchWindowMessage({ action: MSG_TRANS_TOGGLE });
-    await flushAsync();
-
-    expect(apiTranslate).toHaveBeenCalled();
-    expect(leakAttr()).toBeNull();
-  });
-
-  test("userscript window messages are filtered the same way", () => {
-    const manager = createManager({ isUserscript: true });
-
-    dispatchWindowMessage({ action: MSG_TRANS_PUTRULE, args: ATTACK_ARGS });
-
-    expectNoScriptsOrForeignFields(manager._translator.rule);
-  });
-
-  test("an iframe ignores messages that do not come from its parent window", () => {
-    const manager = createManager({ isIframe: true });
-    const sibling = document.createElement("iframe");
-    document.body.appendChild(sibling);
-
-    dispatchWindowMessage(
-      { action: MSG_TRANS_PUTRULE, args: { toLang: "ko" } },
-      sibling.contentWindow
-    );
-    dispatchWindowMessage(
-      { action: MSG_TRANS_PUTRULE, args: { toLang: "ko" } },
-      null
-    );
-
-    expect(manager._translator.rule.toLang).toBe(BASE_RULE.toLang);
-  });
-
-  test("the window message channel only accepts frame-relay actions", () => {
-    createManager({ isIframe: true });
-    const innerListener = jest.fn();
-    const unsubscribe = subscribeInnerAction(innerListener);
-
-    dispatchWindowMessage({
-      action: MSG_OPEN_TRANBOX,
-      args: { text: "spend the user's API quota" },
-    });
-
-    expect(innerListener).not.toHaveBeenCalled();
-    unsubscribe();
-  });
-
-  test("a rule update with nothing allowed does not touch the translator", () => {
-    const manager = createManager();
-    const updateRule = jest.spyOn(manager._translator, "updateRule");
-
-    dispatchPageEvent({ action: MSG_TRANS_PUTRULE, args: ATTACK_ARGS });
-    dispatchPageEvent({ action: MSG_TRANS_PUTRULE, args: null });
-
-    expect(updateRule).not.toHaveBeenCalled();
-  });
-
-  test("malformed page messages are ignored without throwing", () => {
-    const manager = createManager({ isIframe: true });
-    const before = manager._translator.rule;
-
-    expect(() => {
-      dispatchPageEvent(null);
-      dispatchPageEvent("trans_putrule");
-      dispatchPageEvent({ action: { toString: () => MSG_TRANS_PUTRULE } });
-      dispatchWindowMessage(null);
-      dispatchWindowMessage("toggle_translate");
-      dispatchWindowMessage({ action: 42 });
-    }).not.toThrow();
-    expect(manager._translator.rule).toEqual(before);
-  });
-
-  test("relays to child iframes carry only allow-listed rule fields", () => {
-    createManager();
-
-    dispatchPageEvent({
-      action: MSG_TRANS_PUTRULE,
-      args: { ...ATTACK_ARGS, toLang: "ja" },
-    });
-
-    expect(sendIframeMsg).toHaveBeenCalledTimes(1);
-    expect(sendIframeMsg).toHaveBeenCalledWith(MSG_TRANS_PUTRULE, {
-      toLang: "ja",
+      expect(manager._translator.rule).toEqual(before);
+      expect(apiTranslate).not.toHaveBeenCalled();
+      expect(innerListener).not.toHaveBeenCalled();
+      expect(sendBgMsg).not.toHaveBeenCalled();
+      expect(sendIframeMsg).not.toHaveBeenCalled();
+      unsubscribe();
     });
   });
 
-  test("UI-only actions and free-text payloads are not relayed to child iframes", () => {
-    createManager();
+  describe("extension mode iframes", () => {
+    test("ignore window messages from the parent page entirely", async () => {
+      const manager = createManager({ isIframe: true });
+      const before = manager._translator.rule;
 
-    dispatchPageEvent({ action: MSG_OPEN_TRANBOX, args: { text: "secret" } });
-    dispatchPageEvent({ action: MSG_POPUP_TOGGLE });
-    dispatchPageEvent({ action: MSG_TRANS_TOGGLE, args: { anything: 1 } });
+      dispatchWindowMessage({
+        action: MSG_TRANS_PUTRULE,
+        args: { fromLang: "de" },
+      });
+      dispatchWindowMessage({ action: MSG_TRANS_TOGGLE });
+      await flushAsync();
 
-    expect(sendIframeMsg).toHaveBeenCalledTimes(1);
-    expect(sendIframeMsg).toHaveBeenCalledWith(MSG_TRANS_TOGGLE, undefined);
+      expect(manager._translator.rule).toEqual(before);
+      expect(apiTranslate).not.toHaveBeenCalled();
+    });
+
+    test("register no window message listener at all", () => {
+      const addListener = jest.spyOn(window, "addEventListener");
+
+      createManager({ isIframe: true });
+
+      const types = addListener.mock.calls.map(([type]) => type);
+      expect(types).not.toContain("message");
+      expect(types).not.toContain(LEGACY_PUBLIC_EVENT);
+    });
+
+    test("apply frame-relay runtime messages with only allow-listed fields, and no key leaks", async () => {
+      const manager = createManager({ isIframe: true });
+
+      const { keepOpen, sendResponse } = sendRuntimeMessage({
+        action: MSG_TRANS_PUTRULE,
+        args: { ...ATTACK_ARGS, fromLang: "de" },
+        frameRelay: true,
+      });
+
+      expect(keepOpen).toBe(false);
+      expect(sendResponse).not.toHaveBeenCalled();
+      expectNoScriptsOrForeignFields(manager._translator.rule);
+      expect(manager._translator.rule.fromLang).toBe("de");
+
+      sendRuntimeMessage({ action: MSG_TRANS_TOGGLE, frameRelay: true });
+      await flushAsync();
+
+      expect(apiTranslate).toHaveBeenCalled();
+      expect(leakAttr()).toBeNull();
+    });
+
+    test("do not relay a frame-relay message again", () => {
+      createManager({ isIframe: true });
+
+      sendRuntimeMessage({ action: MSG_TRANS_TOGGLE, frameRelay: true });
+      sendRuntimeMessage({
+        action: MSG_TRANS_PUTRULE,
+        args: { toLang: "ja" },
+        frameRelay: true,
+      });
+
+      expect(sendBgMsg).not.toHaveBeenCalledWith(
+        MSG_RELAY_TO_FRAMES,
+        expect.anything()
+      );
+      expect(sendIframeMsg).not.toHaveBeenCalled();
+    });
+
+    test("accept only frame-relay actions over the relay", () => {
+      createManager({ isIframe: true });
+      const innerListener = jest.fn();
+      const unsubscribe = subscribeInnerAction(innerListener);
+
+      sendRuntimeMessage({
+        action: MSG_OPEN_TRANBOX,
+        args: { text: "spend the user's API quota" },
+        frameRelay: true,
+      });
+
+      expect(innerListener).not.toHaveBeenCalled();
+      unsubscribe();
+    });
+
+    test("ignore malformed relay messages without throwing", () => {
+      const manager = createManager({ isIframe: true });
+      const before = manager._translator.rule;
+
+      expect(() => {
+        sendRuntimeMessage({ frameRelay: true });
+        sendRuntimeMessage({ action: 42, frameRelay: true });
+        sendRuntimeMessage({
+          action: { toString: () => MSG_TRANS_PUTRULE },
+          args: { toLang: "ko" },
+          frameRelay: true,
+        });
+      }).not.toThrow();
+      expect(manager._translator.rule).toEqual(before);
+    });
+  });
+
+  describe("extension mode top frame", () => {
+    test("ignores frame-relay runtime messages (it already applied the action)", async () => {
+      const manager = createManager();
+      const before = manager._translator.rule;
+
+      const { keepOpen, sendResponse } = sendRuntimeMessage({
+        action: MSG_TRANS_PUTRULE,
+        args: { toLang: "ja" },
+        frameRelay: true,
+      });
+      sendRuntimeMessage({ action: MSG_TRANS_TOGGLE, frameRelay: true });
+      await flushAsync();
+
+      expect(keepOpen).toBe(false);
+      expect(sendResponse).not.toHaveBeenCalled();
+      expect(manager._translator.rule).toEqual(before);
+      expect(apiTranslate).not.toHaveBeenCalled();
+    });
+
+    test("ignores window messages, even from itself", () => {
+      const manager = createManager();
+      const before = manager._translator.rule;
+
+      dispatchWindowMessage({ action: MSG_TRANS_PUTRULE, args: { toLang: "ko" } }, window);
+
+      expect(manager._translator.rule).toEqual(before);
+    });
+
+    test("relays its own UI actions through the background with only allow-listed fields", () => {
+      const manager = createManager();
+
+      processFromPageUi({
+        action: MSG_TRANS_PUTRULE,
+        args: { ...ATTACK_ARGS, toLang: "ja" },
+      });
+
+      expect(manager._translator.rule.toLang).toBe("ja");
+      expect(relayCalls()).toEqual([
+        [MSG_RELAY_TO_FRAMES, { action: MSG_TRANS_PUTRULE, args: { toLang: "ja" } }],
+      ]);
+      expect(sendIframeMsg).not.toHaveBeenCalled();
+    });
+
+    test("does not relay UI-only actions or free-text payloads", () => {
+      createManager();
+
+      processFromPageUi({ action: MSG_OPEN_TRANBOX, args: { text: "secret" } });
+      processFromPageUi({ action: MSG_POPUP_TOGGLE });
+      processFromPageUi({ action: MSG_TRANS_TOGGLE, args: { anything: 1 } });
+
+      expect(relayCalls()).toEqual([
+        [MSG_RELAY_TO_FRAMES, { action: MSG_TRANS_TOGGLE, args: undefined }],
+      ]);
+      expect(sendIframeMsg).not.toHaveBeenCalled();
+    });
+
+    test("does not relay actions that came from the background", () => {
+      createManager();
+
+      sendRuntimeMessage({ action: MSG_TRANS_TOGGLE });
+      sendRuntimeMessage({ action: MSG_TRANS_PUTRULE, args: { toLang: "ja" } });
+
+      expect(relayCalls()).toEqual([]);
+    });
+
+    test("a rule update with nothing allowed does not touch the translator", () => {
+      const manager = createManager();
+      const updateRule = jest.spyOn(manager._translator, "updateRule");
+
+      sendRuntimeMessage({ action: MSG_TRANS_PUTRULE, args: ATTACK_ARGS });
+      processFromPageUi({ action: MSG_TRANS_PUTRULE, args: null });
+
+      expect(updateRule).not.toHaveBeenCalled();
+    });
+
+    test("a failed relay is logged, not thrown", async () => {
+      createManager();
+      sendBgMsg.mockRejectedValueOnce(new Error("Extension context invalidated."));
+
+      expect(() => processFromPageUi({ action: MSG_TRANS_TOGGLE })).not.toThrow();
+      await flushAsync();
+
+      sendBgMsg.mockImplementationOnce(() => {
+        throw new Error("Extension context invalidated.");
+      });
+      expect(() => processFromPageUi({ action: MSG_TRANS_TOGGLE })).not.toThrow();
+    });
+  });
+
+  describe("userscript mode (no background, postMessage relay unchanged)", () => {
+    test("window messages from the parent cannot set scripts or non-allowed fields", async () => {
+      const manager = createManager({ isIframe: true, isUserscript: true });
+
+      dispatchWindowMessage({
+        action: MSG_TRANS_PUTRULE,
+        args: { ...ATTACK_ARGS, fromLang: "de" },
+      });
+
+      expectNoScriptsOrForeignFields(manager._translator.rule);
+      expect(manager._translator.rule.fromLang).toBe("de");
+
+      dispatchWindowMessage({ action: MSG_TRANS_TOGGLE });
+      await flushAsync();
+
+      expect(apiTranslate).toHaveBeenCalled();
+      expect(leakAttr()).toBeNull();
+    });
+
+    test("top-frame window messages are filtered the same way", () => {
+      const manager = createManager({ isUserscript: true });
+
+      dispatchWindowMessage({ action: MSG_TRANS_PUTRULE, args: ATTACK_ARGS });
+
+      expectNoScriptsOrForeignFields(manager._translator.rule);
+    });
+
+    test("an iframe ignores messages that do not come from its parent window", () => {
+      const manager = createManager({ isIframe: true, isUserscript: true });
+      const sibling = document.createElement("iframe");
+      document.body.appendChild(sibling);
+
+      dispatchWindowMessage(
+        { action: MSG_TRANS_PUTRULE, args: { toLang: "ko" } },
+        sibling.contentWindow
+      );
+      dispatchWindowMessage(
+        { action: MSG_TRANS_PUTRULE, args: { toLang: "ko" } },
+        null
+      );
+
+      expect(manager._translator.rule.toLang).toBe(BASE_RULE.toLang);
+    });
+
+    test("the window message channel only accepts frame-relay actions", () => {
+      createManager({ isIframe: true, isUserscript: true });
+      const innerListener = jest.fn();
+      const unsubscribe = subscribeInnerAction(innerListener);
+
+      dispatchWindowMessage({
+        action: MSG_OPEN_TRANBOX,
+        args: { text: "spend the user's API quota" },
+      });
+
+      expect(innerListener).not.toHaveBeenCalled();
+      unsubscribe();
+    });
+
+    test("malformed window messages are ignored without throwing", () => {
+      const manager = createManager({ isIframe: true, isUserscript: true });
+      const before = manager._translator.rule;
+
+      expect(() => {
+        dispatchWindowMessage(null);
+        dispatchWindowMessage("toggle_translate");
+        dispatchWindowMessage({ action: 42 });
+        dispatchWindowMessage({ action: { toString: () => MSG_TRANS_PUTRULE } });
+      }).not.toThrow();
+      expect(manager._translator.rule).toEqual(before);
+    });
+
+    test("relays to child iframes with postMessage, carrying only allow-listed rule fields", () => {
+      createManager({ isUserscript: true });
+
+      dispatchWindowMessage({
+        action: MSG_TRANS_PUTRULE,
+        args: { ...ATTACK_ARGS, toLang: "ja" },
+      });
+
+      expect(sendIframeMsg).toHaveBeenCalledTimes(1);
+      expect(sendIframeMsg).toHaveBeenCalledWith(MSG_TRANS_PUTRULE, {
+        toLang: "ja",
+      });
+      expect(sendBgMsg).not.toHaveBeenCalled();
+    });
+
+    test("nested iframes keep re-relaying to their own children", () => {
+      createManager({ isIframe: true, isUserscript: true });
+
+      dispatchWindowMessage({ action: MSG_TRANS_TOGGLE, args: { anything: 1 } });
+
+      expect(sendIframeMsg).toHaveBeenCalledWith(MSG_TRANS_TOGGLE, undefined);
+    });
   });
 });

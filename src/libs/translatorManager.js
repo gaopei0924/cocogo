@@ -4,10 +4,11 @@ import { InputTranslator } from "./inputTranslate";
 import { TransboxManager } from "./tranbox";
 import { shortcutRegister } from "./shortcut";
 import { sendIframeMsg } from "./iframe";
+import { sendBgMsg } from "./msg";
 import {
-  EVENT_KISS_TRANSLATOR,
   MSG_HOVERNODE_TOGGLE,
   MSG_INPUT_TRANSLATE,
+  MSG_RELAY_TO_FRAMES,
   newI18n,
 } from "../config";
 import { touchTapListener } from "./touch";
@@ -31,29 +32,15 @@ import {
   MSG_MOUSEHOVER_TOGGLE,
   MSG_TRANSINPUT_TOGGLE,
 } from "../config";
-import { logger } from "./log";
+import { kissLog, logger } from "./log";
 import { pickRuntimeRulePatch } from "./ruleSecurity";
+import { isFrameRelayAction, sanitizeFrameRelayArgs } from "./frameRelay";
 import { DEFAULT_UI_LANG } from "./uiLanguage";
 
-// 需要同步給子 iframe 的動作：只有影響各 frame 翻譯狀態的指令。
-// Popup、劃詞框、輸入框翻譯等介面只存在於頂層頁面，不轉發；
-// 這也確保轉發內容不會帶到選取文字之類的自由文字（見 #frameRelayArgs）。
-// iframe 收到 window message 時也只接受這份清單內的動作。
-const FRAME_RELAY_ACTIONS = new Set([
-  MSG_TRANS_TOGGLE,
-  MSG_TRANS_TOGGLE_ONLY,
-  MSG_TRANS_TOGGLE_STYLE,
-  MSG_TRANS_PUTRULE,
-  MSG_TRANSBOX_TOGGLE,
-  MSG_MOUSEHOVER_TOGGLE,
-  MSG_TRANSINPUT_TOGGLE,
-  MSG_HOVERNODE_TOGGLE,
-]);
-
 /**
- * 解析網頁可觸達管道（公開事件、window message）送來的訊息。
+ * 解析網頁可觸達管道（油猴模式的 window message）送來的訊息。
  * 只取出字串型別的 action 與 args，其餘一律丟棄；格式不符回傳 null。
- * @param {unknown} data CustomEvent.detail 或 MessageEvent.data
+ * @param {unknown} data MessageEvent.data
  * @returns {{action: string, args: unknown}|null}
  */
 const parsePageMessage = (data) => {
@@ -100,7 +87,6 @@ export default class TranslatorManager {
   // 绑定后的 handler 必须稳定保存，才能在 stop/restart 时准确 remove。
   #innerMessageHandler = null;
   #browserMessageHandler = null;
-  #windowMessageHandler = null;
   #pageRestoreHandler = null;
   #spaNavigationHandler = null;
 
@@ -137,7 +123,6 @@ export default class TranslatorManager {
 
     this.#innerMessageHandler = this.#handleInnerMessage.bind(this);
     this.#browserMessageHandler = this.#handleBrowserMessage.bind(this);
-    this.#windowMessageHandler = this.#handleWindowMessage.bind(this);
     this.#pageRestoreHandler = this.#handlePageRestore.bind(this);
     this.#spaNavigationHandler = this.#handleSpaNavigation.bind(this);
   }
@@ -214,17 +199,10 @@ export default class TranslatorManager {
     this.#clearSpaRefreshTimer();
     this.#teardownSpaListeners();
 
-    window.removeEventListener(
-      EVENT_KISS_TRANSLATOR,
-      this.#windowMessageHandler
-    );
     if (this.#isUserscript) {
       window.removeEventListener("message", this.#innerMessageHandler);
     } else {
       browser.runtime.onMessage.removeListener(this.#browserMessageHandler);
-      if (this.#isIframe) {
-        window.removeEventListener("message", this.#innerMessageHandler);
-      }
     }
 
     this.#clearShortcuts.forEach((clear) => clear());
@@ -522,20 +500,19 @@ export default class TranslatorManager {
   /**
    * 根据运行环境注册消息通道。
    *
-   * Userscript 环境通过 window message 通信；扩展环境通过 runtime.onMessage
-   * 接收 background 指令，iframe 中还要监听父页面转发的 window message。
+   * Userscript 环境没有 background，只能通过 window message 在 frame 之间转发。
+   * 扩展环境只通过 runtime.onMessage 接收 background 指令（含頂層 frame 經 background
+   * 廣播的轉發），iframe 也不聽 window message。
+   *
+   * 🔒 不註冊任何網頁可觸發的指令入口：以前的公開事件 "cocogo_translator" 已移除；
+   * runtime 通道網頁送不進來（manifest 沒有 externally_connectable）。
    */
   #setupMessageListeners() {
     if (this.#isUserscript) {
       window.addEventListener("message", this.#innerMessageHandler);
-    } else {
-      browser.runtime.onMessage.addListener(this.#browserMessageHandler);
-      if (this.#isIframe) {
-        window.addEventListener("message", this.#innerMessageHandler);
-      }
+      return;
     }
-
-    window.addEventListener(EVENT_KISS_TRANSLATOR, this.#windowMessageHandler);
+    browser.runtime.onMessage.addListener(this.#browserMessageHandler);
   }
 
   /**
@@ -581,35 +558,31 @@ export default class TranslatorManager {
   }
 
   /**
-   * 处理同窗口 CustomEvent 通信。
-   *
-   * 🔒 這是公開給網頁的事件，任何網頁都能送：內容一律視為不可信。
-   */
-  #handleWindowMessage(event) {
-    logger.debug("handle window message:", event);
-    const message = parsePageMessage(event.detail);
-    if (!message) return;
-    this.#processActions(message);
-  }
-
-  /**
-   * 处理 iframe 或页面内 postMessage 通信。
+   * 处理油猴模式下 iframe 或页面内 postMessage 通信（扩展模式不注册）。
    *
    * 🔒 正當的發送端只有上層 frame 內容腳本的 sendIframeMsg，因此只接受來自父視窗
-   * （頂層油猴模式則是自己）、且屬於可轉發動作的訊息。父頁面本身的網頁腳本同樣能發送，
-   * 所以內容仍視為不可信，規則更新照樣經過白名單。
+   * （頂層則是自己）、且屬於可轉發動作的訊息。父頁面本身的網頁腳本同樣能發送，
+   * 所以內容仍視為不可信，規則更新照樣經過白名單。油猴模式沒有背景頁可用，這是已知的殘留風險。
    */
   #handleInnerMessage(event) {
     if (event.source !== window.parent) return;
     const message = parsePageMessage(event.data);
-    if (!message || !FRAME_RELAY_ACTIONS.has(message.action)) return;
+    if (!message || !isFrameRelayAction(message.action)) return;
     this.#processActions(message);
   }
 
   /**
    * 处理扩展 background 发送的 runtime 消息。
+   *
+   * 頂層 frame 經 background 廣播的轉發（frameRelay）另外處理，不回覆：
+   * background 不需要結果，回覆內容也不該帶出設定。
    */
   #handleBrowserMessage(message, sender, sendResponse) {
+    if (message?.frameRelay) {
+      this.#handleFrameRelay(message);
+      return false;
+    }
+
     const result = this.#processActions(message, true);
     const response = result || {
       rule: this._translator?.rule || this.#rule,
@@ -617,6 +590,18 @@ export default class TranslatorManager {
     };
     sendResponse(response);
     return true;
+  }
+
+  /**
+   * 套用頂層 frame 經 background 廣播來的指令。
+   *
+   * 頂層 frame 是發起端、動作已在本地套用過，所以忽略；iframe 只接受可轉發的動作，
+   * 並以 fromExt 處理，不再轉發一次（background 的廣播本來就送達每個 frame）。
+   * @param {{action?: unknown, args?: unknown}} message
+   */
+  #handleFrameRelay({ action, args } = {}) {
+    if (!this.#isIframe || !isFrameRelayAction(action)) return;
+    this.#processActions({ action, args }, true);
   }
 
   /**
@@ -688,7 +673,7 @@ export default class TranslatorManager {
   /**
    * 套用執行期規則更新。
    *
-   * 🔒 來源可能是網頁（公開事件、iframe 訊息），只套用白名單欄位（libs/ruleSecurity.js）。
+   * 🔒 來源可能是網頁（油猴模式的 window message），只套用白名單欄位（libs/ruleSecurity.js）。
    * 沒有可套用的欄位就不呼叫 updateRule，避免網頁藉空更新反覆觸發重新掃描。
    */
   #applyRulePatch(args) {
@@ -701,28 +686,46 @@ export default class TranslatorManager {
   }
 
   /**
-   * 產生轉發給子 iframe 的參數。
+   * 把指令轉發給子 frame，參數只留規則白名單欄位（見 libs/frameRelay.js）。
    *
-   * 跨源的子 iframe 讀不到實際來源，只能以 "*" 發送（見 libs/iframe.js），因此轉發內容
-   * 只保留規則白名單欄位，其餘動作不帶參數，確保不含任何敏感資料。
+   * - 扩展模式：只有頂層 frame 發起，請 background 用 tabs.sendMessage 廣播給同分頁所有 frame
+   *   （含 shadow root 裡、巢狀的 iframe）。🔒 不用 postMessage，父頁面的網頁腳本就無法冒充。
+   *   iframe 收到的轉發以 fromExt 處理，不會走到這裡。
+   * - 油猴模式：沒有 background，沿用 postMessage 轉發給直接子 iframe，由子 iframe 再往下轉發。
+   * @param {string} action
+   * @param {unknown} args
    */
-  #frameRelayArgs(action, args) {
-    return action === MSG_TRANS_PUTRULE ? pickRuntimeRulePatch(args) : undefined;
+  #relayToFrames(action, args) {
+    const relayArgs = sanitizeFrameRelayArgs(action, args);
+    if (this.#isUserscript) {
+      sendIframeMsg(action, relayArgs);
+      return;
+    }
+    if (this.#isIframe) return;
+
+    // 單向通知：擴充功能 context 失效等失敗只記錄；同步丟出的錯誤也接住
+    try {
+      Promise.resolve(
+        sendBgMsg(MSG_RELAY_TO_FRAMES, { action, args: relayArgs })
+      ).catch((err) => kissLog("relay to frames", err));
+    } catch (err) {
+      kissLog("relay to frames", err);
+    }
   }
 
   /**
    * 翻译动作分发入口。
    *
    * 顶层页面发起的动作会同步广播给 iframe；来自扩展 background 的动作
-   * 已经是统一入口，不再二次广播，避免 iframe 收到重复指令。
+   * （含經 background 廣播的轉發）已经是统一入口，不再二次广播，避免 iframe 收到重复指令。
    */
   #processActions({ action, args } = {}, fromExt = false) {
     if (!action) return;
 
     // 非 background 指令需要主动同步给子 iframe，保持多 frame 页面状态一致。
     // background 的指令本來就會送達每個 frame，不再二次廣播。
-    if (!fromExt && FRAME_RELAY_ACTIONS.has(action)) {
-      sendIframeMsg(action, this.#frameRelayArgs(action, args));
+    if (!fromExt && isFrameRelayAction(action)) {
+      this.#relayToFrames(action, args);
     }
 
     logger.debug("process action:", action, args);
@@ -744,8 +747,8 @@ export default class TranslatorManager {
         break;
       case MSG_OPEN_TRANBOX:
         // 走模組內的通道而不是 document 事件，網頁無法直接偽造 cocogo_inner（見 libs/innerChannel.js）。
-        // 注意：公開事件 cocogo_translator 經 #handleWindowMessage 仍會走到這裡、帶著網頁給的文字
-        // 打開劃詞翻譯框；要不要在 parsePageMessage 擋掉 open_tranbox／popup_toggle 尚待決定
+        // 🔒 帶文字的 open_tranbox 只會來自 background（右鍵選單的選取文字、快捷鍵）：
+        // 公開事件已移除，window message 與 frame 轉發也不接受這個動作。
         publishInnerAction({ action: MSG_OPEN_TRANBOX, args });
         break;
       case MSG_POPUP_TOGGLE:

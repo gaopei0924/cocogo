@@ -1,0 +1,472 @@
+/**
+ * 預設訂閱源的內建規則退路。
+ *
+ * 安裝時 tryInitDefaultData 會把 BUILTIN_RULES 寫進預設訂閱源的快取，但接著背景頁的
+ * trySyncAllSubRules 就拿遠端檔案整份覆寫。遠端檔案只有上游的規則，沒有 Kobo 這類
+ * Cocogo 自己加的內建規則，所以裝完沒多久 Kobo 規則就不見了。
+ *
+ * 修法：快取只存遠端下載的原始資料；讀取（loadOrFetchSubRules / syncSubRules）時，
+ * 預設的三個訂閱源再補上 COCOGO_ONLY_RULES（遠端沒有的 Cocogo 規則），同 pattern 一律以遠端為準。
+ * 上游規則的本機副本不補，遠端檔案刪掉或改名的規則才不會被加回來。
+ */
+import {
+  BUILTIN_RULES,
+  COCOGO_ONLY_RULES,
+  DEFAULT_IGNORE_SELECTOR,
+  GLOBAL_KEY,
+  GLOBLA_RULE,
+} from "../config";
+import {
+  getSubRules,
+  setSubRules,
+  getSyncWithDefault,
+  putSync,
+  getRulesWithDefault,
+  getDisabledSubRules,
+} from "./storage";
+import { apiFetch } from "../apis";
+import { kissLog } from "./log";
+import { checkRules, matchRule } from "./rules";
+import {
+  withBuiltinRules,
+  syncSubRules,
+  loadOrFetchSubRules,
+} from "./subRules";
+
+jest.mock("./storage", () => ({
+  getSubRules: jest.fn(),
+  setSubRules: jest.fn(),
+  getSyncWithDefault: jest.fn(),
+  putSync: jest.fn(),
+  getRulesWithDefault: jest.fn(),
+  setRules: jest.fn(),
+  getDisabledSubRules: jest.fn(),
+}));
+
+jest.mock("../apis", () => ({
+  apiFetch: jest.fn(),
+}));
+
+jest.mock("./sync", () => ({
+  trySyncRules: jest.fn(),
+}));
+
+jest.mock("./syncPolyfill", () => ({
+  trySyncRulesPolyfill: jest.fn(),
+}));
+
+jest.mock("./log", () => ({
+  kissLog: jest.fn(),
+  LogLevel: {
+    INFO: { value: 3 },
+  },
+}));
+
+const BASE_URL = process.env.REACT_APP_RULESURL;
+const ON_URL = process.env.REACT_APP_RULESURL_ON;
+const OFF_URL = process.env.REACT_APP_RULESURL_OFF;
+const CUSTOM_URL = "https://example.com/my-rules.json";
+const KOBO_HREF = "https://read.kobobooks.com/ebook/abc-123";
+
+const KOBO_RULE = BUILTIN_RULES.find(({ pattern }) =>
+  pattern.includes("read.kobobooks.com")
+);
+
+const patternsOf = (rules) => rules.map(({ pattern }) => pattern);
+const splitSelectors = (str) =>
+  str
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+const findKobo = (rules) =>
+  rules.find(({ pattern }) => pattern === KOBO_RULE.pattern);
+
+// 模擬遠端檔案：上游那批內建規則都有，唯獨缺 Kobo，另外還有一條遠端獨有的規則
+const remoteRules = (transOpen) =>
+  checkRules([
+    ...BUILTIN_RULES.filter(({ pattern }) => pattern !== KOBO_RULE.pattern).map(
+      (rule) => ({ ...rule, selector: `remote-${rule.pattern}`, transOpen })
+    ),
+    { pattern: "man7.org", ignoreSelector: "pre", transOpen },
+  ]);
+
+const deepFreeze = (obj) => {
+  Object.values(obj).forEach((value) => {
+    if (value && typeof value === "object") {
+      deepFreeze(value);
+    }
+  });
+  return Object.freeze(obj);
+};
+
+describe("測試環境", () => {
+  test("三個預設訂閱源網址都有設定，且彼此不同", () => {
+    [BASE_URL, ON_URL, OFF_URL].forEach((url) => {
+      expect(typeof url).toBe("string");
+      expect(url.length).toBeGreaterThan(0);
+    });
+    expect(new Set([BASE_URL, ON_URL, OFF_URL]).size).toBe(3);
+  });
+
+  test("內建規則裡有 Kobo，且會穿透 Shadow DOM", () => {
+    expect(KOBO_RULE).toBeDefined();
+    expect(KOBO_RULE.hasShadowroot).toBe("true");
+  });
+
+  test("安裝時的快取初值仍是全部內建規則：上游那批加上 Kobo", () => {
+    expect(patternsOf(BUILTIN_RULES)).toEqual(
+      expect.arrayContaining([
+        "github.com",
+        "web.telegram.org",
+        "twitter.com, https://x.com",
+        KOBO_RULE.pattern,
+      ])
+    );
+  });
+
+  test("COCOGO_ONLY_RULES 只放遠端訂閱檔沒有的 Cocogo 規則（目前只有 Kobo）", () => {
+    expect(patternsOf(COCOGO_ONLY_RULES)).toEqual([KOBO_RULE.pattern]);
+    expect(COCOGO_ONLY_RULES[0]).toEqual(KOBO_RULE);
+  });
+});
+
+describe("withBuiltinRules", () => {
+  test("基本版：補上遠端沒有的 Kobo，遠端規則照原順序排在前面", () => {
+    const remote = remoteRules(undefined);
+    const merged = withBuiltinRules(BASE_URL, remote);
+
+    expect(merged.length).toBe(remote.length + 1);
+    expect(merged.slice(0, remote.length)).toEqual(remote);
+
+    const kobo = findKobo(merged);
+    expect(kobo).toBeDefined();
+    expect(kobo.hasShadowroot).toBe("true");
+    expect(kobo.autoScan).toBe("false");
+    expect(kobo.selector).toBe(KOBO_RULE.selector);
+    expect(kobo.selectStyle).toBe(KOBO_RULE.selectStyle);
+    // 基本版不覆寫 transOpen，經 checkRules 後與遠端規則一樣是「繼承全域」
+    expect(kobo.transOpen).toBe(GLOBAL_KEY);
+  });
+
+  test("補上的內建規則與遠端規則同樣經過 checkRules，欄位形狀一致", () => {
+    const kobo = findKobo(withBuiltinRules(BASE_URL, []));
+    expect(kobo).toEqual(checkRules([KOBO_RULE])[0]);
+    expect(kobo.enabled).toBe(true);
+    expect(kobo.injectJs).toBe("");
+    expect(kobo.transStartHook).toBe("");
+    expect(kobo.transEndHook).toBe("");
+  });
+
+  test("全部翻譯版（ON）：補上的內建規則 transOpen 為 true", () => {
+    const merged = withBuiltinRules(ON_URL, remoteRules("true"));
+    expect(findKobo(merged).transOpen).toBe("true");
+  });
+
+  test("關閉翻譯版（OFF）：補上的內建規則 transOpen 為 false", () => {
+    const merged = withBuiltinRules(OFF_URL, remoteRules("false"));
+    expect(findKobo(merged).transOpen).toBe("false");
+  });
+
+  test("使用者自己加的訂閱源：原樣回傳，不補內建規則", () => {
+    const remote = remoteRules(undefined);
+    const result = withBuiltinRules(CUSTOM_URL, remote);
+    expect(result).toEqual(remote);
+    expect(findKobo(result)).toBeUndefined();
+  });
+
+  test("空的或未設定的網址不算預設訂閱源", () => {
+    expect(withBuiltinRules("", [])).toEqual([]);
+    expect(withBuiltinRules(undefined, [])).toEqual([]);
+  });
+
+  test("同 pattern 以遠端為準，比對時忽略前後空白", () => {
+    const remote = [
+      { pattern: " github.com ", selector: "remote-only" },
+      { pattern: KOBO_RULE.pattern, selector: "remote-kobo" },
+    ];
+    const merged = withBuiltinRules(BASE_URL, remote);
+
+    const githubRules = merged.filter(
+      ({ pattern }) => pattern.trim() === "github.com"
+    );
+    expect(githubRules).toHaveLength(1);
+    expect(githubRules[0].selector).toBe("remote-only");
+
+    const koboRules = merged.filter(
+      ({ pattern }) => pattern === KOBO_RULE.pattern
+    );
+    expect(koboRules).toHaveLength(1);
+    expect(koboRules[0].selector).toBe("remote-kobo");
+  });
+
+  test("遠端是空陣列時，只補 Cocogo 自己的規則，不補上游規則的本機副本", () => {
+    const merged = withBuiltinRules(BASE_URL, []);
+    expect(patternsOf(merged)).toEqual([KOBO_RULE.pattern]);
+  });
+
+  test("傳入的不是陣列時視同空陣列，不會拋錯", () => {
+    expect(patternsOf(withBuiltinRules(BASE_URL, null))).toEqual([
+      KOBO_RULE.pattern,
+    ]);
+    expect(patternsOf(withBuiltinRules(BASE_URL, undefined))).toEqual([
+      KOBO_RULE.pattern,
+    ]);
+  });
+
+  test("遠端刪掉或改名上游規則時，不會把本機的舊副本加回來", () => {
+    const remote = remoteRules(undefined)
+      .filter(({ pattern }) => pattern !== "web.telegram.org")
+      .map((rule) =>
+        rule.pattern === "twitter.com, https://x.com"
+          ? { ...rule, pattern: "x.com, twitter.com" }
+          : rule
+      );
+
+    const merged = withBuiltinRules(BASE_URL, remote);
+
+    expect(patternsOf(merged)).toEqual([
+      ...patternsOf(remote),
+      KOBO_RULE.pattern,
+    ]);
+  });
+
+  test("不變更傳入的陣列，也不變更 BUILTIN_RULES", () => {
+    const remote = deepFreeze(remoteRules(undefined));
+    const remoteSnapshot = JSON.parse(JSON.stringify(remote));
+    const builtinSnapshot = JSON.parse(JSON.stringify(BUILTIN_RULES));
+
+    const merged = withBuiltinRules(ON_URL, remote);
+
+    expect(merged).not.toBe(remote);
+    expect(JSON.parse(JSON.stringify(remote))).toEqual(remoteSnapshot);
+    expect(JSON.parse(JSON.stringify(BUILTIN_RULES))).toEqual(builtinSnapshot);
+    expect(KOBO_RULE.transOpen).toBeUndefined();
+  });
+});
+
+describe("syncSubRules", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("快取只存遠端下載的資料，回傳值才補上內建規則", async () => {
+    const remote = remoteRules(undefined);
+    apiFetch.mockResolvedValue(remote);
+
+    const rules = await syncSubRules(BASE_URL);
+
+    expect(setSubRules).toHaveBeenCalledTimes(1);
+    expect(setSubRules).toHaveBeenCalledWith(BASE_URL, remote);
+    expect(findKobo(setSubRules.mock.calls[0][1])).toBeUndefined();
+    expect(findKobo(rules).hasShadowroot).toBe("true");
+  });
+
+  test("使用者自己加的訂閱源：回傳值與存入快取的內容相同", async () => {
+    const remote = remoteRules(undefined);
+    apiFetch.mockResolvedValue(remote);
+
+    const rules = await syncSubRules(CUSTOM_URL);
+
+    expect(setSubRules).toHaveBeenCalledWith(CUSTOM_URL, remote);
+    expect(rules).toEqual(remote);
+  });
+
+  test("遠端回傳空清單時不寫快取，預設訂閱源仍回傳 Cocogo 自己的規則", async () => {
+    apiFetch.mockResolvedValue([]);
+
+    const rules = await syncSubRules(BASE_URL);
+
+    expect(setSubRules).not.toHaveBeenCalled();
+    expect(patternsOf(rules)).toEqual([KOBO_RULE.pattern]);
+  });
+
+  test("網路失敗時照舊拋錯，讓設定頁的手動同步顯示錯誤", async () => {
+    apiFetch.mockRejectedValue(new Error("offline"));
+
+    await expect(syncSubRules(BASE_URL)).rejects.toThrow("offline");
+    expect(setSubRules).not.toHaveBeenCalled();
+  });
+});
+
+describe("loadOrFetchSubRules", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getSyncWithDefault.mockResolvedValue({ dataCaches: {} });
+  });
+
+  test("有快取時直接用快取並補上內建規則，不連網也不改寫快取", async () => {
+    getSubRules.mockResolvedValue(remoteRules(undefined));
+
+    const rules = await loadOrFetchSubRules(BASE_URL);
+
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(setSubRules).not.toHaveBeenCalled();
+    expect(putSync).not.toHaveBeenCalled();
+    expect(findKobo(rules).hasShadowroot).toBe("true");
+  });
+
+  test("沒有快取時下載：快取存原始資料、記錄同步時間、回傳補過的清單", async () => {
+    const remote = remoteRules("true");
+    const dataCaches = Object.freeze({ [CUSTOM_URL]: 1 });
+    getSubRules.mockResolvedValue(null);
+    getSyncWithDefault.mockResolvedValue({ dataCaches });
+    apiFetch.mockResolvedValue(remote);
+
+    const rules = await loadOrFetchSubRules(ON_URL);
+
+    expect(setSubRules).toHaveBeenCalledWith(ON_URL, remote);
+    expect(putSync).toHaveBeenCalledTimes(1);
+    const saved = putSync.mock.calls[0][0].dataCaches;
+    expect(saved[CUSTOM_URL]).toBe(1);
+    expect(typeof saved[ON_URL]).toBe("number");
+    expect(findKobo(rules).transOpen).toBe("true");
+  });
+
+  test("快取是空陣列時也會重新下載", async () => {
+    getSubRules.mockResolvedValue([]);
+    apiFetch.mockResolvedValue(remoteRules(undefined));
+
+    await loadOrFetchSubRules(BASE_URL);
+
+    expect(apiFetch).toHaveBeenCalledWith(BASE_URL);
+  });
+
+  test("沒有快取又離線：記錄錯誤並退回 Cocogo 自己的規則，不更新同步時間", async () => {
+    getSubRules.mockResolvedValue(null);
+    apiFetch.mockRejectedValue(new Error("offline"));
+
+    const rules = await loadOrFetchSubRules(OFF_URL);
+
+    expect(kissLog).toHaveBeenCalled();
+    expect(setSubRules).not.toHaveBeenCalled();
+    expect(putSync).not.toHaveBeenCalled();
+    expect(patternsOf(rules)).toEqual([KOBO_RULE.pattern]);
+    expect(findKobo(rules).transOpen).toBe("false");
+  });
+
+  test("自訂訂閱源離線且沒有快取：記錄錯誤並回傳空陣列", async () => {
+    getSubRules.mockResolvedValue(null);
+    apiFetch.mockRejectedValue(new Error("offline"));
+
+    await expect(loadOrFetchSubRules(CUSTOM_URL)).resolves.toEqual([]);
+    expect(kissLog).toHaveBeenCalled();
+  });
+});
+
+describe("matchRule 讀到補回的 Kobo 規則", () => {
+  const KOBO_SETTING = {
+    injectRules: true,
+    subrulesList: [
+      { url: BASE_URL, selected: true },
+      { url: ON_URL, selected: false },
+      { url: OFF_URL, selected: false },
+    ],
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getRulesWithDefault.mockResolvedValue([{ ...GLOBLA_RULE }]);
+    getDisabledSubRules.mockResolvedValue([]);
+    getSyncWithDefault.mockResolvedValue({ dataCaches: {} });
+  });
+
+  test("快取的遠端訂閱沒有 Kobo 時，Kobo 閱讀器仍套用內建規則", async () => {
+    getSubRules.mockResolvedValue(remoteRules(undefined));
+
+    const rule = await matchRule(KOBO_HREF, KOBO_SETTING);
+
+    expect(rule.pattern).toBe(KOBO_RULE.pattern);
+    expect(rule.hasShadowroot).toBe("true");
+    expect(rule.autoScan).toBe("false");
+    expect(rule.selectStyle).toBe(KOBO_RULE.selectStyle);
+    // 基本版不強制開關，沿用全域的 transOpen
+    expect(rule.transOpen).toBe(GLOBLA_RULE.transOpen);
+  });
+
+  test("離線的全新安裝（ON 訂閱、沒有快取）也拿得到 Kobo 規則", async () => {
+    getSubRules.mockResolvedValue(null);
+    apiFetch.mockRejectedValue(new Error("offline"));
+
+    const rule = await matchRule(KOBO_HREF, {
+      injectRules: true,
+      subrulesList: [{ url: ON_URL, selected: true }],
+    });
+
+    expect(rule.hasShadowroot).toBe("true");
+    expect(rule.transOpen).toBe("true");
+  });
+
+  test("使用者在設定頁停用這條訂閱規則後，回到全域規則", async () => {
+    getSubRules.mockResolvedValue(remoteRules(undefined));
+
+    // 先確認沒停用時確實套到 Kobo 規則，否則「回到全域」可能只是因為根本沒補上 Kobo
+    getDisabledSubRules.mockResolvedValue([]);
+    const before = await matchRule(KOBO_HREF, KOBO_SETTING);
+    expect(before.pattern).toBe(KOBO_RULE.pattern);
+    expect(before.hasShadowroot).toBe("true");
+
+    getDisabledSubRules.mockResolvedValue([KOBO_RULE.pattern]);
+    const rule = await matchRule(KOBO_HREF, KOBO_SETTING);
+
+    expect(getDisabledSubRules).toHaveBeenCalledWith(BASE_URL);
+    expect(rule.pattern).toBe(GLOBAL_KEY);
+    expect(rule.hasShadowroot).toBe(GLOBLA_RULE.hasShadowroot);
+  });
+
+  test("Kobo 規則在全域忽略清單上追加，pre / mark / svg 仍然不翻", async () => {
+    getSubRules.mockResolvedValue(remoteRules(undefined));
+
+    const rule = await matchRule(KOBO_HREF, KOBO_SETTING);
+    const ignored = splitSelectors(rule.ignoreSelector);
+
+    expect(rule.pattern).toBe(KOBO_RULE.pattern);
+    expect(ignored).toEqual(
+      expect.arrayContaining(splitSelectors(DEFAULT_IGNORE_SELECTOR))
+    );
+    expect(ignored).toEqual(
+      expect.arrayContaining([
+        "header",
+        "[role='navigation']",
+        "[role='toolbar']",
+        "[aria-hidden='true']",
+      ])
+    );
+  });
+
+  test.each([
+    "https://read.kobobooks.com/ebook/abc-123",
+    "https://read.kobo.com/ReadNow/abc",
+    "https://www.kobo.com/tw/zh/ebook/some-book",
+    "https://kobo.com/",
+  ])("Kobo 的網域 %s 套用 Kobo 規則", async (href) => {
+    getSubRules.mockResolvedValue(remoteRules(undefined));
+
+    const rule = await matchRule(href, KOBO_SETTING);
+
+    expect(rule.pattern).toBe(KOBO_RULE.pattern);
+  });
+
+  test.each([
+    "https://www.google.com/search?q=kobo.com",
+    "https://www.google.com/search?q=read.kobobooks.com",
+    "https://example.com/?ref=kobo.com",
+    "https://www.kobo.com.evil.example/",
+    "https://notkobo.com/",
+  ])("網址只是提到 kobo.com 的 %s 不套用 Kobo 規則", async (href) => {
+    getSubRules.mockResolvedValue(remoteRules(undefined));
+
+    const rule = await matchRule(href, KOBO_SETTING);
+
+    expect(rule.pattern).toBe(GLOBAL_KEY);
+  });
+
+  test("關掉「注入訂閱規則」時不讀訂閱，也就沒有 Kobo 規則", async () => {
+    const rule = await matchRule(KOBO_HREF, {
+      ...KOBO_SETTING,
+      injectRules: false,
+    });
+
+    expect(getSubRules).not.toHaveBeenCalled();
+    expect(rule.hasShadowroot).toBe(GLOBLA_RULE.hasShadowroot);
+  });
+});

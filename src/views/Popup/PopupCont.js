@@ -25,6 +25,7 @@ import {
 import { saveRule } from "../../libs/rules";
 import { tryClearCaches } from "../../libs/cache";
 import { kissLog } from "../../libs/log";
+import { ignoreSelectAutofill } from "../../libs/trustedEvent";
 import { getDomainOptions, truncateMiddle } from "../../libs/url";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
 import { useSetting } from "../../hooks/Setting";
@@ -208,6 +209,13 @@ export default function PopupCont({
       kissLog("update rule", err);
     }
   };
+
+  // 🔒 下拉選單專用：網頁能從 open shadow root 改 MUI 隱藏的自動填入輸入框並派送 input 事件，
+  //    在使用者沒操作時換掉語言、翻譯服務或譯文樣式（見 libs/trustedEvent.js isSelectAutofillEvent）
+  const handleSelectChange = ignoreSelectAutofill(handleChange);
+  const handleDomainChange = ignoreSelectAutofill((e) =>
+    setSelectedDomain(e.target.value)
+  );
 
   // 手动清除本地的网页翻译缓存数据，依實際結果給使用者回饋
   const handleClearCache = async () => {
@@ -481,7 +489,7 @@ export default function PopupCont({
           value={fromLang}
           name="fromLang"
           label={i18n("from_lang")}
-          onChange={handleChange}
+          onChange={handleSelectChange}
           fullWidth
         >
           {OPT_LANGS_FROM.map(([lang, name]) => (
@@ -498,7 +506,7 @@ export default function PopupCont({
           value={toLang}
           name="toLang"
           label={i18n("to_lang")}
-          onChange={handleChange}
+          onChange={handleSelectChange}
           fullWidth
         >
           {OPT_LANGS_TO.map(([lang, name]) => (
@@ -518,7 +526,7 @@ export default function PopupCont({
           value={apiSlug}
           name="apiSlug"
           label={i18n("translate_service")}
-          onChange={handleChange}
+          onChange={handleSelectChange}
           fullWidth
         >
           {optApis.map(({ key, name }) => (
@@ -539,7 +547,7 @@ export default function PopupCont({
             commands["toggleStyle"],
             uiLang
           )}
-          onChange={handleChange}
+          onChange={handleSelectChange}
           fullWidth
         >
           {allTextStyles.map((item) => (
@@ -559,7 +567,7 @@ export default function PopupCont({
           size="small"
           value={selectedDomain}
           label={i18n("domain")}
-          onChange={(e) => setSelectedDomain(e.target.value)}
+          onChange={handleDomainChange}
           fullWidth
           sx={{ mb: 1 }}
         >

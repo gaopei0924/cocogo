@@ -365,6 +365,9 @@ export const tryInitDefaultData = async (uiLang) => {
     // 新安裝的規則用「閱讀（推薦）」；已存的規則（含每次更新）都不覆蓋
     await trySetObj(STOKEY_RULES, INSTALL_DEFAULT_RULES);
     await trySetObj(STOKEY_SYNC, DEFAULT_SYNC);
+    // 先放一份內建規則當基本版訂閱的快取；背景頁隨即同步訂閱時，會被遠端資料整份覆寫。
+    // 覆寫後 Cocogo 自己加的規則（COCOGO_ONLY_RULES，如 Kobo）不會消失：
+    // 讀取時 withBuiltinRules（libs/subRules.js）會補上遠端沒有的那幾條
     await trySetObj(
       `${STOKEY_RULESCACHE_PREFIX}${process.env.REACT_APP_RULESURL}`,
       BUILTIN_RULES

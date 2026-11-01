@@ -8,7 +8,6 @@ const mockFabInstances = [];
 const activeManagers = [];
 
 jest.mock("../config", () => ({
-  EVENT_KISS_TRANSLATOR: "kiss-translator",
   MSG_HOVERNODE_TOGGLE: "hovernode-toggle",
   MSG_INPUT_TRANSLATE: "input-translate",
   MSG_TRANS_TOGGLE: "trans-toggle",
@@ -21,6 +20,7 @@ jest.mock("../config", () => ({
   MSG_POPUP_TOGGLE: "popup-toggle",
   MSG_MOUSEHOVER_TOGGLE: "mousehover-toggle",
   MSG_TRANSINPUT_TOGGLE: "transinput-toggle",
+  MSG_RELAY_TO_FRAMES: "relay-to-frames",
   OPT_SHORTCUT_TRANSLATE: "translate",
   OPT_SHORTCUT_TRANSONLY: "transonly",
   OPT_SHORTCUT_STYLE: "style",
@@ -126,7 +126,12 @@ jest.mock("./iframe", () => ({
   sendIframeMsg: jest.fn(),
 }));
 
+jest.mock("./msg", () => ({
+  sendBgMsg: jest.fn(),
+}));
+
 jest.mock("./log", () => ({
+  kissLog: jest.fn(),
   logger: {
     debug: jest.fn(),
     info: jest.fn(),
@@ -139,10 +144,16 @@ const { TransboxManager } = require("./tranbox");
 const { InputTranslator } = require("./inputTranslate");
 const { PopupManager } = require("./popupManager");
 const { FabManager } = require("./fabManager");
+const { shortcutRegister } = require("./shortcut");
+const { touchTapListener } = require("./touch");
 const TranslatorManager = require("./translatorManager").default;
 const { subscribeInnerAction } = require("./innerChannel");
 
 function setupMockConstructors() {
+  // CRA 的 resetMocks 會清掉工廠裡的實作；油猴頂層會註冊快捷鍵，stop 時要能呼叫清理函式
+  shortcutRegister.mockImplementation(() => jest.fn());
+  touchTapListener.mockImplementation(() => jest.fn());
+
   Translator.mockImplementation((args) => {
     mockTranslatorArgs.push(args);
     const instance = {
@@ -211,6 +222,7 @@ function setupMockConstructors() {
 function createManager({
   rule = { transOpen: "true" },
   setting = {},
+  isIframe = false,
   isUserscript = false,
   transboxOnly = false,
 } = {}) {
@@ -226,7 +238,7 @@ function createManager({
     rule,
     fabConfig: { isHide: false },
     favWords: [],
-    isIframe: false,
+    isIframe,
     isUserscript,
     transboxOnly,
   });
@@ -266,6 +278,7 @@ describe("TranslatorManager SPA lifecycle", () => {
     activeManagers.length = 0;
     jest.runOnlyPendingTimers();
     jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
   test("restarts runtime modules when body is replaced", async () => {
@@ -388,5 +401,75 @@ describe("TranslatorManager SPA lifecycle", () => {
       browser.runtime.onMessage.addListener.mock.calls[0][0]
     );
     expect(mockTransboxInstances[0].disable).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ["the top frame", { isIframe: false }],
+    ["an iframe", { isIframe: true }],
+    ["transbox-only mode", { transboxOnly: true }],
+  ])(
+    "extension mode in %s listens only to runtime messages, never to page events",
+    (_label, options) => {
+      const addListener = jest.spyOn(window, "addEventListener");
+      const manager = createManager(options);
+      manager.start();
+
+      const types = addListener.mock.calls.map(([type]) => type);
+      expect(types).not.toContain("message");
+      expect(types).not.toContain("cocogo_translator");
+      expect(browser.runtime.onMessage.addListener).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test("userscript mode keeps its window message channel and removes it on stop", () => {
+    const addListener = jest.spyOn(window, "addEventListener");
+    const removeListener = jest.spyOn(window, "removeEventListener");
+    const manager = createManager({ isUserscript: true });
+    manager.start();
+
+    const messageCall = addListener.mock.calls.find(
+      ([type]) => type === "message"
+    );
+    expect(messageCall).toBeDefined();
+    expect(browser.runtime.onMessage.addListener).not.toHaveBeenCalled();
+
+    manager.stop();
+
+    expect(removeListener).toHaveBeenCalledWith("message", messageCall[1]);
+  });
+
+  test("an iframe's runtime listener is removed on stop", () => {
+    const manager = createManager({ isIframe: true });
+    manager.start();
+    manager.stop();
+
+    expect(browser.runtime.onMessage.removeListener).toHaveBeenCalledWith(
+      browser.runtime.onMessage.addListener.mock.calls[0][0]
+    );
+  });
+
+  test("frame-relayed actions are applied by iframes as background commands", () => {
+    const { sendBgMsg } = require("./msg");
+    const manager = createManager({ isIframe: true });
+    manager.start();
+    const runtimeHandler =
+      browser.runtime.onMessage.addListener.mock.calls[0][0];
+
+    runtimeHandler(
+      { action: "transbox-toggle", frameRelay: true },
+      {},
+      jest.fn()
+    );
+    runtimeHandler(
+      { action: "mousehover-toggle", frameRelay: true },
+      {},
+      jest.fn()
+    );
+
+    expect(mockTransboxInstances[0].toggle).toHaveBeenCalledTimes(1);
+    expect(mockTranslatorInstances[0].toggleMouseHover).toHaveBeenCalledTimes(
+      1
+    );
+    expect(sendBgMsg).not.toHaveBeenCalled();
   });
 });

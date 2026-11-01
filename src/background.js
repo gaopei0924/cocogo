@@ -33,6 +33,7 @@ import {
   MSG_SHA256,
   MSG_SYNC_RULES,
   MSG_SYNC_DATA,
+  MSG_RELAY_TO_FRAMES,
   KV_SETTING_KEY,
   KV_RULES_KEY,
   KV_WORDS_KEY,
@@ -60,6 +61,7 @@ import {
   buildOriginRules,
 } from "./libs/networkRules";
 import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
+import { relayToFrames } from "./libs/frameRelay";
 
 globalThis.__KISS_CONTEXT__ = "background";
 
@@ -540,6 +542,15 @@ const syncDataForPage = async ({ key, value } = {}) => {
   return syncData(key, value);
 };
 
+/**
+ * 不帶 frameId 的 tabs.sendMessage：送到分頁裡所有載入了內容腳本的 frame。
+ * @param {number} tabId
+ * @param {Object} message
+ * @returns {Promise<unknown>}
+ */
+const sendToAllFramesOfTab = (tabId, message) =>
+  browser.tabs.sendMessage(tabId, message);
+
 // 后台消息指令与对应处理器映射表
 const messageHandlers = {
   [MSG_FETCH]: (args) => fetchHandle(args), // 跨域请求代理
@@ -560,6 +571,9 @@ const messageHandlers = {
   [MSG_CLEAR_CACHES]: () => tryClearCaches(), // 清空翻译缓存
   [MSG_OPEN_SEPARATE_WINDOW]: () => openSeparateWindowWithSavedBounds(), // 打开独立翻译小窗口
   [MSG_UPDATE_ICON]: (args, sender) => updateIcon(args, sender?.tab?.id), // 变更页面的插件高亮图标
+  // 🔒 頂層 frame 的指令廣播給同分頁所有 frame；只收分頁內容腳本送來、可轉發的動作（見 libs/frameRelay.js）
+  [MSG_RELAY_TO_FRAMES]: (args, sender) =>
+    relayToFrames(args, sender, sendToAllFramesOfTab),
 };
 
 /**

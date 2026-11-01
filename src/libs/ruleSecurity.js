@@ -5,7 +5,8 @@
  * 信任模型
  * - 可信：啟動時從本機儲存載入、由使用者在設定頁親手輸入的個人規則。
  * - 不可信：遠端訂閱規則、匯入的規則檔，以及**執行期**的規則更新 —— 後者可能來自
- *   網頁本身（公開事件 "cocogo_translator"、iframe / 油猴模式的 window message）。
+ *   網頁本身（油猴模式的 window message；以前還有公開事件 "cocogo_translator"，已移除）。
+ *   擴充功能模式的 frame 轉發改經背景頁，背景頁與 iframe 收到時仍各過一次白名單。
  *
  * 規則中的腳本欄位會被 Sval 直譯器在擴充功能的內容腳本環境執行，能讀取擴充功能的資料。
  * 因此腳本只能來自可信來源，而且即使是可信腳本，也不交給它任何 API 金鑰。
@@ -39,8 +40,8 @@ const isRuntimeFlag = (value) => value === "true" || value === "false";
 const isBoolean = (value) => typeof value === "boolean";
 
 // 執行期規則更新的白名單：欄位 → 值的驗證函式。
-// 執行期更新的來源包括網頁可觸達的管道（公開事件 "cocogo_translator"、iframe / 油猴模式的
-// window message），所以只收錄擴充功能自己的介面實際會送出的欄位：
+// 執行期更新的來源包括網頁可觸達的管道（油猴模式的 window message），
+// 所以只收錄擴充功能自己的介面實際會送出的欄位：
 // - Popup（含頁面內 Popup）的開關與選單：views/Popup/PopupCont.js 的 handleChange
 // - Translator 內部：toggleTransOnly（transOnly）、toggleStyle（textStyle）
 // 翻譯開關、劃詞、懸停、輸入框等功能各有專屬的訊息動作，不經由規則更新。
