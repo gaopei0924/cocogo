@@ -10,6 +10,16 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 jest.mock("../libs/mobile", () => ({
   isMobile: false,
 }));
+// 🔒 劃詞只認使用者真實的放開滑鼠；jsdom 無法把事件設成 isTrusted，
+// 帶 mockTrusted 標記的事件視為真實操作
+jest.mock("../libs/trustedEvent", () => {
+  const actual = jest.requireActual("../libs/trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
 
 function makeSelection(text, container, rectOverride) {
   const rect = rectOverride || {
@@ -124,23 +134,28 @@ function renderController(props = {}) {
   };
 }
 
-async function dispatchWindowMouseup(delay = 200) {
+async function dispatchWindowMouseup(delay = 200, { trusted = true } = {}) {
   await act(async () => {
-    window.dispatchEvent(
-      new MouseEvent("mouseup", { bubbles: true, button: 0 })
-    );
+    const event = new MouseEvent("mouseup", { bubbles: true, button: 0 });
+    if (trusted) event.mockTrusted = true;
+    window.dispatchEvent(event);
     jest.advanceTimersByTime(delay);
     await Promise.resolve();
   });
 }
 
-async function dispatchPanelMouseup(target, composedPath) {
+async function dispatchPanelMouseup(
+  target,
+  composedPath,
+  { trusted = true } = {}
+) {
   await act(async () => {
     const event = new MouseEvent("mouseup", {
       bubbles: true,
       composed: true,
       button: 0,
     });
+    if (trusted) event.mockTrusted = true;
     Object.defineProperty(event, "pageX", { value: 120 });
     Object.defineProperty(event, "pageY", { value: 160 });
     Object.defineProperty(event, "composedPath", {
@@ -443,6 +458,72 @@ describe("useSelectionController", () => {
 
     act(() => {
       controller.root.unmount();
+    });
+  });
+
+  describe("🔒 網頁偽造的放開滑鼠", () => {
+    test("不會拿網頁自己選好的文字劃詞（點擊按鈕模式不冒出按鈕）", async () => {
+      const view = renderController();
+      const pageParagraph = createParagraph("Text chosen by the page.");
+
+      currentSelection = makeSelection("chosen", pageParagraph);
+      await dispatchWindowMouseup(200, { trusted: false });
+
+      expect(view.state.selectedText).toBe("");
+      expect(view.state.showBtn).toBe(false);
+
+      act(() => {
+        view.root.unmount();
+      });
+    });
+
+    test("劃詞即翻譯模式下也不會開框翻譯", async () => {
+      const view = renderController({ triggerMode: "select" });
+      const pageParagraph = createParagraph("Text chosen by the page.");
+
+      currentSelection = makeSelection("chosen", pageParagraph);
+      await dispatchWindowMouseup(200, { trusted: false });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.showBox).toBe(false);
+
+      act(() => {
+        view.root.unmount();
+      });
+    });
+
+    test("翻譯框內單擊翻譯模式下，框內偽造的放開滑鼠不會重新翻譯", async () => {
+      const view = renderController({ tranboxInteractMode: "click" });
+      const pageParagraph = createParagraph("The library is open.");
+      const { host, shadow, wrapper } = createPanelTarget();
+      const panelParagraph = createParagraph(
+        "Panel selected word context.",
+        wrapper
+      );
+      Object.defineProperty(shadow, "getSelection", {
+        configurable: true,
+        value: () => currentSelection,
+      });
+
+      currentSelection = makeSelection("library", pageParagraph);
+      await dispatchWindowMouseup();
+      act(() => {
+        view.state.handleOpenTranbox();
+      });
+      expect(view.state.text).toBe("library");
+
+      currentSelection = makeSelection("selected", panelParagraph);
+      await dispatchPanelMouseup(
+        panelParagraph,
+        [panelParagraph, wrapper, shadow, host, document.body, document, window],
+        { trusted: false }
+      );
+
+      expect(view.state.text).toBe("library");
+
+      act(() => {
+        view.root.unmount();
+      });
     });
   });
 

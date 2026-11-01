@@ -6,6 +6,14 @@ import { TransboxManager } from "./tranbox";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 jest.mock("../views/Selection", () => jest.fn(() => null));
+jest.mock("./trustedEvent", () => {
+  const actual = jest.requireActual("./trustedEvent");
+  return { ...actual, shieldUntrustedEvents: jest.fn() };
+});
+
+const { shieldUntrustedEvents } = require("./trustedEvent");
+const { shieldUntrustedEvents: realShield } =
+  jest.requireActual("./trustedEvent");
 
 function lastSelectionProps() {
   const calls = Selection.mock.calls;
@@ -16,6 +24,36 @@ describe("TransboxManager", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
     Selection.mockClear();
+    shieldUntrustedEvents.mockImplementation(realShield);
+  });
+
+  test("🔒 shields the open shadow root before React mounts the selection box", () => {
+    let manager;
+    shieldUntrustedEvents.mockImplementation((root) => {
+      expect(Selection).not.toHaveBeenCalled();
+      return realShield(root);
+    });
+
+    act(() => {
+      manager = new TransboxManager({
+        tranboxSetting: { transOpen: true, triggerMode: "click" },
+      });
+    });
+
+    const host = document.getElementById(APP_CONSTS.boxID);
+    expect(shieldUntrustedEvents).toHaveBeenCalledTimes(1);
+    expect(shieldUntrustedEvents).toHaveBeenCalledWith(host.shadowRoot);
+
+    // 網頁對框內元素派送的偽造點擊停在 shadow root，到不了 React
+    const inner = host.shadowRoot.firstElementChild;
+    const reached = jest.fn();
+    inner.addEventListener("click", reached);
+    inner.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(reached).not.toHaveBeenCalled();
+
+    act(() => {
+      manager.disable();
+    });
   });
 
   test("rerenders the active selection box when settings update", () => {

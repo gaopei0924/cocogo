@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { CacheProvider } from "@emotion/react";
 import createCache from "@emotion/cache";
 import { logger } from "./log";
+import { shieldUntrustedEvents } from "./trustedEvent";
 
 export default class ShadowDomManager {
   #hostElement = null;
@@ -112,6 +113,11 @@ export default class ShadowDomManager {
     this._rootElement.appendChild(host);
     this.#hostElement = host;
     const shadowContainer = host.attachShadow({ mode: "open" });
+    // 🔒 open shadow root 網頁拿得到，能 click() 懸浮球、Popup 的開關與選單
+    //    （切換翻譯、改翻譯服務、存規則讓網站每次自動翻譯）。在 React 掛載前加上防護罩，
+    //    網頁偽造的事件到不了 React；真實操作不受影響。見 libs/trustedEvent.js。
+    //    防護罩不擋 input 事件，下拉選單另外靠 ignoreSelectAutofill 擋 MUI 隱藏輸入框的偽造 input
+    shieldUntrustedEvents(shadowContainer);
     const appRoot = document.createElement("div");
     appRoot.className = `${this._id}_wrapper notranslate`;
     shadowContainer.appendChild(appRoot);

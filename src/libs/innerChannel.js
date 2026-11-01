@@ -8,8 +8,8 @@
  * 都打包在同一份內容腳本裡（油猴版則是同一份 userscript），所以改用模組內的訂閱清單：
  * 網頁拿不到這個模組的變數，也就無法偽造指令。
  *
- * 注意：公開事件 cocogo_translator 本身仍接受 open_tranbox（見 translatorManager.js），
- * 那是刻意開放給網頁的入口，要不要收緊另行決定。
+ * 以前另有公開事件 cocogo_translator 能讓網頁送 open_tranbox 並夾帶任意文字，已一併移除；
+ * 現在帶文字的 open_tranbox 只會來自背景頁（右鍵選單、快捷鍵），見 translatorManager.js。
  */
 import { kissLog } from "./log";
 

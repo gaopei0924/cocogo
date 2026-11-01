@@ -6,11 +6,21 @@ jest.mock("../apis", () => ({ apiTranslate: jest.fn() }));
 jest.mock("./shortcut", () => ({
   stepShortcutRegister: jest.fn(() => jest.fn()),
 }));
+// jsdom 無法把事件設成 isTrusted，帶 mockTrusted 標記的事件視為使用者真實操作
+jest.mock("./trustedEvent", () => {
+  const actual = jest.requireActual("./trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
 
 const { apiTranslate } = require("../apis");
 const {
   DEFAULT_API_LIST,
   DEFAULT_INPUT_RULE,
+  OPT_INPUT_DOT_ALWAYS,
   OPT_TRANS_GOOGLE_2,
   OPT_TRANS_OPENAI,
 } = require("../config");
@@ -394,4 +404,71 @@ describe("InputTranslator notice placement", () => {
 
     expectInsideViewport(position);
   });
+});
+
+describe("InputTranslator floating button", () => {
+  // 懸浮按鈕是掛在網頁 body 的一般 div（z-index 最高），網頁找得到也能對它派送事件
+  const findFloatButton = () =>
+    [...document.body.children].find(
+      (el) => el.tagName === "DIV" && el.style.zIndex === "2147483647"
+    );
+
+  const createWithButton = () =>
+    createTranslator({
+      inputRule: {
+        ...DEFAULT_INPUT_RULE,
+        transOpen: true,
+        showDot: OPT_INPUT_DOT_ALWAYS,
+        apiSlug: OPT_TRANS_GOOGLE_2,
+      },
+      transApis: [builtin(OPT_TRANS_GOOGLE_2)],
+    });
+
+  let translator;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    document.body.innerHTML = "";
+  });
+
+  afterEach(() => {
+    translator?.disable();
+    translator = undefined;
+    jest.runOnlyPendingTimers();
+    jest.useRealTimers();
+  });
+
+  test("ignores page-forged clicks and taps on the button", () => {
+    translator = createWithButton();
+    const handleTranslate = jest
+      .spyOn(translator, "handleTranslate")
+      .mockResolvedValue(undefined);
+    focusInput("網頁塞進來的文字");
+    const button = findFloatButton();
+    expect(button).toBeDefined();
+
+    button.click();
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    button.dispatchEvent(new Event("touchend", { bubbles: true }));
+
+    expect(handleTranslate).not.toHaveBeenCalled();
+  });
+
+  test.each(["click", "touchend"])(
+    "a real %s on the button still translates the focused input",
+    (type) => {
+      translator = createWithButton();
+      const handleTranslate = jest
+        .spyOn(translator, "handleTranslate")
+        .mockResolvedValue(undefined);
+      focusInput("你好");
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      event.mockTrusted = true;
+
+      findFloatButton().dispatchEvent(event);
+
+      expect(handleTranslate).toHaveBeenCalledTimes(1);
+      expect(handleTranslate).toHaveBeenCalledWith({ isBtnTrigger: true });
+    }
+  );
 });

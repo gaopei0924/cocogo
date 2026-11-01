@@ -40,6 +40,7 @@ import { clearAllBatchQueue } from "./batchQueue";
 import { genTextClass } from "./style";
 import { createLoadingSVG, createRetrySVG } from "./svg";
 import { shortcutRegister } from "./shortcut";
+import { isTrustedEvent } from "./trustedEvent";
 import { tryDetectLang } from "./detect";
 import { trustedTypesHelper } from "./trustedTypes";
 import { injectJs, INJECTOR } from "../injectors";
@@ -1175,7 +1176,10 @@ export class Translator {
   }
 
   // 跟踪鼠标下的可翻译节点
+  // 🔒 只認真實的滑鼠移動：網頁偽造的 mousemove 能指定「懸停」的段落，沒設懸停快捷鍵時
+  // 會直接翻譯，有設時也決定了偽造 Ctrl 要翻哪一段，譯文還寫在網頁 DOM 裡讓網頁讀走
   #handleMouseMove(event) {
+    if (!isTrustedEvent(event)) return;
     this.#hoverPointer = { x: event.clientX, y: event.clientY };
     if (
       this.#isMouseHoverBubbleMode() &&
@@ -2006,13 +2010,16 @@ export class Translator {
       if (panel.contains(e.relatedTarget)) return;
       hidePanelSoon();
     });
+    // 🔒 重試圖示在網頁 DOM 裡，只認真實的點擊與按鍵：網頁反覆 click() 會一直送出翻譯請求
     retryIcon.addEventListener("click", (e) => {
+      if (!isTrustedEvent(e)) return;
       e.stopPropagation();
       e.preventDefault();
       hidePanel();
       onRetry();
     });
     retryIcon.addEventListener("keydown", (e) => {
+      if (!isTrustedEvent(e)) return;
       if (e.key !== "Enter" && e.key !== " ") return;
       e.stopPropagation();
       e.preventDefault();

@@ -3,6 +3,7 @@
  * - 規則與設定的雲端同步改由背景頁執行，content.js 才不必打包 webdav。
  * - 注入 CSS 要落在發出訊息的那個分頁與 frame，而不是目前作用中的分頁；
  *   用 scripting.insertCSS（不在網頁主環境執行程式），沒有 scripting 的 MV2 退回 tabs.insertCSS。
+ * - 🔒 跨 frame 指令轉發：只接受分頁內容腳本送來的可轉發動作，清理參數後廣播給同分頁所有 frame。
  */
 import browser from "webextension-polyfill";
 import {
@@ -10,9 +11,13 @@ import {
   KV_SETTING_KEY,
   KV_WORDS_KEY,
   MSG_INJECT_CSS,
+  MSG_OPEN_TRANBOX,
+  MSG_RELAY_TO_FRAMES,
   MSG_SAVE_RULE,
   MSG_SYNC_DATA,
   MSG_SYNC_RULES,
+  MSG_TRANS_PUTRULE,
+  MSG_TRANS_TOGGLE,
 } from "./config";
 import { syncData, trySyncRules } from "./libs/sync";
 import { saveRule } from "./libs/rules";
@@ -39,6 +44,7 @@ jest.mock("webextension-polyfill", () => {
     },
     tabs: {
       insertCSS: jest.fn(),
+      sendMessage: jest.fn(),
     },
   };
 });
@@ -244,5 +250,65 @@ describe("custom CSS injection", () => {
         allFrames: true,
       });
     });
+  });
+});
+
+describe("frame relay broadcast", () => {
+  const TOP_FRAME = { tab: { id: 7 }, frameId: 0 };
+
+  beforeEach(() => {
+    browser.tabs.sendMessage.mockResolvedValue(undefined);
+  });
+
+  test("broadcasts a top-frame action to every frame of the sender's tab", async () => {
+    await expect(
+      dispatch(MSG_RELAY_TO_FRAMES, { action: MSG_TRANS_TOGGLE }, TOP_FRAME)
+    ).resolves.toBe(true);
+
+    // 不帶 frameId：同分頁的每個 frame（含 shadow root 裡、巢狀的 iframe）都收得到
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(1);
+    expect(browser.tabs.sendMessage).toHaveBeenCalledWith(7, {
+      action: MSG_TRANS_TOGGLE,
+      args: undefined,
+      frameRelay: true,
+    });
+  });
+
+  test("re-sanitizes rule patches before they reach the frames", async () => {
+    await dispatch(
+      MSG_RELAY_TO_FRAMES,
+      {
+        action: MSG_TRANS_PUTRULE,
+        args: { toLang: "ja", transStartHook: "() => {}", selector: "script" },
+      },
+      TOP_FRAME
+    );
+
+    expect(browser.tabs.sendMessage).toHaveBeenCalledWith(7, {
+      action: MSG_TRANS_PUTRULE,
+      args: { toLang: "ja" },
+      frameRelay: true,
+    });
+  });
+
+  test.each([
+    ["an action that is not relayable", { action: MSG_OPEN_TRANBOX, args: { text: "x" } }, TOP_FRAME],
+    ["an extension page without a tab", { action: MSG_TRANS_TOGGLE }, { id: "ext" }],
+    ["a malformed payload", undefined, TOP_FRAME],
+  ])("ignores %s", async (_label, args, sender) => {
+    await expect(dispatch(MSG_RELAY_TO_FRAMES, args, sender)).resolves.toBe(
+      false
+    );
+    expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+
+  test("a delivery failure is logged instead of rejected", async () => {
+    browser.tabs.sendMessage.mockRejectedValue(
+      new Error("Could not establish connection. Receiving end does not exist.")
+    );
+
+    await expect(
+      dispatch(MSG_RELAY_TO_FRAMES, { action: MSG_TRANS_TOGGLE }, TOP_FRAME)
+    ).resolves.toBe(false);
   });
 });

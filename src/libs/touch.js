@@ -1,3 +1,5 @@
+import { isTrustedEvent } from "./trustedEvent";
+
 /**
  * 移动端多击/手势监听器。
  * 默认监听单指双击 (Double Tap) 手势，用于在移动端设备上快捷唤起或关闭翻译。
@@ -7,6 +9,10 @@
  * @param {number} options.fingers 触屏的手指数量，默认 1 (单指)
  * @param {number} options.delay 点击判定最大间隔时间 (毫秒)，默认 300ms
  * @returns {Function} 用于解绑事件监听并销毁定时器的清理函数
+ *
+ * 🔒 只計算使用者真實的觸控（isTrusted）：網頁能 dispatchEvent 造出觸控事件，
+ * 不擋的話任何網頁都能「雙指輕點」叫 Cocogo 翻譯整頁、花掉使用者的額度。
+ * 偽造的事件一律不影響手勢狀態（手指數、位移、計數），也就混不進真實手勢裡。
  */
 export function touchTapListener(fn, options = {}) {
   const config = {
@@ -24,6 +30,7 @@ export function touchTapListener(fn, options = {}) {
 
   // 监听触摸开始事件
   const handleTouchStart = (e) => {
+    if (!isTrustedEvent(e)) return;
     // 记录历史最大手指数量，用来区分布局手势（如单指双击 vs 双指单次点击）
     maxTouches = Math.max(maxTouches, e.touches.length);
     startPositions = Array.from(e.touches).map((t) => ({
@@ -34,7 +41,7 @@ export function touchTapListener(fn, options = {}) {
 
   // 监听触摸移动事件，用于过滤“滑动/拖拽”手势而非“点击”
   const handleTouchMove = (e) => {
-    if (isMoved) return;
+    if (!isTrustedEvent(e) || isMoved) return;
 
     // 遍历当前触屏的每个点，计算与按下的初始点的距离（欧氏距离）
     for (let i = 0; i < e.touches.length; i++) {
@@ -57,6 +64,7 @@ export function touchTapListener(fn, options = {}) {
 
   // 监听触摸结束事件
   const handleTouchend = (e) => {
+    if (!isTrustedEvent(e)) return;
     // 只有当所有手指都离开屏幕时，才进行最终的手势判定
     if (e.touches.length === 0) {
       if (!isMoved && maxTouches === config.fingers) {

@@ -6,6 +6,17 @@ jest.mock("./msg", () => ({
   sendBgMsg: jest.fn(),
 }));
 
+// 🔒 懸停翻譯只認真實的滑鼠移動；jsdom 無法把事件設成 isTrusted，
+// 帶 mockTrusted 標記的事件視為真實操作
+jest.mock("./trustedEvent", () => {
+  const actual = jest.requireActual("./trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
+
 const { apiTranslate } = require("../apis");
 const {
   OPT_HIGHLIGHT_WORDS_BEFORETRANS,
@@ -19,14 +30,18 @@ const flushAsync = async () => {
   await Promise.resolve();
 };
 
-const hoverNode = async (node, x = 20, y = 20) => {
-  node.dispatchEvent(
-    new MouseEvent("mousemove", {
-      bubbles: true,
-      clientX: x,
-      clientY: y,
-    })
-  );
+const mouseMove = (x, y, trusted = true) => {
+  const event = new MouseEvent("mousemove", {
+    bubbles: true,
+    clientX: x,
+    clientY: y,
+  });
+  if (trusted) event.mockTrusted = true;
+  return event;
+};
+
+const hoverNode = async (node, x = 20, y = 20, trusted = true) => {
+  node.dispatchEvent(mouseMove(x, y, trusted));
   jest.advanceTimersByTime(100);
   await Promise.resolve();
   await Promise.resolve();
@@ -875,16 +890,51 @@ describe("Translator rule styles", () => {
     const initialLeft = bubble.style.left;
     const initialTop = bubble.style.top;
 
-    target.dispatchEvent(
-      new MouseEvent("mousemove", {
-        bubbles: true,
-        clientX: 80,
-        clientY: 90,
-      })
-    );
+    target.dispatchEvent(mouseMove(80, 90));
 
     expect(bubble.style.left).not.toBe(initialLeft);
     expect(bubble.style.top).not.toBe(initialTop);
+  });
+
+  test("ignores a page-forged mousemove: nothing is translated or repositioned", async () => {
+    document.body.innerHTML =
+      '<main id="root"><p id="first">Hello hover</p><p id="second">Other</p></main>';
+
+    createTranslator(
+      { transOpen: "false" },
+      {
+        preInit: true,
+        mouseHoverSetting: {
+          useMouseHover: true,
+          mouseHoverKey: [],
+          mouseHoverKey2: [],
+          displayMode: "bubble",
+        },
+      }
+    );
+    await hoverNode(document.getElementById("first"), 20, 20, false);
+    await flushAsync();
+
+    expect(apiTranslate).not.toHaveBeenCalled();
+    expect(
+      document.querySelector(`.${Translator.KISS_CLASS.hoverBubble}`)
+    ).toBeNull();
+
+    // 真實移動後出現氣泡；接著網頁偽造的移動既不能換段落，也不能移動氣泡
+    await hoverNode(document.getElementById("first"), 10, 20);
+    await flushAsync();
+    expect(apiTranslate).toHaveBeenCalledTimes(1);
+    const bubble = document.querySelector(
+      `.${Translator.KISS_CLASS.hoverBubble}`
+    );
+    const { left, top } = bubble.style;
+
+    await hoverNode(document.getElementById("second"), 300, 300, false);
+    await flushAsync();
+
+    expect(apiTranslate).toHaveBeenCalledTimes(1);
+    expect(bubble.style.left).toBe(left);
+    expect(bubble.style.top).toBe(top);
   });
 
   test("uses the shared loading icon and default neutral dark style for mouse hover bubble", async () => {

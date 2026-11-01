@@ -1,4 +1,5 @@
 import { isSameSet } from "./utils";
+import { isTrustedEvent } from "./trustedEvent";
 
 /**
  * 键盘快捷键状态监听器。
@@ -7,6 +8,11 @@ import { isSameSet } from "./utils";
  * @param {(pressedKeys: Set<string>, event: KeyboardEvent) => void} onKeyUp - 任意物理键松开时的回调
  * @param {EventTarget} target - 事件监听的目标 DOM 节点，默认为 window
  * @returns {() => void} - 用于注销事件监听和清空内存状态的清理函数
+ *
+ * 🔒 只認使用者真實的按鍵（isTrusted）：網頁能 dispatchEvent 造出 keydown／keyup，
+ * 不擋的話任何網頁都能「按」滑鼠懸停翻譯的 Ctrl、輸入框翻譯的 Alt+I，
+ * 拿使用者的金鑰翻譯網頁指定的段落或輸入框，再從 DOM 讀走譯文。
+ * 偽造的按鍵也不會記進 pressedKeys，混不進真實的組合鍵。
  */
 export const shortcutListener = (
   onKeyDown = () => {},
@@ -16,8 +22,8 @@ export const shortcutListener = (
   const pressedKeys = new Set(); // 用于缓存当前所有正被按下的按键 (e.code)
 
   const handleKeyDown = (e) => {
-    // 忽略没有物理按键 code 的异常事件
-    if (!e.code) {
+    // 忽略网页伪造的按键，以及没有物理按键 code 的异常事件
+    if (!isTrustedEvent(e) || !e.code) {
       return;
     }
 
@@ -28,7 +34,7 @@ export const shortcutListener = (
   };
 
   const handleKeyUp = (e) => {
-    if (!e.code) {
+    if (!isTrustedEvent(e) || !e.code) {
       return;
     }
 

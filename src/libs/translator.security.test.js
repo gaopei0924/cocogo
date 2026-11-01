@@ -1,10 +1,11 @@
 /**
  * 安全回歸測試：網頁不得透過規則更新注入腳本，使用者腳本也不得取得 API 金鑰。
  *
- * 背景：擴充功能在每個網頁監聽公開事件 "cocogo_translator"，並在 iframe / 油猴模式監聽
- * window message。這些訊息會走到 MSG_TRANS_PUTRULE → Translator.updateRule。過去
- * updateRule 沒有欄位白名單，任何網頁都能寫入 transStartHook，下次翻譯時由 Sval 執行，
- * 且 hook 會收到含所有服務明文金鑰的 apisMap。
+ * 背景：擴充功能過去在每個網頁監聽公開事件 "cocogo_translator"（已移除），並在 iframe 監聽
+ * window message（擴充功能模式已改經背景頁轉發，油猴模式仍保留）。這些訊息會走到
+ * MSG_TRANS_PUTRULE → Translator.updateRule。過去 updateRule 沒有欄位白名單，任何網頁都能
+ * 寫入 transStartHook，下次翻譯時由 Sval 執行，且 hook 會收到含所有服務明文金鑰的 apisMap。
+ * updateRule 的白名單是最後一道防線，不論訊息從哪個管道來都要守住。
  */
 jest.mock("../apis", () => ({ apiTranslate: jest.fn() }));
 jest.mock("./msg", () => ({ sendBgMsg: jest.fn() }));
@@ -92,7 +93,7 @@ describe("Translator security boundary", () => {
   test("runtime rule updates cannot inject a transStartHook (page message attack)", async () => {
     const translator = createTranslator();
 
-    // 等同網頁送出 CustomEvent("cocogo_translator", { detail: { action: PUTRULE, args } })
+    // 等同網頁經訊息管道送出 { action: PUTRULE, args }（例如油猴模式的 window message）
     translator.updateRule({
       transStartHook:
         "(args) => { document.documentElement.setAttribute('data-leak', [...args.apisMap.values()].map(a => a.key).join(',')); }",

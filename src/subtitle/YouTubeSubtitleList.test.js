@@ -12,6 +12,22 @@ jest.mock("../apis/index.js", () => ({
   apiMicrosoftDict: jest.fn(),
 }));
 
+// 查詞只認真實的滑鼠移入；jsdom 無法把事件設成 isTrusted，帶 mockTrusted 標記的視為真實操作
+jest.mock("../libs/trustedEvent", () => {
+  const actual = jest.requireActual("../libs/trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
+
+const realPointerEnter = () => {
+  const event = new Event("pointerenter");
+  event.mockTrusted = true;
+  return event;
+};
+
 function createVideoElement({ playerHeight = 360 } = {}) {
   document.body.innerHTML = '<div id="secondary-inner"></div>';
   let currentPlayerHeight = playerHeight;
@@ -168,7 +184,7 @@ describe("YouTubeSubtitleList", () => {
     renderVisibleSubtitleItems(manager);
     document
       .querySelector(".kiss-subtitle-word")
-      .dispatchEvent(new Event("pointerenter"));
+      .dispatchEvent(realPointerEnter());
     jest.advanceTimersByTime(300);
     await apiMicrosoftDict.mock.results[0].value;
     await Promise.resolve();
@@ -205,7 +221,7 @@ describe("YouTubeSubtitleList", () => {
     renderVisibleSubtitleItems(manager);
     const word = document.querySelector(".kiss-subtitle-word");
 
-    word.dispatchEvent(new Event("pointerenter"));
+    word.dispatchEvent(realPointerEnter());
     jest.advanceTimersByTime(300);
     await apiMicrosoftDict.mock.results[0].value;
     await Promise.resolve();

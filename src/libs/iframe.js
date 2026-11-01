@@ -6,7 +6,7 @@ import { kissLog } from "./log";
 export const isIframe = window.self !== window.top;
 
 // 讀不到子 iframe 實際來源時的 targetOrigin。只能用於不含敏感資料的訊息：
-// TranslatorManager 轉發時只送動作名稱與規則白名單欄位（見 #frameRelayArgs）。
+// TranslatorManager 轉發時只送動作名稱與規則白名單欄位（見 libs/frameRelay.js sanitizeFrameRelayArgs）。
 const ANY_ORIGIN = "*";
 
 // 只把 http(s) 來源當成可指定的 targetOrigin；"null"（opaque origin）不能指定
@@ -44,6 +44,9 @@ export const resolveFrameTargetOrigin = (iframe) =>
 
 /**
  * 從目前頁面向頁面內所有 iframe 子元素廣播 postMessage 訊息。
+ *
+ * 只有油猴模式使用（沒有背景頁可轉發）。🔒 擴充功能模式改經背景頁 tabs.sendMessage 廣播
+ * （見 libs/frameRelay.js）：postMessage 的接收端分不出父頁面的網頁腳本與內容腳本。
  *
  * 每個 iframe 各自指定 targetOrigin（見 resolveFrameTargetOrigin）。單一 iframe 失敗
  * （尚未載入、資料無法複製等）只記錄下來，不中斷對其他 iframe 的廣播。

@@ -7,6 +7,15 @@
  */
 jest.mock("../apis", () => ({ apiTranslate: jest.fn() }));
 jest.mock("./msg", () => ({ sendBgMsg: jest.fn() }));
+// 懸停翻譯只認真實的滑鼠移動；jsdom 無法把事件設成 isTrusted，帶 mockTrusted 標記的視為真實操作
+jest.mock("./trustedEvent", () => {
+  const actual = jest.requireActual("./trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
 
 const { apiTranslate } = require("../apis");
 const { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } = require("../apis/textFormat");
@@ -21,9 +30,13 @@ const flushAsync = async (rounds = 2) => {
 };
 
 const hoverNode = async (node) => {
-  node.dispatchEvent(
-    new MouseEvent("mousemove", { bubbles: true, clientX: 20, clientY: 20 })
-  );
+  const event = new MouseEvent("mousemove", {
+    bubbles: true,
+    clientX: 20,
+    clientY: 20,
+  });
+  event.mockTrusted = true;
+  node.dispatchEvent(event);
   jest.advanceTimersByTime(100);
   await flushAsync();
 };
