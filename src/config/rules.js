@@ -217,27 +217,51 @@ const RULES_MAP = {
     selector: `h1, h2, h3, h4, h5, h6, .markdown-body li, p, dd, blockquote, figcaption, label, legend, .user-profile-bio>div, [data-testid="results-list"] .search-match, .Subhead-description, [class^="prc-SelectPanel-Subtitle-"], [class^="prc-ActionList-ItemLabel-"], [role="dialog"] .overflow-auto, .h4, .repos-list-description, .discussion-title, [class*="PinnedIssue-module__Link"] span, .js-wiki-sidebar-page-container :is(.Truncate-text, .Link--primary)`,
     ignoreSelector: `button, p.pinned-item-desc+p`,
   },
+};
 
+// Cocogo 自己加的內建規則：上游與遠端訂閱檔（cocogo-rules）都沒有。
+// 只有這一組會在讀取預設訂閱源時由 libs/subRules.js 的 withBuiltinRules 補進去；
+// 上面 RULES_MAP 的上游規則遠端都有，補本機副本只會讓遠端刪掉或改名的規則又跑回來。
+const COCOGO_ONLY_RULES_MAP = {
   // === Kobo 电子书 Web Reader ===
   // 让 Kobo 网页阅读器（kobo.com 登入后在线阅读）的原文书内文逐段双语翻译。
   // apiSlug / toLang 未列出 → 继承全局（OpenAI + zh-TW）。
+  // 選用 ON / OFF 訂閱源時，transOpen 會跟著被設成 "true" / "false"。
+  // pattern 只比對 Kobo 自己的網域：isMatch 是子字串比對（兩端自動補 *），寫成裸的 "kobo.com"
+  //   連 google.com/search?q=kobo.com 這種只是提到 kobo.com 的網址都會套到這條規則。
+  //   注意 * 仍會跨過斜線，網址參數裡帶完整的 https://www.kobo.com/ 時還是會比對成功。
+  // ignoreSelector 用 + 追加（補丁模式），保留全域的忽略清單（pre、mark、svg 等）。
   // TODO(POC): selector / pattern 为暂定值，待用真书按 F12 确认后收窄；
   //   确认阅读器专属网址后，把 pattern 收窄到该路径，并将 transOpen 设为 "true" 以进书自动翻译。
-  "*.kobo.com, kobo.com, read.kobobooks.com": {
+  //   在那之前，商店、說明中心等 *.kobo.com 頁面也會套用這條規則。
+  "https://*.kobo.com/, https://kobo.com/, https://read.kobobooks.com/": {
     selector: `p, h1, h2, h3, h4, h5, h6, blockquote, li, figcaption`,
     keepSelector: `code, cite, a:has(code)`,
-    ignoreSelector: `button, nav, header, footer, [role='navigation'], [role='toolbar'], [aria-hidden='true']`,
+    ignoreSelector: `+button, +nav, +header, +footer, +[role='navigation'], +[role='toolbar'], +[aria-hidden='true']`,
     autoScan: `false`,
     hasShadowroot: `true`,
     selectStyle: `-webkit-line-clamp: unset; max-height: none; height: auto;`,
   },
 };
 
-// 格式化 RULES_MAP 为内置规则数组，供扩展初始化或同步逻辑使用
-export const BUILTIN_RULES = Object.entries(RULES_MAP).map(
-  ([pattern, rule]) => ({
+/**
+ * 把規則映射表轉成規則陣列（pattern 放進每條規則）。
+ * @param {Object<string, Object>} rulesMap pattern → 規則欄位
+ * @returns {Array<Object>} 新的規則陣列
+ */
+const toRuleList = (rulesMap) =>
+  Object.entries(rulesMap).map(([pattern, rule]) => ({
     // ...DEFAULT_RULE,
     ...rule,
     pattern,
-  })
-);
+  }));
+
+// 遠端訂閱檔沒有的 Cocogo 規則，是三個預設訂閱源（REACT_APP_RULESURL / _ON / _OFF）的退路層：
+//   快取只存遠端下載的原始資料；讀取預設訂閱源時，libs/subRules.js 的 withBuiltinRules
+//   才把這裡的規則補在遠端規則後面，同 pattern 以遠端為準。使用者自己加的訂閱源不補。
+export const COCOGO_ONLY_RULES = toRuleList(COCOGO_ONLY_RULES_MAP);
+
+// 全部內建規則（上游規則 + Cocogo 規則）：安裝時寫進基本版訂閱的快取初值，
+// 建置時也輸出成 kiss-translator-rules.json（見 src/rules.js）。
+// 上游規則的 pattern 遠端都有，第一次同步後就以遠端為準，改這裡不會生效。
+export const BUILTIN_RULES = [...toRuleList(RULES_MAP), ...COCOGO_ONLY_RULES];
