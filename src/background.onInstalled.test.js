@@ -1,13 +1,18 @@
 /**
  * 背景頁的安裝事件：只有「全新安裝」才記下 API 金鑰引導的待顯示狀態，
  * 既有使用者更新版本時不該突然冒出「還沒有設定 AI 翻譯服務」。
+ * 全新安裝也會打開一次設定頁，載入未封裝項目後馬上看得到那則提示；
+ * 打不開時只記錄，右鍵選單、網路規則與訂閱同步照常設定。
  */
+import browser from "webextension-polyfill";
 import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
 import {
   getSettingWithDefault,
   runDataMigration,
   tryInitDefaultData,
 } from "./libs/storage";
+import { trySyncAllSubRules } from "./libs/subRules";
+import { kissLog } from "./libs/log";
 
 const mockListeners = {};
 
@@ -23,21 +28,35 @@ jest.mock("webextension-polyfill", () => {
       onStartup: listen("onStartup"),
       onMessage: listen("onMessage"),
       onConnect: listen("onConnect"),
+      openOptionsPage: jest.fn(),
     },
     i18n: {
       getUILanguage: () => "zh-TW",
       getMessage: (key) => key,
     },
     contextMenus: {
-      removeAll: () => Promise.resolve(),
-      create: () => {},
+      removeAll: jest.fn(),
+      create: jest.fn(),
     },
     declarativeNetRequest: {
-      getDynamicRules: () => Promise.resolve([]),
-      updateDynamicRules: () => Promise.resolve(),
+      getDynamicRules: jest.fn(),
+      updateDynamicRules: jest.fn(),
     },
   };
 });
+
+// config 會讀 LogLevel
+jest.mock("./libs/log", () => ({
+  kissLog: jest.fn(),
+  logger: {
+    setLevel: jest.fn(),
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  },
+  LogLevel: { INFO: { value: 1 } },
+}));
 
 // CRA 的 jest 設定開了 resetMocks，實作要在 beforeEach 裡補上
 jest.mock("./views/Options/apiKeyOnboarding", () => ({
@@ -75,6 +94,9 @@ jest.mock("./libs/builtinAI", () => ({
   chromeTranslate: jest.fn(),
 }));
 
+// 右鍵選單與網路規則在安裝事件裡不等待，讓排隊中的工作跑完
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 describe("background onInstalled", () => {
   beforeAll(() => {
     require("./background");
@@ -85,6 +107,12 @@ describe("background onInstalled", () => {
     getSettingWithDefault.mockResolvedValue({});
     tryInitDefaultData.mockResolvedValue(undefined);
     runDataMigration.mockResolvedValue(undefined);
+    browser.runtime.openOptionsPage.mockResolvedValue(undefined);
+    browser.contextMenus.removeAll.mockResolvedValue(undefined);
+    browser.declarativeNetRequest.getDynamicRules.mockResolvedValue([]);
+    browser.declarativeNetRequest.updateDynamicRules.mockResolvedValue(
+      undefined
+    );
   });
 
   test("a fresh install queues the API key onboarding notice", async () => {
@@ -99,4 +127,67 @@ describe("background onInstalled", () => {
     expect(runDataMigration).toHaveBeenCalledTimes(1);
     expect(markApiKeyNoticePending).not.toHaveBeenCalled();
   });
+
+  test("a fresh install opens the options page once, after the notice is queued", async () => {
+    await mockListeners.onInstalled({ reason: "install" });
+
+    expect(browser.runtime.openOptionsPage).toHaveBeenCalledTimes(1);
+    expect(browser.runtime.openOptionsPage).toHaveBeenCalledWith();
+    // 設定頁打開時要已經讀得到「待顯示」狀態
+    expect(markApiKeyNoticePending.mock.invocationCallOrder[0]).toBeLessThan(
+      browser.runtime.openOptionsPage.mock.invocationCallOrder[0]
+    );
+  });
+
+  test.each([
+    "update",
+    "chrome_update",
+    "browser_update",
+    "shared_module_update",
+  ])("%s never opens the options page", async (reason) => {
+    await mockListeners.onInstalled({ reason });
+    await settle();
+
+    expect(browser.runtime.openOptionsPage).not.toHaveBeenCalled();
+  });
+
+  test("an event without details opens nothing", async () => {
+    await mockListeners.onInstalled(undefined);
+    await settle();
+
+    expect(browser.runtime.openOptionsPage).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [
+      "rejects",
+      () => Promise.reject(new Error("Could not create an options page.")),
+    ],
+    [
+      "throws",
+      () => {
+        throw new Error("Could not create an options page.");
+      },
+    ],
+  ])(
+    "when opening the options page %s, it is logged and setup still runs",
+    async (_label, openOptionsPage) => {
+      browser.runtime.openOptionsPage.mockImplementation(openOptionsPage);
+
+      await expect(
+        mockListeners.onInstalled({ reason: "install" })
+      ).resolves.toBeUndefined();
+      await settle();
+
+      expect(kissLog).toHaveBeenCalledWith(
+        "open onboarding page",
+        expect.objectContaining({
+          message: "Could not create an options page.",
+        })
+      );
+      expect(browser.contextMenus.create).toHaveBeenCalled();
+      expect(browser.declarativeNetRequest.getDynamicRules).toHaveBeenCalled();
+      expect(trySyncAllSubRules).toHaveBeenCalledTimes(1);
+    }
+  );
 });

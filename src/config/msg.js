@@ -45,6 +45,7 @@ export const MSG_SHA256 = "sha256"; // 请求后台脚本代算 SHA-256 签名
 export const MSG_SYNC_RULES = "sync_rules"; // 請背景頁同步個人規則（content.js 不打包 webdav）
 export const MSG_SYNC_DATA = "sync_data"; // 請背景頁同步單一設定檔並回傳結果（設定頁的 useStorage）
 export const MSG_RELAY_TO_FRAMES = "relay_to_frames"; // 頂層 frame 請背景頁把指令廣播給同分頁的所有 frame（見 libs/frameRelay.js）
+export const MSG_TRANS_TOP_STATE = "trans_top_state"; // 子 frame 啟動時請背景頁問頂層 frame 目前是否在翻譯（只回傳 transOpen 與 transOnly（僅顯示譯文），見 libs/frameState.js）
 
 // 🔒 原本有公開給網頁的 CustomEvent "cocogo_translator"，任何網頁都能藉它叫 Cocogo 翻譯、
 //    花掉使用者的額度；Cocogo 自己沒有用到，已整個移除，請勿再加回網頁可觸發的指令入口。

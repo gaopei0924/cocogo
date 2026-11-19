@@ -15,6 +15,8 @@ import { runSubtitle } from "./subtitle/subtitle";
 import { logger } from "./libs/log";
 import { injectInlineJs } from "./libs/injector";
 import TranslatorManager from "./libs/translatorManager";
+import { applyTopFrameState, queryTopFrameState } from "./libs/frameState";
+import { resolveFrameHref } from "./libs/frameHref";
 
 /**
  * 油猴脚本特权桥接设置。
@@ -267,8 +269,12 @@ export async function run(isUserscript = false) {
       return;
     }
 
+    // 4. 比對規則與黑名單用的網址：srcdoc / about:blank / blob: frame 改用嵌入它的頁面網址
+    //    （見 libs/frameHref.js）。設定頁判斷與字幕仍用自己的 href。
+    const ruleHref = resolveFrameHref(window);
+
     // 5. 网页黑名单校验，命中时彻底不启动翻译
-    if (isInBlacklist(href, setting.blacklist)) {
+    if (isInBlacklist(ruleHref, setting.blacklist)) {
       return;
     }
 
@@ -278,20 +284,28 @@ export async function run(isUserscript = false) {
     }
 
     // 6. 细粒度划词/输入框/鼠标悬停组件的专属黑名单拦截，若命中则单独禁用该交互组件
-    if (isInBlacklist(href, setting.tranboxSetting?.blacklist)) {
+    if (isInBlacklist(ruleHref, setting.tranboxSetting?.blacklist)) {
       setting.tranboxSetting.transOpen = false;
     }
 
-    if (isInBlacklist(href, setting.inputRule?.blacklist)) {
+    if (isInBlacklist(ruleHref, setting.inputRule?.blacklist)) {
       setting.inputRule.transOpen = false;
     }
 
-    if (isInBlacklist(href, setting.mouseHoverSetting?.blacklist)) {
+    if (isInBlacklist(ruleHref, setting.mouseHoverSetting?.blacklist)) {
       setting.mouseHoverSetting.useMouseHover = false;
     }
 
     // 7. 匹配当前网页专用的规则 (三级规则合并：个人 > 订阅 > 内置全局)
-    const rule = await matchRule(href, setting);
+    let rule = await matchRule(ruleHref, setting);
+
+    // 7.1. 擴充功能模式的 iframe 沿用分頁目前的翻譯開關（見 libs/frameState.js）：
+    //      Kobo 等閱讀器翻頁時才建立的章節 iframe，才會跟頂層一起翻譯或不翻；
+    //      頂層在翻譯時連「僅顯示譯文」也一起沿用，在建立 Translator 前就寫進規則。
+    //      頂層 frame 與油猴模式（沒有背景頁）照舊只看自己的規則。
+    if (isIframe && !isUserscript) {
+      rule = applyTopFrameState(rule, await queryTopFrameState());
+    }
     const favWords = await getFavWords(rule);
     const fabConfig = await getFabWithDefault();
 

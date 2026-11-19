@@ -223,6 +223,25 @@ const RULES_MAP = {
 // 只有這一組會在讀取預設訂閱源時由 libs/subRules.js 的 withBuiltinRules 補進去；
 // 上面 RULES_MAP 的上游規則遠端都有，補本機副本只會讓遠端刪掉或改名的規則又跑回來。
 const COCOGO_ONLY_RULES_MAP = {
+  // === Kobo 網頁閱讀器（readnow.kobo.com）===
+  // 書的內文在閱讀器外殼裡的章節 iframe（about:srcdoc）。章節 frame 比對規則時改用嵌入它的
+  // 頁面網址（見 libs/frameHref.js），所以這條規則會同時套到外殼與每一章的內文。
+  // 必須排在下面的 *.kobo.com 規則前面：findMatchingRule 取第一條比對到的規則。
+  // 不固定 selector、不關 autoScan：沿用全域的自動掃描，章節裡用 div 排的段落、
+  //   包在 <header> 裡的章節標題才不會漏翻（下面那條 POC 規則只翻固定標籤，並忽略 header）。
+  // ignoreSelector 用 + 追加，保留全域忽略清單；#root 是閱讀器外殼的根節點，忽略後只翻章節內文。
+  // apiSlug / toLang / transOpen 未列出 → 繼承全域；選用 ON / OFF 訂閱源時 transOpen 會被設成 "true" / "false"。
+  // ⚠️ 未經實機驗證：閱讀器網址（readnow.kobo.com）、外殼掛在 #root 底下、章節是 srcdoc iframe，
+  //   都來自公開的第三方資料，還沒用真書按 F12 確認；若章節文件裡也有 id="root" 的元素，內文會被整段忽略。
+  //   資料來源：
+  //   - GitHub rudolfolah/kobo-reader-extension：manifest.json 比對 https://readnow.kobo.com/*，
+  //     content.js 註明外殼在 #root 底下，reader-appearance.js 以
+  //     `.ReadingItem iframe[data-chapterurl]` 選取章節 iframe 並讀取其 contentDocument（同源）。
+  //   - castreader.com 的說明頁：Kobo 網頁閱讀器以 srcdoc 延遲載入章節、移除舊章節的 iframe。
+  "https://readnow.kobo.com/": {
+    keepSelector: `code, cite, a:has(code)`,
+    ignoreSelector: `+#root, +[role='navigation'], +[role='toolbar'], +[aria-hidden='true']`,
+  },
   // === Kobo 电子书 Web Reader ===
   // 让 Kobo 网页阅读器（kobo.com 登入后在线阅读）的原文书内文逐段双语翻译。
   // apiSlug / toLang 未列出 → 继承全局（OpenAI + zh-TW）。

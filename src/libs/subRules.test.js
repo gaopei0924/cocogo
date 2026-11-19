@@ -71,6 +71,15 @@ const KOBO_HREF = "https://read.kobobooks.com/ebook/abc-123";
 const KOBO_RULE = BUILTIN_RULES.find(({ pattern }) =>
   pattern.includes("read.kobobooks.com")
 );
+// Kobo 網頁閱讀器（readnow.kobo.com）的規則：章節 iframe 繼承上層網址後套用這條
+const READER_PATTERN = "https://readnow.kobo.com/";
+const READER_RULE = BUILTIN_RULES.find(
+  ({ pattern }) => pattern === READER_PATTERN
+);
+const READER_HREF =
+  "https://readnow.kobo.com/book/0f1e2d3c-1111-4222-8333-444455556666";
+// Cocogo 自己的規則依序是：閱讀器規則（較精確，必須排在前面）、Kobo 全網域規則
+const COCOGO_PATTERNS = [READER_PATTERN, KOBO_RULE.pattern];
 
 const patternsOf = (rules) => rules.map(({ pattern }) => pattern);
 const splitSelectors = (str) =>
@@ -81,12 +90,16 @@ const splitSelectors = (str) =>
 const findKobo = (rules) =>
   rules.find(({ pattern }) => pattern === KOBO_RULE.pattern);
 
-// 模擬遠端檔案：上游那批內建規則都有，唯獨缺 Kobo，另外還有一條遠端獨有的規則
+// 模擬遠端檔案：上游那批內建規則都有，唯獨缺 Cocogo 自己的規則（兩條 Kobo），另外還有一條遠端獨有的規則
 const remoteRules = (transOpen) =>
   checkRules([
-    ...BUILTIN_RULES.filter(({ pattern }) => pattern !== KOBO_RULE.pattern).map(
-      (rule) => ({ ...rule, selector: `remote-${rule.pattern}`, transOpen })
-    ),
+    ...BUILTIN_RULES.filter(
+      ({ pattern }) => !COCOGO_PATTERNS.includes(pattern)
+    ).map((rule) => ({
+      ...rule,
+      selector: `remote-${rule.pattern}`,
+      transOpen,
+    })),
     { pattern: "man7.org", ignoreSelector: "pre", transOpen },
   ]);
 
@@ -113,30 +126,42 @@ describe("測試環境", () => {
     expect(KOBO_RULE.hasShadowroot).toBe("true");
   });
 
-  test("安裝時的快取初值仍是全部內建規則：上游那批加上 Kobo", () => {
+  test("安裝時的快取初值仍是全部內建規則：上游那批加上兩條 Kobo", () => {
     expect(patternsOf(BUILTIN_RULES)).toEqual(
       expect.arrayContaining([
         "github.com",
         "web.telegram.org",
         "twitter.com, https://x.com",
+        READER_PATTERN,
         KOBO_RULE.pattern,
       ])
     );
   });
 
-  test("COCOGO_ONLY_RULES 只放遠端訂閱檔沒有的 Cocogo 規則（目前只有 Kobo）", () => {
-    expect(patternsOf(COCOGO_ONLY_RULES)).toEqual([KOBO_RULE.pattern]);
-    expect(COCOGO_ONLY_RULES[0]).toEqual(KOBO_RULE);
+  test("COCOGO_ONLY_RULES 只放遠端訂閱檔沒有的 Cocogo 規則（目前只有兩條 Kobo，閱讀器規則在前）", () => {
+    expect(READER_RULE).toBeDefined();
+    expect(patternsOf(COCOGO_ONLY_RULES)).toEqual(COCOGO_PATTERNS);
+    expect(COCOGO_ONLY_RULES[0]).toEqual(READER_RULE);
+    expect(COCOGO_ONLY_RULES[1]).toEqual(KOBO_RULE);
+  });
+
+  test("閱讀器規則沿用全域的自動掃描，不固定選擇器、不穿透 Shadow DOM", () => {
+    expect(READER_RULE.selector).toBeUndefined();
+    expect(READER_RULE.autoScan).toBeUndefined();
+    expect(READER_RULE.hasShadowroot).toBeUndefined();
+    expect(READER_RULE.transOpen).toBeUndefined();
+    expect(READER_RULE.keepSelector).toBe(KOBO_RULE.keepSelector);
   });
 });
 
 describe("withBuiltinRules", () => {
-  test("基本版：補上遠端沒有的 Kobo，遠端規則照原順序排在前面", () => {
+  test("基本版：補上遠端沒有的兩條 Kobo，遠端規則照原順序排在前面", () => {
     const remote = remoteRules(undefined);
     const merged = withBuiltinRules(BASE_URL, remote);
 
-    expect(merged.length).toBe(remote.length + 1);
+    expect(merged.length).toBe(remote.length + 2);
     expect(merged.slice(0, remote.length)).toEqual(remote);
+    expect(patternsOf(merged.slice(remote.length))).toEqual(COCOGO_PATTERNS);
 
     const kobo = findKobo(merged);
     expect(kobo).toBeDefined();
@@ -160,11 +185,17 @@ describe("withBuiltinRules", () => {
   test("全部翻譯版（ON）：補上的內建規則 transOpen 為 true", () => {
     const merged = withBuiltinRules(ON_URL, remoteRules("true"));
     expect(findKobo(merged).transOpen).toBe("true");
+    expect(
+      merged.find(({ pattern }) => pattern === READER_PATTERN).transOpen
+    ).toBe("true");
   });
 
   test("關閉翻譯版（OFF）：補上的內建規則 transOpen 為 false", () => {
     const merged = withBuiltinRules(OFF_URL, remoteRules("false"));
     expect(findKobo(merged).transOpen).toBe("false");
+    expect(
+      merged.find(({ pattern }) => pattern === READER_PATTERN).transOpen
+    ).toBe("false");
   });
 
   test("使用者自己加的訂閱源：原樣回傳，不補內建規則", () => {
@@ -201,16 +232,16 @@ describe("withBuiltinRules", () => {
 
   test("遠端是空陣列時，只補 Cocogo 自己的規則，不補上游規則的本機副本", () => {
     const merged = withBuiltinRules(BASE_URL, []);
-    expect(patternsOf(merged)).toEqual([KOBO_RULE.pattern]);
+    expect(patternsOf(merged)).toEqual(COCOGO_PATTERNS);
   });
 
   test("傳入的不是陣列時視同空陣列，不會拋錯", () => {
-    expect(patternsOf(withBuiltinRules(BASE_URL, null))).toEqual([
-      KOBO_RULE.pattern,
-    ]);
-    expect(patternsOf(withBuiltinRules(BASE_URL, undefined))).toEqual([
-      KOBO_RULE.pattern,
-    ]);
+    expect(patternsOf(withBuiltinRules(BASE_URL, null))).toEqual(
+      COCOGO_PATTERNS
+    );
+    expect(patternsOf(withBuiltinRules(BASE_URL, undefined))).toEqual(
+      COCOGO_PATTERNS
+    );
   });
 
   test("遠端刪掉或改名上游規則時，不會把本機的舊副本加回來", () => {
@@ -226,7 +257,7 @@ describe("withBuiltinRules", () => {
 
     expect(patternsOf(merged)).toEqual([
       ...patternsOf(remote),
-      KOBO_RULE.pattern,
+      ...COCOGO_PATTERNS,
     ]);
   });
 
@@ -277,7 +308,7 @@ describe("syncSubRules", () => {
     const rules = await syncSubRules(BASE_URL);
 
     expect(setSubRules).not.toHaveBeenCalled();
-    expect(patternsOf(rules)).toEqual([KOBO_RULE.pattern]);
+    expect(patternsOf(rules)).toEqual(COCOGO_PATTERNS);
   });
 
   test("網路失敗時照舊拋錯，讓設定頁的手動同步顯示錯誤", async () => {
@@ -340,7 +371,7 @@ describe("loadOrFetchSubRules", () => {
     expect(kissLog).toHaveBeenCalled();
     expect(setSubRules).not.toHaveBeenCalled();
     expect(putSync).not.toHaveBeenCalled();
-    expect(patternsOf(rules)).toEqual([KOBO_RULE.pattern]);
+    expect(patternsOf(rules)).toEqual(COCOGO_PATTERNS);
     expect(findKobo(rules).transOpen).toBe("false");
   });
 
@@ -444,6 +475,50 @@ describe("matchRule 讀到補回的 Kobo 規則", () => {
     const rule = await matchRule(href, KOBO_SETTING);
 
     expect(rule.pattern).toBe(KOBO_RULE.pattern);
+  });
+
+  test.each([
+    READER_HREF,
+    // 章節若是 blob: 網址，isMatch 兩端補 * 的子字串比對也會比對到閱讀器規則
+    "blob:https://readnow.kobo.com/1b2c3d4e-0000-4000-8000-123456789abc",
+  ])(
+    "Kobo 網頁閱讀器 %s 套用閱讀器規則：沿用全域自動掃描、忽略 #root 外殼、不忽略 header",
+    async (href) => {
+      getSubRules.mockResolvedValue(remoteRules(undefined));
+
+      const rule = await matchRule(href, KOBO_SETTING);
+      const ignored = splitSelectors(rule.ignoreSelector);
+
+      expect(rule.pattern).toBe(READER_PATTERN);
+      expect(rule.autoScan).toBe("true");
+      expect(rule.hasShadowroot).toBe(GLOBLA_RULE.hasShadowroot);
+      expect(rule.selector).toBe(GLOBLA_RULE.selector);
+      expect(rule.transOpen).toBe(GLOBLA_RULE.transOpen);
+      expect(ignored).toEqual(
+        expect.arrayContaining([
+          ...splitSelectors(DEFAULT_IGNORE_SELECTOR),
+          "#root",
+          "[role='navigation']",
+          "[role='toolbar']",
+          "[aria-hidden='true']",
+        ])
+      );
+      // 章節標題可能包在 <header> 裡，閱讀器規則不能忽略它
+      expect(ignored).not.toContain("header");
+    }
+  );
+
+  test("ON 訂閱時閱讀器規則也會自動翻譯", async () => {
+    getSubRules.mockResolvedValue(null);
+    apiFetch.mockRejectedValue(new Error("offline"));
+
+    const rule = await matchRule(READER_HREF, {
+      injectRules: true,
+      subrulesList: [{ url: ON_URL, selected: true }],
+    });
+
+    expect(rule.pattern).toBe(READER_PATTERN);
+    expect(rule.transOpen).toBe("true");
   });
 
   test.each([

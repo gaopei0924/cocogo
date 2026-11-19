@@ -1,9 +1,10 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import Popup from "./index";
-import { sendTabMsg, getCurTab } from "../../libs/msg";
+import { sendTabMsg, sendTopFrameMsg, getCurTab } from "../../libs/msg";
 import { browser } from "../../libs/browser";
 import { kissLog } from "../../libs/log";
+import { MSG_TRANS_GETRULE } from "../../config";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,6 +13,7 @@ let mockSetting;
 
 jest.mock("../../libs/msg", () => ({
   sendTabMsg: jest.fn(),
+  sendTopFrameMsg: jest.fn(),
   sendBgMsg: jest.fn(),
   getCurTab: jest.fn(),
 }));
@@ -28,6 +30,13 @@ jest.mock("../../libs/browser", () => ({
 jest.mock("../../libs/log", () => ({
   ...jest.requireActual("../../libs/log"),
   kissLog: jest.fn(),
+}));
+
+// 「贊賞支持」按鈕只在設定了它的網址（BRAND_SUPPORT_URL）時顯示；給一個假網址，
+// 才驗證得到載入中不顯示、無法翻譯的頁面仍顯示底部連結
+jest.mock("../../config/brand", () => ({
+  ...jest.requireActual("../../config/brand"),
+  BRAND_SUPPORT_URL: "https://example.com/cocogo/support",
 }));
 
 // 帶 {0} 的文案用簡短樣板，才驗證得到畫面上列出的黑名單項目
@@ -135,7 +144,7 @@ describe("Popup states", () => {
 
   test("shows a loading skeleton instead of the support links while waiting", async () => {
     const pending = createDeferred();
-    sendTabMsg.mockReturnValueOnce(pending.promise);
+    sendTopFrameMsg.mockReturnValueOnce(pending.promise);
 
     const view = render();
     await flush();
@@ -156,8 +165,26 @@ describe("Popup states", () => {
     view.unmount();
   });
 
+  test("asks only the top frame which rule is active", async () => {
+    // 多 frame 頁面（例如 Kobo 閱讀器）每個 frame 都會回覆自己的規則，
+    // 廣播時可能拿到章節 iframe 的規則，再被「儲存規則」存成整個網站的規則
+    sendTopFrameMsg.mockResolvedValueOnce({
+      rule: { transOpen: "true" },
+      setting: {},
+    });
+
+    const view = render();
+    await flush();
+
+    expect(sendTopFrameMsg).toHaveBeenCalledTimes(1);
+    expect(sendTopFrameMsg).toHaveBeenCalledWith(MSG_TRANS_GETRULE);
+    expect(sendTabMsg).not.toHaveBeenCalled();
+    expect(view.byTestId("popup-cont")).not.toBe(null);
+    view.unmount();
+  });
+
   test("explains that browser pages cannot be translated", async () => {
-    sendTabMsg.mockResolvedValueOnce(undefined);
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
     getCurTab.mockResolvedValueOnce({ id: 1, url: "chrome://newtab/" });
 
     const view = render();
@@ -187,7 +214,7 @@ describe("Popup states", () => {
 
   test("mentions file access when Chrome hides the url and file access is off", async () => {
     browser.extension.isAllowedFileSchemeAccess.mockResolvedValue(false);
-    sendTabMsg.mockResolvedValueOnce(undefined);
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
     getCurTab.mockResolvedValueOnce({ id: 1 });
 
     const view = render();
@@ -203,7 +230,7 @@ describe("Popup states", () => {
   test("does not trust the file-access API outside Chromium builds", async () => {
     process.env.REACT_APP_CLIENT = "firefox";
     browser.extension.isAllowedFileSchemeAccess.mockResolvedValue(false);
-    sendTabMsg.mockResolvedValueOnce(undefined);
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
     getCurTab.mockResolvedValueOnce({ id: 1 });
 
     const view = render();
@@ -216,7 +243,7 @@ describe("Popup states", () => {
 
   test("asks for file access on a local file instead of offering a useless reload", async () => {
     browser.extension.isAllowedFileSchemeAccess.mockResolvedValue(false);
-    sendTabMsg.mockResolvedValueOnce(undefined);
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
     getCurTab.mockResolvedValueOnce({ id: 4, url: "file:///Users/me/a.html" });
 
     const view = render();
@@ -236,7 +263,7 @@ describe("Popup states", () => {
     browser.scripting.executeScript.mockResolvedValue([
       { result: "application/json" },
     ]);
-    sendTabMsg.mockResolvedValueOnce(undefined);
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
     getCurTab.mockResolvedValueOnce({
       id: 5,
       url: "https://api.example.com/v1/users",
@@ -262,7 +289,7 @@ describe("Popup states", () => {
   test("falls back to the url when the document cannot be probed", async () => {
     const err = new Error("Cannot access contents of the page");
     browser.scripting.executeScript.mockRejectedValue(err);
-    sendTabMsg.mockResolvedValueOnce(undefined);
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
     getCurTab.mockResolvedValueOnce({
       id: 6,
       url: "https://cdn.example.com/photo.png",
@@ -279,7 +306,7 @@ describe("Popup states", () => {
   });
 
   test("offers a reload when a normal page has no content script yet", async () => {
-    sendTabMsg.mockRejectedValueOnce(new Error("boom"));
+    sendTopFrameMsg.mockRejectedValueOnce(new Error("boom"));
     getCurTab.mockResolvedValueOnce({ id: 7, url: "https://example.com/a" });
 
     const view = render();
@@ -305,7 +332,7 @@ describe("Popup states", () => {
       ...mockSetting,
       blacklist: "https://translate.google.com,\nexample.com",
     };
-    sendTabMsg.mockResolvedValueOnce(undefined);
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
     getCurTab.mockResolvedValueOnce({ id: 3, url: "https://example.com/a" });
 
     const view = render();
@@ -333,7 +360,7 @@ describe("Popup states", () => {
       ...mockSetting,
       blacklist: "*.google.com,\ndocs.google.com,\na.com",
     };
-    sendTabMsg.mockResolvedValueOnce(undefined);
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
     getCurTab.mockResolvedValueOnce({
       id: 3,
       url: "https://docs.google.com/document/d/1",
@@ -365,7 +392,7 @@ describe("Popup states", () => {
 
   test("can back out of removing a shared pattern", async () => {
     mockSetting = { ...mockSetting, blacklist: "*.google.com" };
-    sendTabMsg.mockResolvedValueOnce(undefined);
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
     getCurTab.mockResolvedValueOnce({ id: 3, url: "https://docs.google.com/" });
 
     const view = render();
@@ -390,6 +417,7 @@ describe("Popup states", () => {
 
     expect(view.byTestId("tranform")).not.toBe(null);
     expect(view.byTestId("popup-loading")).toBe(null);
+    expect(sendTopFrameMsg).not.toHaveBeenCalled();
     expect(sendTabMsg).not.toHaveBeenCalled();
     view.unmount();
   });
