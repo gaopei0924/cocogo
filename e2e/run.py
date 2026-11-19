@@ -31,6 +31,7 @@ import pages
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SETTING_KEY = "Cocogo_setting_v2"
+RULES_CACHE_PREFIX = "Cocogo_rulescache_"
 TEST_API_KEY = "sk-e2e-test-0000"
 KOBO_ORIGIN = "https://readnow.kobo.com"
 
@@ -66,8 +67,11 @@ async def until(probe, timeout=12.0, interval=0.25):
 # ---------------------------------------------------------------------------
 
 
-async def launch(playwright, opts):
-    """用全新的設定檔啟動 Chrome 並載入擴充功能，回傳 (context, service worker, 擴充功能 ID)。"""
+async def launch(playwright, opts, profile=None):
+    """啟動 Chrome 並載入擴充功能，回傳 (context, service worker, 擴充功能 ID)。
+
+    profile 不給就用全新的設定檔；升級測試（upgrade.py）會指定同一個資料夾開兩次。
+    """
     args = [
         f"--disable-extensions-except={opts.ext}",
         f"--load-extension={opts.ext}",
@@ -82,7 +86,7 @@ async def launch(playwright, opts):
     else:
         launch_opts["channel"] = "chromium"  # Playwright 內建 Chromium 的新 headless 模式
     context = await playwright.chromium.launch_persistent_context(
-        tempfile.mkdtemp(prefix="cocogo-e2e-"), **launch_opts
+        profile or tempfile.mkdtemp(prefix="cocogo-e2e-"), **launch_opts
     )
     if not context.service_workers:
         await context.wait_for_event("serviceworker", timeout=15000)
@@ -662,6 +666,72 @@ async def scenario_trans_only_while_pending(playwright, opts):
     await env["context"].close()
 
 
+# 把規則快取改成 11/01 的建置留下的樣子：有 *.kobo.com，沒有閱讀器規則
+DROP_READER_RULE = """async ([prefix, readerPattern]) => {
+  const all = await chrome.storage.local.get(null);
+  const key = Object.keys(all).find((name) => name.startsWith(prefix));
+  if (!key) return null;
+  const raw = all[key];
+  const rules = typeof raw === "string" ? JSON.parse(raw) : raw;
+  const kept = rules.filter((rule) => rule.pattern !== readerPattern);
+  await chrome.storage.local.set({ [key]: typeof raw === "string" ? JSON.stringify(kept) : kept });
+  return {
+    removed: rules.length - kept.length,
+    kobo: kept.map((rule) => rule.pattern).filter((pattern) => /kobo/.test(pattern)),
+  };
+}"""
+
+
+async def scenario_stale_rules_cache(playwright, opts):
+    print("9. 舊版建置留下的規則快取（有 *.kobo.com，沒有閱讀器規則）")
+    env = await start(playwright, opts, "ok", True)
+    page, worker = env["page"], env["worker"]
+    options = find_options_page(env["context"])
+    # 全新安裝的快取初值是這一版的內建規則；拿掉閱讀器規則，就是舊版建置沒同步過就升級上來的狀態
+    state = await options.evaluate(DROP_READER_RULE, [RULES_CACHE_PREFIX, KOBO_ORIGIN + "/"])
+    check(
+        "規則快取裡的 Kobo 規則只剩 *.kobo.com 那一條",
+        bool(state) and state["removed"] == 1 and len(state["kobo"]) == 1,
+        state,
+    )
+    shell = pages.kobo_shell()
+
+    async def serve_shell(route):
+        await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=shell)
+
+    await env["context"].route(KOBO_ORIGIN + "/**", serve_shell)
+    await page.goto(KOBO_ORIGIN + "/read/book-1")
+    await asyncio.sleep(1.5)
+    await send_action(worker, KOBO_ORIGIN, "toggle_translate")
+    expected = (0, [pages.WRAPPERS_PER_CHAPTER] * 2)
+
+    async def counts():
+        try:
+            top = await page.main_frame.evaluate('document.querySelectorAll("cocogo-t").length')
+            chapters = [
+                await frame.evaluate('document.querySelectorAll("cocogo-t").length')
+                for frame in page.frames
+                if frame != page.main_frame
+            ]
+        except Exception:  # noqa: BLE001  章節換頁中
+            return None
+        return top, chapters
+
+    async def probe():
+        return (await counts()) == expected
+
+    ok = await until(probe, timeout=10)
+    if ok:
+        await asyncio.sleep(1.0)  # 外殼若被套到舊規則會晚一點才出現譯文，再確認一次
+        ok = (await counts()) == expected
+    check(
+        "仍套用閱讀器規則：外殼不翻，章節標題與 div 段落都翻",
+        ok,
+        f"expected={expected} got={await counts()}",
+    )
+    await env["context"].close()
+
+
 SCENARIOS = {
     "1": scenario_page_translation,
     "2": scenario_skipped_segment,
@@ -671,6 +741,7 @@ SCENARIOS = {
     "6": scenario_input_and_tranbox,
     "7": scenario_kobo_reader,
     "8": scenario_trans_only_while_pending,
+    "9": scenario_stale_rules_cache,
 }
 
 
@@ -702,7 +773,7 @@ async def main():
     wanted = [key.strip() for key in opts.only.split(",") if key.strip()] or list(SCENARIOS)
     unknown = [key for key in wanted if key not in SCENARIOS]
     if unknown:
-        sys.exit(f"沒有這些組別：{', '.join(unknown)}（可用的是 1 到 8）")
+        sys.exit(f"沒有這些組別：{', '.join(unknown)}（可用的是 1 到 {len(SCENARIOS)}）")
 
     version = json.loads((Path(opts.ext) / "manifest.json").read_text(encoding="utf-8"))
     print(f"擴充功能：{opts.ext}（{version.get('version_name') or version.get('version')}）")

@@ -17,7 +17,7 @@
 在 repo 根目錄：
 
 ```bash
-python3 e2e/run.py                                   # 全部 8 組，約 1 分鐘
+python3 e2e/run.py                                   # 全部 9 組，約 1 分鐘
 python3 e2e/run.py --only 7,8                        # 只跑指定的組別
 python3 e2e/run.py --headed                          # 顯示瀏覽器視窗
 python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可設 COCOGO_E2E_CHROME）
@@ -37,10 +37,24 @@ python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可�
 | 6 | 劃詞翻譯框是具名對話框、按 Esc 關閉；Popup 與英文介面的選項名稱 |
 | 7 | 仿 Kobo 閱讀器：外殼不翻、章節 iframe 會翻（`blob:` 網址的 XHTML、HTML 與 `srcdoc` 三種），行內圖片、註腳上標、句子標記都正常，翻頁新增的章節跟著頂層的開關與「僅顯示譯文」 |
 | 8 | 譯文回來前切換「僅顯示譯文」，晚到的段落也跟著目前的顯示方式 |
+| 9 | 規則快取還是舊版建置留下的內建清單（有 `*.kobo.com`、沒有閱讀器規則）時，閱讀器網址仍套用閱讀器規則 |
+
+## 升級測試
+
+`run.py` 每一組都從全新安裝開始。`upgrade.py` 測的是已經用了一陣子的安裝換成新版：同一個瀏覽器設定檔先載入舊建置（填設定、翻譯一頁），再換成新建置，檢查擴充功能 ID 不變、設定與金鑰還在、整頁與仿 Kobo 章節都能翻、不會自己打開設定頁。
+
+```bash
+cp -R build/chrome /tmp/cocogo-old       # 換上新建置之前，先留一份目前在用的
+pnpm build:chrome
+python3 e2e/upgrade.py --old /tmp/cocogo-old --chrome /usr/bin/google-chrome
+```
+
+新舊建置會輪流複製到同一個暫存資料夾（未封裝擴充功能的 ID 由路徑決定），不會動到 `--old`、`--new` 指到的資料夾。
 
 ## 檔案
 
 - `run.py`：啟動瀏覽器、套用測試設定、逐組檢查
+- `upgrade.py`：升級測試，沿用 `run.py` 的工具
 - `mock_ai.py`：OpenAI 相容的模擬翻譯服務，譯文是「譯：」加原文，可以切換成漏段、額度用完、限流、回得慢等模式
 - `pages.py`：測試頁（一般文章、仿 Kobo 閱讀器）
 
@@ -48,4 +62,5 @@ python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可�
 
 - 第 7 組的頁面是照 2026-11-19 讀到的 Kobo Reader v1.16.2 程式做的（查證紀錄在 `src/config/rules.js`）：外殼在 `#root` 底下，章節是 `.ReadingItem` 裡的沙盒 iframe，內容用 `blob:` 網址載入，型別是 `application/xhtml+xml`。章節內容是自己寫的，閱讀器的分頁、劃線、閱讀位置都沒有模擬，**不能取代用真書在 Kobo 閱讀器上確認**。測試時 `readnow.kobo.com` 的請求都由測試頁回應，不會真的連過去。
 - 瀏覽器的快捷鍵（Alt+Q、Alt+S）由 Chrome 自己處理，測試沒辦法按；改成從背景頁送出同一個指令。
+- 升級測試是關掉瀏覽器再換檔案。瀏覽器開著時直接換掉 `build/chrome`、還沒按「重新載入」的那段時間（新舊程式混在一起）測不到。
 - 2026-11-19 以 Chrome for Testing 153（`--chrome`）跑過。不帶 `--chrome`、改用 Playwright 內建 Chromium 的那條路徑是照 Playwright 文件寫的，還沒有實際跑過。
