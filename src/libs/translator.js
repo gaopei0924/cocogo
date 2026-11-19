@@ -43,6 +43,7 @@ import { shortcutRegister } from "./shortcut";
 import { isTrustedEvent } from "./trustedEvent";
 import { tryDetectLang } from "./detect";
 import { trustedTypesHelper } from "./trustedTypes";
+import { setElementHtml } from "./xmlDocument";
 import { injectJs, INJECTOR } from "../injectors";
 import { injectInternalCss } from "./injector";
 import { isExt } from "./client";
@@ -2268,8 +2269,10 @@ export class Translator {
       // 再安全地写入 inner.innerHTML，这完全符合现代高 CSP 标准站点的规范，非常专业。
       const trustedHTML = trustedTypesHelper.createHTML(htmlString);
 
+      // 不直接寫 inner.innerHTML：XML 文件（例如 XHTML 的電子書章節）的 innerHTML 走 XML 解析，
+      // 譯文裡只要有 <br>、<img> 就會丟 SyntaxError，整段變成重試圖示（見 libs/xmlDocument.js）
       this.#withViewportAnchor(() => {
-        inner.innerHTML = trustedHTML;
+        setElementHtml(inner, trustedHTML);
         inner.removeAttribute("aria-busy");
       });
 
@@ -2612,7 +2615,8 @@ overflow-wrap: anywhere !important;`;
 
         if (
           (this.#rule.hasRichText === "true" &&
-            Translator.TAGS.REPLACE.has(node.tagName)) ||
+            // XML 文件（XHTML）的 tagName 是小寫，比對前統一轉大寫
+            Translator.TAGS.REPLACE.has(node.tagName?.toUpperCase())) ||
           matchesKeepSelector ||
           // node.matches(this.#ignoreSelector) ||
           !node.textContent.trim()
