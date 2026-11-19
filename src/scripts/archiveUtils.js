@@ -1,5 +1,4 @@
 // 打包 ZIP 的共用邏輯。用 CommonJS 寫，讓 zx 腳本（archive.mjs）與 Jest 測試都能直接載入。
-"use strict";
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -202,26 +201,46 @@ function isDirectory(dir) {
 }
 
 /**
- * 讀出建置輸出裡 manifest.json 的 version。
- * @returns {{ found: boolean, version?: string }} 沒有 manifest 時 found 為 false，
- *   交給 ZIP 驗證回報實際位置
+ * 讀出建置輸出裡的 manifest.json。
+ * @returns {object|null} 沒有 manifest 時回傳 null，交給 ZIP 驗證回報實際位置
  */
-function readManifestVersion(sourceDir, label) {
+function readManifest(sourceDir, label) {
   const manifestPath = path.join(sourceDir, "manifest.json");
-  if (!fs.existsSync(manifestPath)) return { found: false };
+  if (!fs.existsSync(manifestPath)) return null;
   try {
-    const { version } = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    return { found: true, version };
+    return JSON.parse(fs.readFileSync(manifestPath, "utf8")) || {};
   } catch (err) {
     throw new Error(`${label}/manifest.json 不是有效的 JSON：${err.message}`);
   }
 }
 
-function versionProblems(sourceDir, label, expectedVersion) {
-  const { found, version } = readManifestVersion(sourceDir, label);
-  if (!found || version === expectedVersion) return [];
+function versionProblems(manifest, expectedVersion) {
+  const { version } = manifest;
+  if (version === expectedVersion) return [];
   return [
     `manifest.json 的版本是 ${version || "（沒有填）"}，package.json 是 ${expectedVersion}`,
+  ];
+}
+
+// 🔒 自用版的固定 ID（.env.local 的 COCOGO_EXTENSION_KEY）不能跟著商店版上傳：
+// 商店會拒收，也會讓公開版本沿用個人的擴充功能 ID。edge 是 chrome 的複本，一樣會被擋下。
+// 在同一份專案拿掉 key 重建會改寫這台 Chrome 正在讀的 build/chrome，ID 跟著變，所以要提醒
+function keyProblems(manifest) {
+  if (!Object.prototype.hasOwnProperty.call(manifest, "key")) return [];
+  return [
+    "manifest.json 含自用的 key，商店版請拿掉 .env.local 的 COCOGO_EXTENSION_KEY 後重建。" +
+      "注意：在這份專案拿掉 key 重建，這台 Chrome 載入的 build/chrome 會換成另一個 ID" +
+      "（設定和 API 金鑰會像不見一樣）；建議在另一份 clone 建商店版，" +
+      "或打包完先把 key 放回去重建，再重新載入或重開 Chrome",
+  ];
+}
+
+function builtManifestProblems(sourceDir, label, expectedVersion) {
+  const manifest = readManifest(sourceDir, label);
+  if (!manifest) return [];
+  return [
+    ...versionProblems(manifest, expectedVersion),
+    ...keyProblems(manifest),
   ];
 }
 
@@ -266,7 +285,7 @@ function copyProblems(buildRoot, sourceDir, label, copyOf) {
 }
 
 /**
- * 檢查建置輸出是不是過期了：版本號要和 package.json 一致，複本要和來源一致。
+ * 檢查建置輸出是不是過期了：版本號要和 package.json 一致、不能帶自用的 key，複本要和來源一致。
  * @returns {string[]} 過期的原因；空陣列代表是最新的
  */
 function findStaleReasons({ buildRoot, task, expectedVersion }) {
@@ -274,7 +293,7 @@ function findStaleReasons({ buildRoot, task, expectedVersion }) {
   const label = `build/${task.source}`;
   return [
     ...(task.requireManifest
-      ? versionProblems(sourceDir, label, expectedVersion)
+      ? builtManifestProblems(sourceDir, label, expectedVersion)
       : []),
     ...(task.copyOf
       ? copyProblems(buildRoot, sourceDir, label, task.copyOf)

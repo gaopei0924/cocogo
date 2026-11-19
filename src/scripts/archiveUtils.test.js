@@ -29,13 +29,13 @@ function writeFile(root, relPath, content = "x") {
 function makeExtensionBuild(
   buildRoot,
   name,
-  { withManifest = true, version = VERSION } = {}
+  { withManifest = true, version = VERSION, key } = {}
 ) {
   if (withManifest) {
     writeFile(
       buildRoot,
       `${name}/manifest.json`,
-      JSON.stringify({ manifest_version: 3, version })
+      JSON.stringify({ manifest_version: 3, version, ...(key ? { key } : {}) })
     );
   }
   writeFile(buildRoot, `${name}/background.js`, "");
@@ -390,6 +390,34 @@ describe("archiveTask 過期建置檢查", () => {
 
     expect(result.status).toBe("stale");
     expect(result.reasons.join("\n")).toMatch(/build\/chrome/);
+    expect(fs.existsSync(path.join(buildRoot, "edge.zip"))).toBe(false);
+  });
+
+  // 自用的固定 ID（.env.local 的 COCOGO_EXTENSION_KEY）不能跟著商店版上傳
+  test("chrome 的 manifest 帶有自用的 key 時不打包，並說明怎麼拿掉", async () => {
+    makeExtensionBuild(buildRoot, "chrome", { key: "MIIBIjANBgkq-test" });
+    writeFile(buildRoot, "chrome.zip", "stale");
+
+    const result = await runTask("chrome");
+
+    expect(result.status).toBe("stale");
+    const reasons = result.reasons.join("\n");
+    expect(reasons).toMatch(/key/);
+    expect(reasons).toMatch(/COCOGO_EXTENSION_KEY/);
+    // 在同一份專案拿掉 key 重建，會改到這台 Chrome 正在用的 build/chrome 的 ID
+    expect(reasons).toMatch(/另一個 ID/);
+    expect(reasons).toMatch(/另一份 clone/);
+    expect(fs.existsSync(path.join(buildRoot, "chrome.zip"))).toBe(false);
+  });
+
+  test("edge 是帶 key 的 chrome 的複本時，也不打包", async () => {
+    makeExtensionBuild(buildRoot, "chrome", { key: "MIIBIjANBgkq-test" });
+    copyBuild("chrome", "edge");
+
+    const result = await runTask("edge");
+
+    expect(result.status).toBe("stale");
+    expect(result.reasons.join("\n")).toMatch(/COCOGO_EXTENSION_KEY/);
     expect(fs.existsSync(path.join(buildRoot, "edge.zip"))).toBe(false);
   });
 

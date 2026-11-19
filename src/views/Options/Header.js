@@ -17,6 +17,9 @@ import Typography from "@mui/material/Typography";
 function Header(props) {
   const i18n = useI18n();
   const { onDrawerToggle } = props;
+  // 建置時由 build-task.mjs 帶入「日期 + commit」，用來分辨每台電腦裝的是哪一次建置
+  const buildId = process.env.REACT_APP_BUILD_ID;
+  const title = `${i18n("app_name")} v${process.env.REACT_APP_VERSION}`;
 
   return (
     <AppBar
@@ -45,7 +48,9 @@ function Header(props) {
             color="inherit"
             href={process.env.REACT_APP_HOMEPAGE}
             target="_blank"
-          >{`${i18n("app_name")} v${process.env.REACT_APP_VERSION}`}</Link>
+          >
+            {buildId ? `${title} · ${buildId}` : title}
+          </Link>
         </Typography>
         {/* 深色模式/浅色模式切换按钮 */}
         <DarkModeButton />

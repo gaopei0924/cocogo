@@ -26,4 +26,40 @@ describe("Options Header", () => {
 
     act(() => root.unmount());
   });
+
+  describe("標題顯示建置識別（日期 + commit）", () => {
+    const originalBuildId = process.env.REACT_APP_BUILD_ID;
+
+    afterEach(() => {
+      if (originalBuildId === undefined) {
+        delete process.env.REACT_APP_BUILD_ID;
+      } else {
+        process.env.REACT_APP_BUILD_ID = originalBuildId;
+      }
+    });
+
+    function titleText() {
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      const mount = () => root.render(<Header onDrawerToggle={jest.fn()} />);
+      act(mount);
+      const text = container.querySelector("a").textContent;
+      act(() => root.unmount());
+      return text;
+    }
+
+    test("有 REACT_APP_BUILD_ID 時接在版本號後面", () => {
+      process.env.REACT_APP_BUILD_ID = "2026-11-17 8b55d32";
+
+      expect(titleText()).toBe(
+        `app_name v${process.env.REACT_APP_VERSION} · 2026-11-17 8b55d32`
+      );
+    });
+
+    test("沒有 REACT_APP_BUILD_ID 時維持原本的「名稱 v版本」", () => {
+      delete process.env.REACT_APP_BUILD_ID;
+
+      expect(titleText()).toBe(`app_name v${process.env.REACT_APP_VERSION}`);
+    });
+  });
 });
