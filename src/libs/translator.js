@@ -330,6 +330,13 @@ export class Translator {
   select, script, style, svg, track, textarea, template,
   video, wbr, .notranslate, [contenteditable='true'], [translate='no']`;
 
+  // 🔒 非內容元素：不論 keepSelector 怎麼設定，都不能送進翻譯請求或譯文副本
+  static NON_CONTENT_SELECTOR = `script, style, noscript, template, textarea,
+  iframe, input, select, option, [contenteditable='true']`;
+
+  // 看得見、可操作的非內容元素（表單控制項與可編輯區）：一律當分段點，留在原處
+  static FORM_CONTROL_SELECTOR = `input, select, textarea, [contenteditable='true']`;
+
   #setting; // 设置选项
   #rule; // 规则
   #isInitialized = false; // 初始化状态
@@ -1216,10 +1223,23 @@ export class Translator {
     }
 
     if (this.#processedNodes.has(targetNode)) {
+      // 還有譯文在等回應時不切換：否則會移除進行中的 wrapper，晚到的結果就沒有地方放
+      // （沒設懸停快捷鍵時，每次防抖後的滑鼠移動都會切換一次）
+      if (this.#hasPendingTranslation(targetNode)) return;
       this.#cleanupDirectTranslations(targetNode);
     } else {
       this.#processNode(targetNode);
     }
+  }
+
+  // 宿主是否有還在等回應的譯文：尚未登記為譯文，也沒有失敗的重試圖示
+  // （失敗的 wrapper 同樣不在 #translationNodes 裡，但要讓懸停鍵還能把它關掉）
+  #hasPendingTranslation(node) {
+    return Array.from(this.#findTranslationWrappers(node)).some(
+      (wrapper) =>
+        !this.#translationNodes.has(wrapper) &&
+        !wrapper.querySelector(`.${Translator.KISS_CLASS.retry}`)
+    );
   }
 
   // 判断当前鼠标悬停翻译是否处于气泡展示模式
@@ -1693,6 +1713,10 @@ export class Translator {
   #shouldBreak(node) {
     if (!Translator.isElementOrFragment(node)) return false;
 
+    // 表單控制項與可編輯區不會送去翻譯（NON_CONTENT_SELECTOR），keepSelector 也不能改變這點。
+    // 若留在組內，「僅顯示譯文」時會跟著原文收進備份範本，從頁面上消失、也不再屬於表單
+    if (node.matches?.(Translator.FORM_CONTROL_SELECTOR)) return true;
+
     let matchesKeepSelector = false;
     try {
       matchesKeepSelector = node.matches(this.#rule.keepSelector);
@@ -1821,18 +1845,18 @@ export class Translator {
       ? "rgba(255, 255, 255, 0.82)"
       : "rgba(0, 0, 0, 0.78)";
     const panelBorder = isDarkMode
-      ? "rgba(32, 156, 238, 0.45)"
-      : "rgba(32, 156, 238, 0.28)";
+      ? "rgba(8, 145, 178, 0.45)"
+      : "rgba(8, 145, 178, 0.28)";
     const panelShadow = isDarkMode
       ? "0 8px 24px rgba(0, 0, 0, 0.42)"
       : "0 8px 24px rgba(0, 0, 0, 0.16)";
     const errorColor = isDarkMode ? "#ff8a80" : "#d32f2f";
     const buttonBg = isDarkMode
-      ? "rgba(32, 156, 238, 0.14)"
-      : "rgba(32, 156, 238, 0.08)";
+      ? "rgba(8, 145, 178, 0.14)"
+      : "rgba(8, 145, 178, 0.08)";
     const buttonHoverBg = isDarkMode
-      ? "rgba(32, 156, 238, 0.24)"
-      : "rgba(32, 156, 238, 0.16)";
+      ? "rgba(8, 145, 178, 0.24)"
+      : "rgba(8, 145, 178, 0.16)";
 
     const container = document.createElement("span");
     container.style.cssText =
@@ -1887,7 +1911,7 @@ export class Translator {
       "width: fit-content",
       "margin-top: 8px",
       "padding: 3px 8px",
-      "border: 1px solid rgba(32, 156, 238, 0.35)",
+      "border: 1px solid rgba(8, 145, 178, 0.35)",
       "border-radius: 4px",
       `background: ${buttonBg}`,
       "color: #0891B2",
@@ -1899,11 +1923,11 @@ export class Translator {
     ].join("; ");
     copyButton.addEventListener("mouseenter", () => {
       copyButton.style.background = buttonHoverBg;
-      copyButton.style.borderColor = "rgba(32, 156, 238, 0.55)";
+      copyButton.style.borderColor = "rgba(8, 145, 178, 0.55)";
     });
     copyButton.addEventListener("mouseleave", () => {
       copyButton.style.background = buttonBg;
-      copyButton.style.borderColor = "rgba(32, 156, 238, 0.35)";
+      copyButton.style.borderColor = "rgba(8, 145, 178, 0.35)";
     });
     copyButton.addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -2058,6 +2082,13 @@ export class Translator {
     } = this.#setting;
     const parentNode = hostNode.parentElement;
     const hideOrigin = transOnly === "true";
+    // 本次請求自己的譯文容器與執行輪次。catch 只能處理自己這一組：
+    // 不能動到同一段落其他組的譯文，也不能動到關閉再開啟或重新掃描後新一輪的 wrapper
+    let wrapper = null;
+    const currentRunId = this.#runId;
+    // 串流預覽排好的下一個畫格。放在 try 外面，失敗時 catch 才能取消，
+    // 否則畫格會在重試圖示畫好之後執行，把它換回暫時譯文
+    let rafId = null;
 
     try {
       const [processedString, placeholderMap] = this.#serializeForTranslation(
@@ -2066,7 +2097,7 @@ export class Translator {
       );
       if (this.#isInvalidText(processedString)) return;
 
-      const wrapper = document.createElement(this.#translationTagName);
+      wrapper = document.createElement(this.#translationTagName);
       wrapper.className = `${Translator.KISS_CLASS.warpper} notranslate`;
 
       const inner = document.createElement(transTag);
@@ -2076,6 +2107,9 @@ export class Translator {
         inner.style.cssText = textExtStyle; // 附加内联样式
       }
       inner.appendChild(createLoadingSVG());
+      // 載入中的點點是 aria-hidden，改用 aria-busy 告訴螢幕閱讀器這段還在載入；
+      // 串流的暫時譯文也算載入中，寫入最終譯文或顯示重試圖示時才拿掉
+      inner.setAttribute("aria-busy", "true");
 
       // 将 <br> 作为 wrapper 的子节点，以便 toggleTranslationOnly 统一管理
       if (processedString.length > newlineLength) {
@@ -2113,8 +2147,6 @@ export class Translator {
         }
       });
 
-      const currentRunId = this.#runId;
-
       // 1. 确定流式渲染模式状态
       const streamRenderMode = this.#apiSetting.streamRenderMode || "disabled";
       const isStreamRender =
@@ -2127,21 +2159,29 @@ export class Translator {
       // 若每次收到数据都直接操作 DOM 修改 innerText 刷新页面，极易导致浏览器主线程阻塞和严重的 Layout Thrashing (布局抖动)。
       // 此处引入了 RAF (requestAnimationFrame) 刷新缓冲区，限制每秒最多渲染 60 次（FPS 锁帧），
       // 并只在空闲时间执行 flushPendingText() 修改 textNode 节点，大幅度节约了 DOM 回流重绘的开销，用户体验丝滑。
-      let rafId = null;
       let pendingText = "";
       let hasFirstChunk = false;
+      let placeholderTexts = null; // 串流預覽用的占位符純文字，每組只算一次
       const innerRef = inner;
 
       // 异步刷新临时文本缓冲区到 DOM 中
       const flushPendingText = () => {
+        if (!placeholderTexts) {
+          placeholderTexts = this.#getPlaceholderPreviewTexts(placeholderMap);
+        }
+        // 暫時譯文先去掉占位標籤與 HTML 實體，仍只寫成純文字節點（不當 HTML 解析）
+        const previewText = this.#formatStreamPreview(
+          pendingText,
+          placeholderTexts
+        );
         if (!hasFirstChunk) {
           innerRef.textContent = "";
-          innerRef.appendChild(document.createTextNode(pendingText));
+          innerRef.appendChild(document.createTextNode(previewText));
           hasFirstChunk = true;
         } else {
           const textNode = innerRef.firstChild;
           if (textNode) {
-            textNode.nodeValue = pendingText; // 直接修改 TextNode 的 nodeValue 避免触发表单级 Reflow
+            textNode.nodeValue = previewText; // 直接修改 TextNode 的 nodeValue 避免触发表单级 Reflow
           }
         }
         rafId = null;
@@ -2151,7 +2191,8 @@ export class Translator {
       const onStreamChunk = isStreamRender
         ? (chunk) => {
             // 防过期控制，若本轮翻译请求已因用户点击关闭或被新请求覆盖，则立刻抛弃
-            if (this.#runId !== currentRunId) return;
+            // 本組 wrapper 已被移除時同樣丟棄，不再寫進已脫離頁面的容器
+            if (this.#runId !== currentRunId || !wrapper.isConnected) return;
             const { text, isComplete } = chunk;
             if (!text) return;
 
@@ -2188,8 +2229,19 @@ export class Translator {
         rafId = null;
       }
 
+      // 本組 wrapper 已被移除（關閉翻譯、重新掃描、懸停再觸發）：結果已過期，直接丟棄。
+      // 不能再寫入譯文、登記 #translationNodes，也不能在「僅顯示譯文」模式下
+      // 把原文搬進已移除的容器（整段文字會消失到重新整理為止）
+      if (!wrapper.isConnected) {
+        kissLog("stale translate group result");
+        return;
+      }
+
+      // 已換到新一輪翻譯，但 wrapper 還在頁面上（例如關閉翻譯時懸停翻譯，回應前才開啟翻譯）：
+      // 只移除自己的 wrapper，不能清掉宿主上其他組的譯文，再用新一輪重送這一組
       if (this.#runId !== currentRunId) {
-        throw new Error("Request terminated");
+        this.#resendOwnGroup(wrapper, nodes, hostNode, deLang);
+        return;
       }
 
       // 如果翻译文本为空，或者识别出来的源语言与目标语言一致，则移除临时的翻译 Loading 容器
@@ -2215,6 +2267,7 @@ export class Translator {
 
       this.#withViewportAnchor(() => {
         inner.innerHTML = trustedHTML;
+        inner.removeAttribute("aria-busy");
       });
 
       this.#translationNodes.set(wrapper, {
@@ -2264,40 +2317,74 @@ export class Translator {
         }
       }
     } catch (err) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+
+      // 過期的請求（關閉再開啟、重新掃描後佇列與請求池才拒絕的舊任務）或本組 wrapper 已被移除：
+      // 不畫錯誤。只看執行輪次與 isConnected，不看錯誤訊息文字
+      if (currentRunId !== this.#runId || (wrapper && !wrapper.isConnected)) {
+        kissLog("stale translate group error: ", this.#formatErrorDetail(err));
+        // wrapper 還在頁面上表示沒被清理過，新一輪也不會再翻這個宿主：同成功時一樣重送這一組
+        if (wrapper?.isConnected) {
+          this.#resendOwnGroup(wrapper, nodes, hostNode, deLang);
+        }
+        return;
+      }
+
       kissLog("translate group error: ", this.#formatErrorDetail(err));
-      if (err?.message === "Request terminated") {
-        this.#cleanupDirectTranslations(hostNode);
+
+      // 還沒建立 wrapper 就失敗（序列化時同步丟錯，每次重試都會重演）：沒有自己的容器可清，
+      // 也不碰同段落其他組。保留宿主的「已處理」標記，否則每次捲回視窗都會把已翻好的
+      // 其他組再翻一次、多出重複譯文
+      if (!wrapper) {
         return;
       }
 
       const errorText = this.#formatPageError(err);
 
-      // 失败重试按钮
+      // 失败重试按钮：只放進自己這組的 wrapper，不能蓋掉其他組已完成的譯文
       try {
-        const wrapper = hostNode.querySelector(
-          `:scope > .${Translator.KISS_CLASS.warpper}:last-of-type`
-        );
-        if (wrapper) {
-          const inner = wrapper.querySelector(
-            `.${Translator.KISS_CLASS.inner}`
-          );
-          if (inner) {
-            inner.textContent = "";
-            const retryNode = this.#createRetryErrorNode(errorText, () => {
-              this.#withViewportAnchor(() => {
-                wrapper.remove();
-              });
-              this.#processedNodes.delete(hostNode);
-              this.#translateNodeGroup(nodes, hostNode, deLang);
-            });
-            inner.appendChild(retryNode);
-          }
+        const inner = wrapper.querySelector(`.${Translator.KISS_CLASS.inner}`);
+        if (inner) {
+          inner.textContent = "";
+          inner.removeAttribute("aria-busy");
+          const retryNode = this.#createRetryErrorNode(errorText, () => {
+            // 只移除自己這組再重送同一組。不取消宿主的「已處理」標記，
+            // 否則重試成功後捲出再捲回來，整段會再翻一次、多出一份譯文
+            this.#resendOwnGroup(wrapper, nodes, hostNode, deLang);
+          });
+          inner.appendChild(retryNode);
         }
       } catch (retryErr) {
         kissLog("retry icon error: ", retryErr.message);
-        this.#cleanupDirectTranslations(hostNode);
+        this.#removeOwnWrapper(wrapper);
       }
     }
+  }
+
+  // 只移除單一組的譯文容器（本次請求自己的 wrapper），不取消宿主的「已處理」標記：
+  // 宿主可能已被新一輪翻譯重新標記，用 #removeTranslationElement 會讓它日後重複翻譯
+  #removeOwnWrapper(wrapper) {
+    if (!wrapper?.isConnected) return;
+
+    this.#withViewportAnchor(() => {
+      // 「僅顯示譯文」模式下原文可能已收進這個 wrapper 的備份，先放回原處
+      const { nodes, isHide } = this.#translationNodes.get(wrapper) || {};
+      if (isHide) {
+        this.#restoreOriginal(wrapper, nodes);
+      }
+      this.#translationNodes.delete(wrapper);
+      wrapper.remove();
+    });
+  }
+
+  // 換掉自己這一組再用目前這一輪重送同一組（重試、或舊一輪結束時 wrapper 還在頁面上）。
+  // 宿主維持「已處理」標記，其他組的譯文不動，所以不會重複翻譯整段
+  #resendOwnGroup(wrapper, nodes, hostNode, deLang) {
+    this.#removeOwnWrapper(wrapper);
+    this.#translateNodeGroup(nodes, hostNode, deLang);
   }
 
   // 获取悬停气泡的样式，如果用户未设置则使用默认样式
@@ -2489,7 +2576,13 @@ overflow-wrap: anywhere !important;`;
           return Array.from(node.childNodes, traverse).join("");
         }
 
-        if (this.#isIgnoredElement(node)) {
+        // 🔒 擴充功能自己的 UI 與非內容元素（script、style、textarea…）一律不送翻譯。
+        //    keepSelector 是規則資料（訂閱、使用者規則），不能拿它把這些元素的原始碼帶進譯文副本
+        if (
+          node.matches(
+            `${Translator.KISS_IGNORE_SELECTOR}, ${Translator.NON_CONTENT_SELECTOR}`
+          )
+        ) {
           return "";
         }
 
@@ -2498,6 +2591,12 @@ overflow-wrap: anywhere !important;`;
           matchesKeepSelector = node.matches(this.#rule.keepSelector);
         } catch (err) {
           kissLog("keepSelector match error", this.#rule.keepSelector, err);
+        }
+
+        // 與 #shouldBreak 一致：同時符合忽略清單與 keepSelector 時保留在譯文裡，
+        // 否則它既不是分段點也不會被送出，會從譯文中消失
+        if (this.#isIgnoredElement(node) && !matchesKeepSelector) {
+          return "";
         }
 
         if (
@@ -2511,8 +2610,18 @@ overflow-wrap: anywhere !important;`;
             node.tagName?.toUpperCase() === "IMG" ||
             node.tagName?.toUpperCase() === "SVG"
           ) {
-            node.style.width = `${node.offsetWidth}px`;
-            node.style.height = `${node.offsetHeight}px`;
+            // 不能改寫網頁自己的元素：尺寸只寫在譯文用的複本上。
+            // 量不到尺寸（還沒載入、SVG 沒有 offsetWidth）就不寫，免得複本被設成 0x0
+            const serializedNode = node.cloneNode(true);
+            const width = node.offsetWidth;
+            const height = node.offsetHeight;
+            if (typeof width === "number" && width > 0) {
+              serializedNode.style.width = `${width}px`;
+            }
+            if (typeof height === "number" && height > 0) {
+              serializedNode.style.height = `${height}px`;
+            }
+            return pushReplace(serializedNode.outerHTML);
           }
           return pushReplace(node.outerHTML);
         }
@@ -2642,6 +2751,70 @@ overflow-wrap: anywhere !important;`;
     );
 
     return result;
+  }
+
+  // 串流預覽用：把 {n} 占位符對應的 HTML 換成純文字（圖片這類沒有文字的元素是空字串）
+  #getPlaceholderPreviewTexts(placeholderMap) {
+    const texts = new Map();
+    let parser = null;
+    placeholderMap.forEach((html, key) => {
+      // TAG_n 存的是成對標籤，不是 {n} 占位符
+      if (typeof html !== "string") return;
+      try {
+        // DOMParser 產生的文件不執行腳本、不載入圖片，只用來取純文字
+        parser = parser || new DOMParser();
+        const doc = parser.parseFromString(
+          trustedTypesHelper.createHTML(html),
+          "text/html"
+        );
+        texts.set(key, doc.body.textContent || "");
+      } catch {
+        texts.set(key, "");
+      }
+    });
+    return texts;
+  }
+
+  // 串流中的暫時譯文：去掉占位標籤、把 {n} 換成原文純文字、解開常見 HTML 實體，
+  // 並丟掉結尾還沒傳完的標籤、實體或占位符。結果只會寫成純文字節點
+  #formatStreamPreview(text, placeholderTexts) {
+    if (typeof text !== "string") return String(text ?? "");
+
+    const { openRegex, closeRegex, placeholderRegex, startDelimiter } =
+      this.#placeholderConfig;
+    // 這幾個正規表示式帶 g 旗標，先把 lastIndex 歸零
+    openRegex.lastIndex = 0;
+    closeRegex.lastIndex = 0;
+    placeholderRegex.lastIndex = 0;
+
+    const preview = text
+      .replace(openRegex, "")
+      .replace(closeRegex, "")
+      .replace(/<[^>]*$/, "")
+      .replace(/&#?\w*$/, "")
+      .replace(
+        new RegExp(`${Translator.escapeRegex(startDelimiter)}\\d*$`),
+        ""
+      );
+
+    // 實體與占位符一次替換完，換進來的原文文字不會再被解碼一次
+    const entities = new Map([
+      ["&amp;", "&"],
+      ["&lt;", "<"],
+      ["&gt;", ">"],
+      ["&quot;", '"'],
+      ["&#39;", "'"],
+      ["&nbsp;", "\u00a0"],
+    ]);
+    const tokenRegex = new RegExp(
+      `&(?:amp|lt|gt|quot|#39|nbsp);|${placeholderRegex.source}`,
+      "g"
+    );
+    return preview.replace(tokenRegex, (match) =>
+      entities.has(match)
+        ? entities.get(match)
+        : (placeholderTexts.get(match) ?? "")
+    );
   }
 
   // 发起翻译请求

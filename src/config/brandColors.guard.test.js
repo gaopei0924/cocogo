@@ -7,6 +7,7 @@ const SRC = path.resolve(__dirname, "..");
 const THEMED_FILES = [
   "hooks/Theme.js",
   "libs/style.js",
+  "libs/translator.js", // 翻譯失敗的錯誤浮層（重試圖示旁）
   "config/styles.js",
   "views/Action/ContentFab.js",
   "views/Action/Draggable.js",
