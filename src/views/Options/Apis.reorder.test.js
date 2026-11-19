@@ -13,13 +13,19 @@ import {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 HTMLElement.prototype.scrollTo = jest.fn();
 
+// 這個檔案的每個測試都會渲染整份 MUI 設定表單，花的是 CPU（React／MUI 開發模式加上 jsdom 排版），
+// 不是在等待；機器忙的時候單一測試可能超過 Jest 預設的 5 秒，所以放寬到 30 秒。
+jest.setTimeout(30000);
+
 jest.mock("../../hooks/I18n", () => ({
   useI18n: () => (key, fallback) => fallback || key,
 }));
 
-jest.mock("../../hooks/Prompt", () => ({
-  usePromptList: () => ({ prompts: [] }),
-}));
+// 用真正的預設提示詞清單：表單的提示詞選單才有預設值對應的選項，不會每次渲染都印 MUI out-of-range 警告
+jest.mock("../../hooks/Prompt", () => {
+  const prompts = jest.requireActual("../../config/prompt").getAllPrompts([]);
+  return { usePromptList: () => ({ prompts }) };
+});
 
 jest.mock("../../hooks/Confirm", () => ({
   useConfirm: () => jest.fn(),
