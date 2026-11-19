@@ -10,18 +10,24 @@ import {
   KV_RULES_KEY,
   KV_SETTING_KEY,
   KV_WORDS_KEY,
+  MSG_GET_HTTPCACHE,
   MSG_INJECT_CSS,
+  MSG_PUT_HTTPCACHE,
   MSG_OPEN_TRANBOX,
   MSG_RELAY_TO_FRAMES,
   MSG_SAVE_RULE,
   MSG_SYNC_DATA,
   MSG_SYNC_RULES,
+  MSG_TRANS_GETRULE,
   MSG_TRANS_PUTRULE,
   MSG_TRANS_TOGGLE,
+  MSG_TRANS_TOP_STATE,
+  MSG_UPDATE_ICON,
 } from "./config";
 import { syncData, trySyncRules } from "./libs/sync";
 import { saveRule } from "./libs/rules";
 import { getCurTabId } from "./libs/msg";
+import { getHttpCache, putHttpCache } from "./libs/cache";
 
 const mockListeners = {};
 
@@ -45,6 +51,9 @@ jest.mock("webextension-polyfill", () => {
     tabs: {
       insertCSS: jest.fn(),
       sendMessage: jest.fn(),
+    },
+    action: {
+      setIcon: jest.fn(),
     },
   };
 });
@@ -292,8 +301,16 @@ describe("frame relay broadcast", () => {
   });
 
   test.each([
-    ["an action that is not relayable", { action: MSG_OPEN_TRANBOX, args: { text: "x" } }, TOP_FRAME],
-    ["an extension page without a tab", { action: MSG_TRANS_TOGGLE }, { id: "ext" }],
+    [
+      "an action that is not relayable",
+      { action: MSG_OPEN_TRANBOX, args: { text: "x" } },
+      TOP_FRAME,
+    ],
+    [
+      "an extension page without a tab",
+      { action: MSG_TRANS_TOGGLE },
+      { id: "ext" },
+    ],
     ["a malformed payload", undefined, TOP_FRAME],
   ])("ignores %s", async (_label, args, sender) => {
     await expect(dispatch(MSG_RELAY_TO_FRAMES, args, sender)).resolves.toBe(
@@ -310,5 +327,285 @@ describe("frame relay broadcast", () => {
     await expect(
       dispatch(MSG_RELAY_TO_FRAMES, { action: MSG_TRANS_TOGGLE }, TOP_FRAME)
     ).resolves.toBe(false);
+  });
+});
+
+describe("translation cache and incognito tabs", () => {
+  const ENTRY = { input: "https://api.example/translate", init: {}, data: {} };
+
+  beforeEach(() => {
+    putHttpCache.mockResolvedValue(undefined);
+    getHttpCache.mockResolvedValue({ trText: "cached" });
+  });
+
+  test("🔒 a translation from an incognito tab is not written to disk", async () => {
+    // 未設定 manifest 的 incognito（spanning 模式）時，無痕分頁與一般分頁共用同一份 CacheStorage
+    await dispatch(MSG_PUT_HTTPCACHE, ENTRY, {
+      tab: { id: 5, incognito: true },
+      frameId: 0,
+    });
+
+    expect(putHttpCache).not.toHaveBeenCalled();
+  });
+
+  test("a translation from a regular tab is cached", async () => {
+    await dispatch(MSG_PUT_HTTPCACHE, ENTRY, {
+      tab: { id: 5, incognito: false },
+      frameId: 0,
+    });
+
+    expect(putHttpCache).toHaveBeenCalledTimes(1);
+    expect(putHttpCache).toHaveBeenCalledWith(ENTRY);
+  });
+
+  test("an extension page without a tab still writes the cache", async () => {
+    await dispatch(MSG_PUT_HTTPCACHE, ENTRY, { id: "ext" });
+
+    expect(putHttpCache).toHaveBeenCalledWith(ENTRY);
+  });
+
+  test("an incognito tab can still read what the regular profile cached", async () => {
+    await expect(
+      dispatch(MSG_GET_HTTPCACHE, ENTRY, { tab: { id: 5, incognito: true } })
+    ).resolves.toEqual({ trText: "cached" });
+  });
+});
+
+describe("toolbar icon follows the top frame only", () => {
+  beforeEach(() => {
+    browser.action.setIcon.mockResolvedValue(undefined);
+  });
+
+  const iconTabOf = () => browser.action.setIcon.mock.calls[0][0].tabId;
+
+  test("the top frame (frameId 0) updates its tab's icon", async () => {
+    await dispatch(MSG_UPDATE_ICON, true, { tab: { id: 7 }, frameId: 0 });
+
+    expect(browser.action.setIcon).toHaveBeenCalledTimes(1);
+    expect(iconTabOf()).toBe(7);
+    expect(browser.action.setIcon.mock.calls[0][0].path[16]).toBe(
+      "images/logo16_active.png"
+    );
+  });
+
+  test("a sender without a frame id counts as the top frame", async () => {
+    await dispatch(MSG_UPDATE_ICON, false, { tab: { id: 7 } });
+
+    expect(browser.action.setIcon).toHaveBeenCalledTimes(1);
+    expect(browser.action.setIcon.mock.calls[0][0].path[16]).toBe(
+      "images/logo16.png"
+    );
+  });
+
+  test("a chapter iframe turning on or off leaves the tab icon alone", async () => {
+    // Kobo 閱讀器的章節 iframe 各自開關翻譯時，圖示不該跟著跳
+    await dispatch(MSG_UPDATE_ICON, true, { tab: { id: 7 }, frameId: 3 });
+    await dispatch(MSG_UPDATE_ICON, false, { tab: { id: 7 }, frameId: 12 });
+
+    expect(browser.action.setIcon).not.toHaveBeenCalled();
+  });
+
+  test("a prerendered page's main frame still updates the icon after activation", async () => {
+    // Chrome 預先轉譯（網址列預測、搜尋結果的 speculation rules）的頁面，
+    // 主 frame 的 frameId 不是 0、啟用後也不變；網址與分頁相同就是這個分頁的主 frame
+    const url = "https://example.com/article";
+    await dispatch(MSG_UPDATE_ICON, true, {
+      tab: { id: 7, url },
+      frameId: 9,
+      url,
+    });
+
+    expect(browser.action.setIcon).toHaveBeenCalledTimes(1);
+    expect(iconTabOf()).toBe(7);
+  });
+
+  test.each([
+    ["a srcdoc chapter", "about:srcdoc"],
+    ["an about:blank frame", "about:blank"],
+    ["a blob chapter", "blob:https://readnow.kobo.com/1234"],
+    ["a cross-origin embed", "https://embed.example.net/widget"],
+  ])(
+    "%s with a non-zero frame id leaves the icon alone",
+    async (_label, url) => {
+      await dispatch(MSG_UPDATE_ICON, true, {
+        tab: { id: 7, url: "https://readnow.kobo.com/book" },
+        frameId: 3,
+        url,
+      });
+
+      expect(browser.action.setIcon).not.toHaveBeenCalled();
+    }
+  );
+
+  test("a frame and a tab that both lack a url are not treated as the same page", async () => {
+    await dispatch(MSG_UPDATE_ICON, true, {
+      tab: { id: 7, url: "" },
+      frameId: 3,
+      url: "",
+    });
+    await dispatch(MSG_UPDATE_ICON, true, { tab: { id: 7 }, frameId: 4 });
+
+    expect(browser.action.setIcon).not.toHaveBeenCalled();
+  });
+});
+
+describe("a new iframe asks for the top frame's on/off state", () => {
+  const CHAPTER_FRAME = { tab: { id: 7 }, frameId: 5 };
+  // 頂層 frame 回覆 GETRULE 時會帶上整份設定，裡面有 API 金鑰
+  const TOP_REPLY = {
+    rule: { transOpen: "true", apiSlug: "openai", selector: "p" },
+    setting: { transApis: [{ key: "sk-test-top-frame-secret" }] },
+  };
+
+  beforeEach(() => {
+    browser.tabs.sendMessage.mockResolvedValue(TOP_REPLY);
+  });
+
+  test("asks frame 0 of the sender's tab for its rule", async () => {
+    await dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME);
+
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(1);
+    expect(browser.tabs.sendMessage).toHaveBeenCalledWith(
+      7,
+      { action: MSG_TRANS_GETRULE },
+      { frameId: 0 }
+    );
+  });
+
+  test("🔒 returns only the on/off flag, never the settings with keys", async () => {
+    const state = await dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME);
+
+    expect(state).toEqual({ transOpen: "true" });
+    expect(Object.keys(state)).toEqual(["transOpen"]);
+    expect(JSON.stringify(state)).not.toContain("sk-test");
+  });
+
+  test("🔒 also forwards the translation-only flag, and nothing else", async () => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { ...TOP_REPLY.rule, transOnly: "true", apiKey: "sk-test-rule" },
+      setting: TOP_REPLY.setting,
+      apiKey: "sk-test-reply",
+    });
+
+    const state = await dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME);
+
+    expect(state).toEqual({ transOpen: "true", transOnly: "true" });
+    expect(Object.keys(state).sort()).toEqual(["transOnly", "transOpen"]);
+    expect(JSON.stringify(state)).not.toContain("sk-test");
+  });
+
+  test("forwards a bilingual (transOnly false) flag too", async () => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { transOpen: "true", transOnly: "false" },
+      setting: {},
+    });
+
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME)
+    ).resolves.toEqual({ transOpen: "true", transOnly: "false" });
+  });
+
+  test.each([
+    ["a number", 1],
+    ["a boolean", true],
+    ["another string", "yes"],
+    ["an inherit value", "*"],
+    ["an object", { toString: () => "true" }],
+    ["null", null],
+  ])(
+    "🔒 drops an invalid translation-only flag (%s)",
+    async (_label, transOnly) => {
+      browser.tabs.sendMessage.mockResolvedValue({
+        rule: { transOpen: "true", transOnly },
+        setting: TOP_REPLY.setting,
+      });
+
+      const state = await dispatch(
+        MSG_TRANS_TOP_STATE,
+        undefined,
+        CHAPTER_FRAME
+      );
+
+      expect(state).toEqual({ transOpen: "true" });
+      expect(Object.keys(state)).toEqual(["transOpen"]);
+    }
+  );
+
+  test("a valid translation-only flag alone is not enough without an on/off flag", async () => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { transOnly: "true" },
+      setting: {},
+    });
+
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME)
+    ).resolves.toBeNull();
+  });
+
+  test("passes an off state through as well", async () => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { transOpen: "false" },
+      setting: {},
+    });
+
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME)
+    ).resolves.toEqual({ transOpen: "false" });
+  });
+
+  test.each([
+    ["no reply", undefined],
+    ["no rule", { setting: {} }],
+    ["an inherit value", { rule: { transOpen: "*" } }],
+    ["a boolean", { rule: { transOpen: true } }],
+  ])("returns null for %s", async (_label, reply) => {
+    browser.tabs.sendMessage.mockResolvedValue(reply);
+
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME)
+    ).resolves.toBeNull();
+  });
+
+  test("returns null when the top frame cannot be reached", async () => {
+    browser.tabs.sendMessage.mockRejectedValue(
+      new Error("Could not establish connection. Receiving end does not exist.")
+    );
+
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME)
+    ).resolves.toBeNull();
+  });
+
+  test("an iframe of a page still being prerendered does not copy the page on screen", async () => {
+    // 預先轉譯中的頁面與目前顯示的頁面同一個分頁，frame 0 是目前顯示的那一頁，不是它自己的頂層
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, {
+        ...CHAPTER_FRAME,
+        documentLifecycle: "prerender",
+      })
+    ).resolves.toBeNull();
+    expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+
+  test("an iframe of an active page still asks", async () => {
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, {
+        ...CHAPTER_FRAME,
+        documentLifecycle: "active",
+      })
+    ).resolves.toEqual({ transOpen: "true" });
+  });
+
+  test.each([
+    ["the top frame itself", { tab: { id: 7 }, frameId: 0 }],
+    ["a sender without a frame id", { tab: { id: 7 } }],
+    ["an extension page without a tab", { id: "ext", frameId: 5 }],
+    ["a tab id of TAB_ID_NONE", { tab: { id: -1 }, frameId: 5 }],
+    ["a missing sender", undefined],
+  ])("ignores %s", async (_label, sender) => {
+    await expect(
+      mockListeners.onMessage({ action: MSG_TRANS_TOP_STATE }, sender)
+    ).resolves.toBeNull();
+    expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
   });
 });

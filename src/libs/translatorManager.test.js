@@ -421,10 +421,10 @@ describe("TranslatorManager SPA lifecycle", () => {
     }
   );
 
-  test("userscript mode keeps its window message channel and removes it on stop", () => {
+  test("a userscript iframe keeps its window message channel and removes it on stop", () => {
     const addListener = jest.spyOn(window, "addEventListener");
     const removeListener = jest.spyOn(window, "removeEventListener");
-    const manager = createManager({ isUserscript: true });
+    const manager = createManager({ isUserscript: true, isIframe: true });
     manager.start();
 
     const messageCall = addListener.mock.calls.find(
@@ -437,6 +437,30 @@ describe("TranslatorManager SPA lifecycle", () => {
 
     expect(removeListener).toHaveBeenCalledWith("message", messageCall[1]);
   });
+
+  test.each([
+    ["the top frame", {}],
+    ["transbox-only mode", { transboxOnly: true }],
+  ])(
+    "a userscript page in %s registers no window message listener at all",
+    (_label, options) => {
+      const addListener = jest.spyOn(window, "addEventListener");
+      const removeListener = jest.spyOn(window, "removeEventListener");
+      const manager = createManager({ isUserscript: true, ...options });
+      manager.start();
+
+      const addedTypes = addListener.mock.calls.map(([type]) => type);
+      expect(addedTypes).not.toContain("message");
+      expect(addedTypes).not.toContain("cocogo_translator");
+      expect(browser.runtime.onMessage.addListener).not.toHaveBeenCalled();
+
+      manager.stop();
+
+      const removedTypes = removeListener.mock.calls.map(([type]) => type);
+      expect(removedTypes).not.toContain("message");
+      expect(browser.runtime.onMessage.removeListener).not.toHaveBeenCalled();
+    }
+  );
 
   test("an iframe's runtime listener is removed on stop", () => {
     const manager = createManager({ isIframe: true });

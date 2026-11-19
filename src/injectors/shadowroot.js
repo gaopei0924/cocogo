@@ -2,8 +2,11 @@
  * Shadow DOM 创建拦截器
  * 用于重写原生的 Element.prototype.attachShadow 方法，以便在页面上动态创建 Shadow Root 时，
  * 能够实时捕获并向扩展主线程发送通知，启动翻译节点的重新扫描与样式表挂载。
+ *
+ * ⚠️ 注入器以 toString 序列化送進頁面，不可帶 istanbul 計數器（否則 --coverage 時
+ *    頁面腳本會 ReferenceError），所以函式前標了 istanbul ignore next，不要拿掉。
  */
-export const shadowRootInjector = () => {
+export const shadowRootInjector = /* istanbul ignore next */ () => {
   try {
     const orig = Element.prototype.attachShadow;
     Element.prototype.attachShadow = function (...args) {

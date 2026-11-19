@@ -1,11 +1,67 @@
 import { DEFAULT_FETCH_INTERVAL, DEFAULT_FETCH_LIMIT } from "../config";
 import { kissLog } from "./log";
+import { parseHttpError } from "./httpError";
+
+// 金鑰錯、權限不足、請求格式錯、模型不存在：再送幾次結果都一樣，只會多花錢、晚兩秒才看到錯誤
+// 402（Payment Required）：OpenRouter、DeepSeek 等餘額用完時回這個，儲值前重送幾次都一樣
+const NO_RETRY_STATUSES = new Set([400, 401, 402, 403, 404, 422]);
+
+// 🔒 取消是最終決定，不能重試：內容腳本裡 fnPolyfill 會把請求交給背景代發，
+// 每次重試都是一筆真的（付費的）API 請求，而呼叫端早就拿到取消、不會再讀結果
+const isAbortError = (err) => err?.name === "AbortError";
+
+const createAbortError = (message = "The operation was aborted.") =>
+  new DOMException(message, "AbortError");
+
+// 服務商限流（429）或暫時過載（503；Anthropic 用 529）：要等久一點，而且整個請求池一起等，
+// 否則其他排隊的批次照樣連發，限流只會更久
+const RATE_LIMIT_STATUSES = new Set([429, 503, 529]);
+const RATE_LIMIT_MAX_RETRY = 3; // 限流時多給一次重試
+const RATE_LIMIT_BASE_DELAY = 2000; // 沒有 Retry-After 時依序等 2、4、8 秒；最後一次失敗後也只再等 8 秒
+const RATE_LIMIT_MIN_DELAY = 1000;
+const RATE_LIMIT_MAX_DELAY = 60000;
+
+// OpenAI（與照它格式回錯誤的相容服務）額度用完時也回 429，但等多久都不會恢復：
+// 當成金鑰錯誤那類，不重試、也不讓整個請求池冷卻，錯誤才會馬上出現
+const QUOTA_EXHAUSTED_CODE = "insufficient_quota";
+
+const isQuotaExhausted = (detail) => {
+  const apiError = detail?.response?.error;
+  return (
+    apiError?.code === QUOTA_EXHAUSTED_CODE ||
+    apiError?.type === QUOTA_EXHAUSTED_CODE
+  );
+};
+
+// 重送幾次結果都一樣的 HTTP 錯誤
+const isHopelessHttpError = (detail) =>
+  NO_RETRY_STATUSES.has(detail?.status) || isQuotaExhausted(detail);
+
+/**
+ * 限流錯誤要冷卻多久：照 Retry-After，沒有就指數退避，限制在 1 到 60 秒之間。
+ * @param {*} err - 請求層丟出的錯誤
+ * @param {number} retry - 這個任務已經重試幾次
+ * @returns {number} 冷卻毫秒數；不是限流錯誤時為 0
+ */
+const getRateLimitDelay = (err, retry) => {
+  const detail = parseHttpError(err);
+  if (!RATE_LIMIT_STATUSES.has(detail?.status) || isQuotaExhausted(detail)) {
+    return 0;
+  }
+  // 退避的次方以最後一次重試為上限：任務放棄時，請求池不會比最後一段退避等得更久
+  const backoffStep = Math.min(retry, RATE_LIMIT_MAX_RETRY - 1);
+  const wait =
+    detail.retryAfter !== undefined
+      ? detail.retryAfter * 1000
+      : RATE_LIMIT_BASE_DELAY * 2 ** backoffStep;
+  return Math.min(RATE_LIMIT_MAX_DELAY, Math.max(RATE_LIMIT_MIN_DELAY, wait));
+};
 
 /**
  * 任务池（TaskPool）
  * 用于控制异步任务（如网络请求）的并发数、最小执行间隔和重试机制，防止请求过于密集被翻译服务封禁。
  */
-class TaskPool {
+export class TaskPool {
   #pool = []; // 待执行的任务队列
 
   #maxRetry = 2; // 最大重试次数
@@ -16,6 +72,9 @@ class TaskPool {
   #currentConcurrent = 0; // 当前正在执行的任务数
   #lastExecutionTime = 0; // 上一个任务的启动时间戳，用于计算延迟
   #schedulerTimer = null; // 用于调度下一个任务的延迟定时器
+  #retrying = new Set(); // 失敗後正在等重試計時器的任務；clear() 要一起取消
+  #generation = 0; // 每次 clear() 加一；清空前就在執行的任務失敗時不再重試
+  #pausedUntil = 0; // 限流冷卻結束的時間戳；在這之前不啟動任何任務
 
   /**
    * 构造函数
@@ -50,15 +109,27 @@ class TaskPool {
 
     const now = Date.now();
     const timeSinceLast = now - this.#lastExecutionTime;
-    // 计算距离上一次任务启动是否已满足最小间隔，如果不满足则计算所需延迟
-    const delay = Math.max(0, this.#interval - timeSinceLast);
+    // 计算距离上一次任务启动是否已满足最小间隔，如果不满足则计算所需延迟；限流冷卻期間也要等
+    const delay = Math.max(
+      0,
+      this.#interval - timeSinceLast,
+      this.#pausedUntil - now
+    );
 
     this.#schedulerTimer = setTimeout(() => {
       this.#schedulerTimer = null;
+      // 排程之後才遇到限流：冷卻還沒結束就先不啟動任務，等冷卻結束再排
+      if (Date.now() < this.#pausedUntil) {
+        this.#scheduleNext();
+        return;
+      }
       // 在定时器触发后，重新检查并发限制和队列状态
       if (this.#currentConcurrent < this.#limit && this.#pool.length > 0) {
         const task = this.#pool.shift();
-        if (task) {
+        if (task?.args?.opts?.signal?.aborted) {
+          // 🔒 排隊（或等重試）期間就被取消的任務直接結束，不再送出請求
+          task.reject(createAbortError());
+        } else if (task) {
           this.#lastExecutionTime = Date.now();
           this.#execute(task);
         }
@@ -77,30 +148,72 @@ class TaskPool {
    */
   async #execute(task) {
     this.#currentConcurrent++;
-    const { fn, args, resolve, reject, retry } = task;
+    const { fn, args } = task;
+    const generation = this.#generation;
 
     try {
       // 执行传入的异步任务函数
       const res = await fn(args);
-      resolve(res);
+      task.resolve(res);
     } catch (err) {
       kissLog("task pool", err);
-      // 如果发生异常且重试次数未达到上限，则安排延迟重试
-      if (retry < this.#maxRetry) {
-        setTimeout(() => {
-          // 将重试的任务重新放入队列头部，以保证重试任务优先被执行
-          this.#pool.unshift({ ...task, retry: retry + 1 });
-          this.#scheduleNext();
-        }, this.#retryInterval);
-      } else {
-        // 达到最大重试次数后，抛出错误并拒绝 Promise
-        reject(err);
-      }
+      this.#retryOrReject(task, err, generation);
     } finally {
       // 任务结束，并发数递减，触发下一次调度
       this.#currentConcurrent--;
       this.#scheduleNext();
     }
+  }
+
+  /**
+   * 決定失敗的任務要不要重試。
+   * 取消（AbortError）、執行期間請求池被清空、或重送也不會成功的 HTTP 錯誤（含額度用完的 429），直接拒絕；
+   * 限流錯誤先讓整個請求池冷卻，再依冷卻時間重試（最多 3 次）；
+   * 其他錯誤（網路錯誤、逾時、5xx）照舊延遲重試，等待中的任務記在 #retrying，clear() 才找得到。
+   * @param {object} task - 任務物件
+   * @param {*} err - 這次執行丟出的錯誤
+   * @param {number} generation - 任務開始執行時的 clear() 次數
+   */
+  #retryOrReject(task, err, generation) {
+    const { retry } = task;
+    // 不論這個任務還重不重試，限流都要讓整個請求池先冷卻
+    const rateLimitDelay = this.noteRateLimit(err, retry);
+    const maxRetry = rateLimitDelay ? RATE_LIMIT_MAX_RETRY : this.#maxRetry;
+    if (
+      isAbortError(err) ||
+      generation !== this.#generation ||
+      isHopelessHttpError(parseHttpError(err)) ||
+      task.settled ||
+      retry >= maxRetry
+    ) {
+      // 已達重試上限，或不該重試時，直接拒絕
+      task.reject(err);
+      return;
+    }
+
+    this.#retrying.add(task);
+    task.retryTimer = setTimeout(() => {
+      this.#retrying.delete(task);
+      if (task.settled) return;
+      // 将重试的任务重新放入队列头部，以保证重试任务优先被执行
+      task.retry = retry + 1;
+      this.#pool.unshift(task);
+      this.#scheduleNext();
+    }, rateLimitDelay || this.#retryInterval);
+  }
+
+  /**
+   * 遇到限流錯誤時，讓整個請求池暫停到冷卻結束：排隊中的任務都要等，不只出錯的那一個。
+   * @param {*} err - 請求層丟出的錯誤
+   * @param {number} [retry=0] - 這個任務已經重試幾次（決定沒有 Retry-After 時的退避時間）
+   * @returns {number} 冷卻毫秒數；不是限流錯誤時為 0
+   */
+  noteRateLimit(err, retry = 0) {
+    const delay = getRateLimitDelay(err, retry);
+    if (delay > 0) {
+      this.#pausedUntil = Math.max(this.#pausedUntil, Date.now() + delay);
+    }
+    return delay;
   }
 
   /**
@@ -111,7 +224,18 @@ class TaskPool {
    */
   push(fn, args) {
     return new Promise((resolve, reject) => {
-      this.#pool.push({ fn, args, resolve, reject, retry: 0 });
+      const task = { fn, args, retry: 0, settled: false, retryTimer: null };
+      // 只結算一次：結算時一併取消重試計時器，已結束的任務不會再被排回佇列
+      const settle = (callback, value) => {
+        if (task.settled) return;
+        task.settled = true;
+        clearTimeout(task.retryTimer);
+        this.#retrying.delete(task);
+        callback(value);
+      };
+      task.resolve = (value) => settle(resolve, value);
+      task.reject = (error) => settle(reject, error);
+      this.#pool.push(task);
       this.#scheduleNext();
     });
   }
@@ -134,19 +258,22 @@ class TaskPool {
 
   /**
    * 清空任务池
-   * // REVIEW: 定时器未清理风险。如果有些任务在 catch 块中，已经处于 setTimeout 延迟重试阶段（重试定时器还未触发），
-   * // 此时调用 clear()，由于这些任务还没有被放回 #pool 队列中，所以 clear() 无法将它们 reject 并清理。
-   * // 当 #retryInterval 延迟到期后，setTimeout 回调仍会触发并把任务 unshift 进 #pool，然后重新触发调度启动，
-   * // 这会导致已经被 clear 清理的请求池重新产生残留的“僵尸重试任务”继续运行。
+   * 🔒 排隊中與等重試的任務都要拒絕，並取消重試計時器；否則關掉翻譯（或重新掃描）一秒後，
+   * 等重試的請求又會被排回佇列送出（殭屍重試）。用 AbortError 拒絕，呼叫端會當成取消、不顯示錯誤。
+   * 清空時正在執行的任務照常結束，但失敗後不再重試。
+   * 限流冷卻（#pausedUntil）刻意保留：限流是服務商那端的狀態，不會因為關掉再打開翻譯就解除，
+   * 馬上重送只會再吃一次 429；冷卻最多 60 秒。
    */
   clear() {
-    // 拒绝队列中所有等待执行的任务
-    for (const task of this.#pool) {
-      task.reject("the task pool was cleared");
+    this.#generation++;
+    // 拒絕佇列中與等重試的所有任務（settle 會順便清掉重試計時器）
+    for (const task of [...this.#pool, ...this.#retrying]) {
+      task.reject(createAbortError("The task pool was cleared."));
     }
 
     // 清空任务队列
     this.#pool.length = 0;
+    this.#retrying.clear();
     // 取消挂起的调度定时器
     if (this.#schedulerTimer) {
       clearTimeout(this.#schedulerTimer);
@@ -172,7 +299,8 @@ export const getFetchPool = (interval, limit) => {
       interval ?? DEFAULT_FETCH_INTERVAL,
       limit ?? DEFAULT_FETCH_LIMIT
     );
-  } else if (interval && limit) {
+  } else if (interval >= 0 && limit >= 1) {
+    // 間隔 0 是設定頁允許的值，不能被當成「沒給」而略過更新
     updateFetchPool(interval, limit);
   }
   return fetchPool;
@@ -186,6 +314,14 @@ export const getFetchPool = (interval, limit) => {
 export const updateFetchPool = (interval, limit) => {
   fetchPool?.update(interval, limit);
 };
+
+/**
+ * 串流請求遇到限流時，讓全域請求池冷卻。串流任務自己接住錯誤、不經過請求池的重試，
+ * 不在這裡記下來的話，上層改用非串流重送時會馬上又打一次。
+ * @param {*} err - 請求層丟出的錯誤
+ * @returns {number} 冷卻毫秒數；不是限流錯誤或請求池還沒建立時為 0
+ */
+export const noteRateLimit = (err) => fetchPool?.noteRateLimit(err) ?? 0;
 
 /**
  * 清空全局请求池中的所有任务

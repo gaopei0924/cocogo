@@ -2,8 +2,11 @@
  * XMLHttpRequest 拦截注入器
  * 主要用于重写原生的 XMLHttpRequest.prototype.open，拦截页面中的特定请求（例如 YouTube 的 `timedtext` 歌词/字幕接口）。
  * 拦截成功后，它会监听加载事件，并通过安全信道将字幕原始响应文本派发给上层 Content Script，以实现视频/音频双语字幕渲染。
+ *
+ * ⚠️ 注入器以 toString 序列化送進頁面，不可帶 istanbul 計數器（否則 --coverage 時
+ *    頁面腳本會 ReferenceError），所以函式前標了 istanbul ignore next，不要拿掉。
  */
-export const XMLHttpRequestInjector = () => {
+export const XMLHttpRequestInjector = /* istanbul ignore next */ () => {
   try {
     const originalOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function (...args) {

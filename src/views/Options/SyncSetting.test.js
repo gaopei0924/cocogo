@@ -30,12 +30,23 @@ jest.mock("../../hooks/Setting", () => ({
 jest.mock("../../libs/sync", () => ({
   changeSyncEncryptKey: jest.fn(),
   syncSettingAndRules: jest.fn(),
+  // 與 libs/sync.js 匯出的值相同
+  SYNC_ERR_REMOTE_PLAINTEXT: "SYNC_REMOTE_PLAINTEXT",
 }));
 
 // config 會讀取 LogLevel，替身要一併提供
 jest.mock("../../libs/log", () => ({
   kissLog: jest.fn(),
   LogLevel: { INFO: { value: 1 } },
+}));
+
+// Cocogo Sync 說明頁網址來自 .env；用 getter 讓測試自己決定有沒有設定
+let mockSyncHelpUrl = "";
+jest.mock("../../config", () => ({
+  ...jest.requireActual("../../config"),
+  get URL_KISS_WORKER() {
+    return mockSyncHelpUrl;
+  },
 }));
 
 const { webcrypto } = require("crypto");
@@ -413,5 +424,133 @@ describe("SyncSetting share string replacing an existing sync connection", () =>
     const text = confirmDialog().textContent;
     expect(text).toContain(`${longUrl.slice(0, 200)}…`);
     expect(text).not.toContain(longUrl);
+  });
+});
+
+describe("SyncSetting Cocogo Sync help link", () => {
+  const helpLink = () =>
+    [...container.querySelectorAll("a")].find(
+      (link) => link.textContent === "about_sync_api"
+    );
+
+  afterEach(() => {
+    mockSyncHelpUrl = "";
+  });
+
+  test("shows no help link when no help page is configured", () => {
+    mockSync = { ...EMPTY_SYNC, syncMeta: {} };
+    renderSync();
+
+    // 沒有說明頁時不顯示連結，不再連到不存在的 cocogo-rules#cocogo-sync
+    expect(helpLink()).toBeUndefined();
+  });
+
+  test("links to the configured help page for Cocogo Sync", () => {
+    mockSyncHelpUrl = "https://example.com/cocogo-sync-help";
+    mockSync = { ...EMPTY_SYNC, syncMeta: {} };
+    renderSync();
+
+    expect(helpLink().getAttribute("href")).toBe(
+      "https://example.com/cocogo-sync-help"
+    );
+  });
+
+  test("shows no Cocogo Sync help link for WebDAV", () => {
+    mockSyncHelpUrl = "https://example.com/cocogo-sync-help";
+    renderSync();
+
+    expect(helpLink()).toBeUndefined();
+  });
+});
+
+describe("SyncSetting sync error messages", () => {
+  const {
+    syncSettingAndRules,
+    SYNC_ERR_REMOTE_PLAINTEXT,
+  } = require("../../libs/sync");
+
+  afterEach(() => {
+    syncSettingAndRules.mockReset();
+  });
+
+  const syncNow = async () => {
+    await click(buttonByText(container, "sync_now"));
+    await waitFor(() => expect(mockAlert.error).toHaveBeenCalledTimes(1));
+  };
+
+  const plaintextError = () => {
+    const err = new Error("remote sync data is not encrypted; ignored");
+    err.code = SYNC_ERR_REMOTE_PLAINTEXT;
+    return err;
+  };
+
+  // 頁面上常駐的處理說明（不是 5 秒就消失的全域提示）
+  const plaintextHelp = () =>
+    [...container.querySelectorAll('[role="alert"]')].find((el) =>
+      el.textContent.includes("sync_remote_plaintext_error")
+    );
+
+  test("an unencrypted remote sync file explains what to do on the page instead of the raw English error", async () => {
+    syncSettingAndRules.mockRejectedValue(plaintextError());
+    renderSync();
+
+    await syncNow();
+
+    // 說明很長：全域提示只說同步失敗，處理方式留在頁面上讓人慢慢看
+    expect(mockAlert.error).toHaveBeenCalledWith("sync_failed");
+    expect(plaintextHelp()).toBeDefined();
+    expect(document.body.textContent).not.toContain(
+      "remote sync data is not encrypted"
+    );
+    expect(mockAlert.success).not.toHaveBeenCalled();
+  });
+
+  test("the explanation stays until it is closed", async () => {
+    syncSettingAndRules.mockRejectedValue(plaintextError());
+    renderSync();
+    await syncNow();
+
+    await click(plaintextHelp().querySelector('button[aria-label="close"]'));
+
+    expect(plaintextHelp()).toBeUndefined();
+  });
+
+  test("the next successful sync clears the explanation", async () => {
+    syncSettingAndRules
+      .mockRejectedValueOnce(plaintextError())
+      .mockResolvedValueOnce(undefined);
+    renderSync();
+    await syncNow();
+    expect(plaintextHelp()).toBeDefined();
+
+    await click(buttonByText(container, "sync_now"));
+    await waitFor(() =>
+      expect(mockAlert.success).toHaveBeenCalledWith("sync_success")
+    );
+
+    expect(plaintextHelp()).toBeUndefined();
+  });
+
+  test("other sync errors keep today's message with the detail", async () => {
+    syncSettingAndRules.mockRejectedValue(new Error("network down"));
+    renderSync();
+
+    await syncNow();
+
+    expect(mockAlert.error).toHaveBeenCalledWith("sync_failed: network down");
+    expect(plaintextHelp()).toBeUndefined();
+  });
+
+  test("an HTTP error still shows its status", async () => {
+    syncSettingAndRules.mockRejectedValue(
+      new Error(JSON.stringify({ status: 401, statusText: "Unauthorized" }))
+    );
+    renderSync();
+
+    await syncNow();
+
+    expect(mockAlert.error).toHaveBeenCalledWith(
+      "sync_failed: HTTP 401 Unauthorized"
+    );
   });
 });

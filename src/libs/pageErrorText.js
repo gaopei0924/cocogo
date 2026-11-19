@@ -16,6 +16,7 @@ import {
   redactUrl,
 } from "./httpError";
 import { DEFAULT_UI_LANG } from "./uiLanguage";
+import { isContextInvalidatedError } from "./extContext";
 
 // 文字裡的網址（含 chrome-extension:// 之類），遇到空白或引號就結束。
 // scheme 限定 32 字以內：不限長度時，一長串「a.a.a.」這類沒有 :// 的文字會讓每個起點都掃到底，
@@ -97,6 +98,11 @@ const formatPlainLines = (error, i18n, secrets) => {
 };
 
 const pageErrorLines = (error, i18n, secrets) => {
+  // 擴充功能重新載入或更新後，舊分頁的翻譯一定失敗，重試也沒用；
+  // 與其顯示英文原文「Extension context invalidated.」，直接請讀者重新整理分頁
+  if (isContextInvalidatedError(error)) {
+    return [i18n("popup_unavailable_not_ready_desc")];
+  }
   if (error?.name === MODEL_UNAVAILABLE_ERROR && error.message) {
     return [toOneLine(error.message)];
   }

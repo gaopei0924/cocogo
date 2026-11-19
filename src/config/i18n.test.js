@@ -33,3 +33,28 @@ describe("newI18n", () => {
     expect(newI18n("zh_TW")("__no_such_key__", "備用")).toBe("備用");
   });
 });
+
+// 文案裡不該出現 i18n 鍵名。上游把 simple_context_menus 的英文寫成
+// "Simple_context_menus Context Menus"，英文介面的右鍵選單選項就直接顯示出鍵名
+describe("I18N texts", () => {
+  test("no text contains an i18n key name", () => {
+    const keys = new Set(Object.keys(I18N).map((key) => key.toLowerCase()));
+    const leaks = [];
+    Object.entries(I18N).forEach(([key, texts]) => {
+      Object.entries(texts).forEach(([lang, text]) => {
+        if (typeof text !== "string") return;
+        const tokens = text.match(/[A-Za-z]+(?:_[A-Za-z0-9]+)+/g) || [];
+        tokens.forEach((token) => {
+          if (keys.has(token.toLowerCase())) {
+            leaks.push(`${key}.${lang}: ${token}`);
+          }
+        });
+      });
+    });
+    expect(leaks).toEqual([]);
+  });
+
+  test("the compact context menu option has a readable English name", () => {
+    expect(newI18n("en")("simple_context_menus")).toBe("Simple Context Menus");
+  });
+});

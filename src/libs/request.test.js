@@ -208,3 +208,57 @@ describe("fetchGM", () => {
     });
   });
 });
+
+describe("fnPolyfill in a content script", () => {
+  const loadContentRequest = (sendBgMsg) => {
+    jest.resetModules();
+    jest.doMock("./client", () => ({ isExt: true, isGm: false }));
+    jest.doMock("./browser", () => ({ isBg: () => false }));
+    jest.doMock("./msg", () => ({ sendBgMsg }));
+    jest.doMock("./storage", () => ({
+      getSettingWithDefault: () => Promise.resolve({ httpTimeout: 1000 }),
+    }));
+    jest.doMock("../config", () => ({
+      CLIENT_EXTS: [],
+      DEFAULT_HTTP_TIMEOUT: 30,
+      MSG_FETCH: "kiss_fetch",
+    }));
+    jest.doMock("./log", () => ({ kissLog: () => {} }));
+    return require("./request");
+  };
+
+  // 🔒 sendMessage 送出後就撤不回：已取消的請求若照送，背景會白打一次付費 API
+  test("does not send an already cancelled request to the background", async () => {
+    const sendBgMsg = jest.fn(() => Promise.resolve({ ok: true }));
+    const { fnPolyfill } = loadContentRequest(sendBgMsg);
+    const controller = new AbortController();
+    controller.abort();
+
+    const error = await fnPolyfill({
+      fn: jest.fn(),
+      input: "https://api.example.test/v1",
+      opts: { signal: controller.signal },
+    }).catch((err) => err);
+
+    expect(error.name).toBe("AbortError");
+    expect(sendBgMsg).not.toHaveBeenCalled();
+  });
+
+  test("sends a live request to the background without the signal", async () => {
+    const sendBgMsg = jest.fn(() => Promise.resolve({ ok: true }));
+    const { fnPolyfill } = loadContentRequest(sendBgMsg);
+    const controller = new AbortController();
+
+    await expect(
+      fnPolyfill({
+        fn: jest.fn(),
+        input: "https://api.example.test/v1",
+        opts: { signal: controller.signal },
+      })
+    ).resolves.toEqual({ ok: true });
+
+    expect(sendBgMsg).toHaveBeenCalledTimes(1);
+    expect(sendBgMsg.mock.calls[0][0]).toBe("kiss_fetch");
+    expect(sendBgMsg.mock.calls[0][1].opts.signal).toBeUndefined();
+  });
+});

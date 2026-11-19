@@ -214,3 +214,129 @@ describe("劃詞翻譯按鈕", () => {
     act(() => root.unmount());
   });
 });
+
+// 懸停觸發模式：選完字移開滑鼠時常會掃過按鈕，要停留 300ms 才算要翻譯
+describe("劃詞翻譯按鈕的懸停觸發", () => {
+  const mouse = (el, type, init = {}, { trusted = true } = {}) => {
+    const event = new MouseEvent(type, { bubbles: true, ...init });
+    act(() => {
+      el.dispatchEvent(trusted ? realEvent(event) : event);
+    });
+  };
+  const advance = (ms) =>
+    act(() => {
+      jest.advanceTimersByTime(ms);
+    });
+  const renderHoverBtn = () => renderBtn({ btnEvent: "onMouseOver" });
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.runOnlyPendingTimers();
+    jest.useRealTimers();
+    document.body.innerHTML = "";
+  });
+
+  test("停留滿 300ms 才觸發一次", () => {
+    const { button, onTrigger, root } = renderHoverBtn();
+
+    mouse(button, "mouseover");
+    advance(299);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    advance(1);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    advance(1000);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+  });
+
+  test("不到 300ms 就移開不會觸發", () => {
+    const { button, onTrigger, root } = renderHoverBtn();
+
+    mouse(button, "mouseover");
+    advance(200);
+    mouse(button, "mouseout", { relatedTarget: document.body });
+    advance(1000);
+
+    expect(onTrigger).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  test("移到按鈕裡的圖示不算移開，也不會重新計時", () => {
+    const { button, onTrigger, root } = renderHoverBtn();
+    const svg = button.querySelector("svg");
+
+    mouse(button, "mouseover");
+    advance(200);
+    mouse(button, "mouseout", { relatedTarget: svg });
+    mouse(svg, "mouseover", { relatedTarget: button });
+    advance(100);
+
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+  });
+
+  test("移開後再移回來，從頭計時", () => {
+    const { button, onTrigger, root } = renderHoverBtn();
+
+    mouse(button, "mouseover");
+    advance(200);
+    mouse(button, "mouseout", { relatedTarget: document.body });
+    mouse(button, "mouseover", { relatedTarget: document.body });
+    advance(299);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    advance(1);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+  });
+
+  test("🔒 網頁偽造的懸停不會開始計時", () => {
+    const { button, onTrigger, root } = renderHoverBtn();
+
+    mouse(button, "mouseover", {}, { trusted: false });
+    advance(1000);
+
+    expect(onTrigger).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  test("等待中按鈕被收起（卸載）就不會觸發", () => {
+    const { button, onTrigger, root } = renderHoverBtn();
+
+    mouse(button, "mouseover");
+    advance(200);
+    act(() => root.unmount());
+    advance(1000);
+
+    expect(onTrigger).not.toHaveBeenCalled();
+  });
+
+  test("用 Tab 移到按鈕後按 Enter 仍立即觸發", () => {
+    const { button, onTrigger, root } = renderHoverBtn();
+
+    tabTo(button);
+    key(button, "Enter");
+
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+  });
+
+  test.each([
+    ["onMouseUp", () => new MouseEvent("mouseup", { bubbles: true })],
+    ["onTouchEnd", () => new Event("touchend", { bubbles: true })],
+  ])("%s 模式仍立即觸發", (btnEvent, makeEvent) => {
+    const { button, onTrigger, root } = renderBtn({ btnEvent });
+
+    act(() => {
+      button.dispatchEvent(realEvent(makeEvent()));
+    });
+
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+  });
+});

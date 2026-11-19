@@ -223,6 +223,35 @@ const RULES_MAP = {
 // 只有這一組會在讀取預設訂閱源時由 libs/subRules.js 的 withBuiltinRules 補進去；
 // 上面 RULES_MAP 的上游規則遠端都有，補本機副本只會讓遠端刪掉或改名的規則又跑回來。
 const COCOGO_ONLY_RULES_MAP = {
+  // === Kobo 網頁閱讀器（readnow.kobo.com）===
+  // 書的內文在閱讀器外殼裡的章節 iframe，iframe 的網址是 blob:（見下面的查證紀錄）。
+  // 章節 frame 比對規則時改用嵌入它的頁面網址（見 libs/frameHref.js），
+  // 所以這條規則會同時套到外殼與每一章的內文。
+  // 必須排在下面的 *.kobo.com 規則前面：findMatchingRule 取第一條比對到的規則。
+  // 不固定 selector、不關 autoScan：沿用全域的自動掃描，章節裡用 div 排的段落、
+  //   包在 <header> 裡的章節標題才不會漏翻（下面那條 POC 規則只翻固定標籤，並忽略 header）。
+  // ignoreSelector 用 + 追加，保留全域忽略清單；#root 是閱讀器外殼的根節點，忽略後只翻章節內文。
+  // apiSlug / toLang / transOpen 未列出 → 繼承全域；選用 ON / OFF 訂閱源時 transOpen 會被設成 "true" / "false"。
+  // 查證紀錄（2026-11-19）：沒有登入、沒有開書，只讀 https://readnow.kobo.com/ 的外殼頁面
+  //   與它載入的 JS／CSS（頁面標題「Kobo Reader v1.16.2」）。
+  //   - <body> 底下是 div#root 與 div#splash-screen，外殼掛在 #root 底下。
+  //   - 每一章是 .ReadingOrderView 裡的 div.ReadingItem，內含一個
+  //     sandbox="allow-same-origin allow-scripts"、scrolling="no" 的 iframe（與外殼同源）。
+  //   - 章節不是 srcdoc：閱讀器先放進空的 iframe，再設定 src。內容經閱讀器處理過（解密、轉換）時
+  //     包成 Blob，src 是 blob: 網址；程式也留了直接拿章節網址當 src 的路徑。
+  //     Blob 的型別用書裡登記的型別，沒有才用 text/html；EPUB 內文是 application/xhtml+xml，
+  //     所以章節很可能是 XML 文件（tagName 小寫、innerHTML 走 XML 解析，見 libs/xmlDocument.js）。
+  //   - 程式裡有處理 span.koboSpan（Kobo 書籍每一句外面的定位標記，見 Translator.MARKER_SELECTOR）。
+  //   - 分頁用 CSS 多欄（column-width），頁數由章節內容量出來；主程式裡沒有監看章節內容的
+  //     MutationObserver／ResizeObserver，譯文插進去之後頁數會不會重算還不知道。
+  //   之前照第三方資料（castreader.com 的說明頁、GitHub rudolfolah/kobo-reader-extension）
+  //   寫成 srcdoc iframe 與 iframe[data-chapterurl]；v1.16.2 載入章節的主程式裡沒有這兩個字串。
+  // ⚠️ 還沒用真書確認：章節文件實際的型別與內容、翻譯後閱讀器的頁數會不會跟著更新。
+  //   若章節文件裡也有 id="root" 的元素，內文會被整段忽略。
+  "https://readnow.kobo.com/": {
+    keepSelector: `code, cite, a:has(code)`,
+    ignoreSelector: `+#root, +[role='navigation'], +[role='toolbar'], +[aria-hidden='true']`,
+  },
   // === Kobo 电子书 Web Reader ===
   // 让 Kobo 网页阅读器（kobo.com 登入后在线阅读）的原文书内文逐段双语翻译。
   // apiSlug / toLang 未列出 → 继承全局（OpenAI + zh-TW）。
@@ -259,6 +288,7 @@ const toRuleList = (rulesMap) =>
 // 遠端訂閱檔沒有的 Cocogo 規則，是三個預設訂閱源（REACT_APP_RULESURL / _ON / _OFF）的退路層：
 //   快取只存遠端下載的原始資料；讀取預設訂閱源時，libs/subRules.js 的 withBuiltinRules
 //   才把這裡的規則補在遠端規則後面，同 pattern 以遠端為準。使用者自己加的訂閱源不補。
+//   這裡的先後順序會被保留（比較專門的排前面），就算清單裡原本只有後面那一條也一樣。
 export const COCOGO_ONLY_RULES = toRuleList(COCOGO_ONLY_RULES_MAP);
 
 // 全部內建規則（上游規則 + Cocogo 規則）：安裝時寫進基本版訂閱的快取初值，

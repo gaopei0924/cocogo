@@ -4,7 +4,7 @@
  * 内部只负责组合缓存、并发池、普通请求适配和流式请求适配，避免调用方感知本次分层重构。
  */
 
-import { getFetchPool } from "./pool";
+import { getFetchPool, noteRateLimit } from "./pool";
 import { getHttpCachePolyfill } from "./cache";
 import { createAsyncQueue } from "./stream";
 import {
@@ -94,17 +94,26 @@ export async function* fetchStream(
       signal: mergeAbortSignals([opts.signal, streamController.signal]),
     };
 
-    const streamPromise = fetchPool.push(async () => {
-      try {
-        for await (const chunk of requestStream(input, init, streamOpts)) {
-          asyncQueue.push(chunk);
+    const streamPromise = fetchPool
+      .push(async () => {
+        try {
+          for await (const chunk of requestStream(input, init, streamOpts)) {
+            asyncQueue.push(chunk);
+          }
+          asyncQueue.finish();
+        } catch (e) {
+          // 串流任務自己接住錯誤，請求池看不到串流的限流（429）；先讓請求池冷卻，
+          // 上層改用非串流重送時才會等冷卻結束，而不是馬上又打一次
+          noteRateLimit(e);
+          asyncQueue.error(e);
         }
-        asyncQueue.finish();
-      } catch (e) {
+        return null;
+      })
+      .catch((e) => {
+        // 請求池在這個串流任務開始前就被清空（clear）時，任務根本不會執行；
+        // 要直接通知消費端，否則它會一直等下去，這個拒絕也沒人接
         asyncQueue.error(e);
-      }
-      return null;
-    });
+      });
 
     try {
       yield* asyncQueue.iterate();

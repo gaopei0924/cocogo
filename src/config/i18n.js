@@ -382,12 +382,14 @@ export const I18N = {
     ja: `インターフェース言語`,
     ko: `인터페이스 언어`,
   },
+  // 擴充功能目前只用未封裝方式載入（沒有上架商店），不會自動更新，所以只提示手動下載。
+  // 油猴版的設定頁是網頁版，這裡比對的是網頁版自己的版本，跟油猴的自動更新無關
   version_warning: {
-    zh: `当前版本 (v{0}) 不是最新版本 (v{1})，可以等待自动升级或手动`,
-    en: `Current version (v{0}) is not the latest version (v{1}). You can wait for auto-update or manually `,
-    zh_TW: `當前版本 (v{0}) 不是最新版本 (v{1})，可以等待自動升級或手動`,
-    ja: `現在のバージョン (v{0}) は最新バージョン (v{1}) ではありません。自動更新を待つか、手動で`,
-    ko: `현재 버전(v{0})은 최신 버전(v{1})이 아닙니다. 자동 업데이트를 기다리거나 수동으로 `,
+    zh: `当前版本 (v{0}) 不是最新版本 (v{1})，请手动`,
+    en: `Current version (v{0}) is not the latest version (v{1}). Please manually `,
+    zh_TW: `目前版本（v{0}）不是最新版本（v{1}），請手動`,
+    ja: `現在のバージョン (v{0}) は最新バージョン (v{1}) ではありません。手動で`,
+    ko: `현재 버전(v{0})은 최신 버전(v{1})이 아닙니다. 수동으로 `,
   },
   download_update: {
     zh: `下载更新`,
@@ -441,7 +443,7 @@ export const I18N = {
   thinking_mode_default: {
     zh: `接口默认`,
     en: `API Default`,
-    zh_TW: `介面預設`,
+    zh_TW: `API 預設`,
     ja: `APIデフォルト`,
     ko: `API 기본값`,
   },
@@ -462,7 +464,7 @@ export const I18N = {
   thinking_mode_helper: {
     zh: `目前各家接口混乱，如果出现异常，请使用接口默认选项`,
     en: `The thinking parameters vary across APIs. If you encounter errors, please use the "API Default" option.`,
-    zh_TW: `目前各家介面混亂，如果出現異常，請使用介面預設選項`,
+    zh_TW: `各家 API 的思考參數不一致；如果出現錯誤，請改用「API 預設」。`,
     ja: `各APIの思考パラメータは統一されていません。エラーが発生した場合は「APIデフォルト」を使用してください。`,
     ko: `API별 사고 매개변수가 통일되어 있지 않습니다. 오류 발생 시 "API 기본값"을 사용하세요.`,
   },
@@ -476,7 +478,7 @@ export const I18N = {
   thinking_effort_default: {
     zh: `接口默认`,
     en: `API Default`,
-    zh_TW: `介面預設`,
+    zh_TW: `API 預設`,
     ja: `APIデフォルト`,
     ko: `API 기본값`,
   },
@@ -581,7 +583,7 @@ export const I18N = {
   mk_pagescroll: {
     zh: `滚动加载翻译（推荐）`,
     en: `Rolling Loading (Suggested)`,
-    zh_TW: `滾動載入翻譯（建議）`,
+    zh_TW: `捲動時翻譯（建議）`,
     ja: `スクロール翻訳 (推奨)`,
     ko: `스크롤 번역 (권장)`,
   },
@@ -679,7 +681,7 @@ export const I18N = {
   google_api: {
     zh: `谷歌翻译接口`,
     en: `Google Translate API`,
-    zh_TW: `Google 翻譯介面`,
+    zh_TW: `Google 翻譯 API`,
     ja: `Google 翻訳 API`,
     ko: `Google 번역 API`,
   },
@@ -770,14 +772,14 @@ export const I18N = {
   delete_selected_apis_confirm: {
     zh: `确定删除已选的 {count} 个接口吗？`,
     en: `Delete {count} selected interfaces?`,
-    zh_TW: `確定刪除已選的 {count} 個介面嗎？`,
+    zh_TW: `確定要刪除選取的 {count} 個翻譯服務嗎？`,
     ja: `選択した {count} 件のインターフェースを削除しますか？`,
     ko: `선택한 인터페이스 {count}개를 삭제할까요?`,
   },
   copy_api: {
     zh: `复制接口`,
     en: `Copy Interface`,
-    zh_TW: `複製介面`,
+    zh_TW: `複製這個服務`,
     ja: `インターフェースをコピー`,
     ko: `인터페이스 복사`,
   },
@@ -854,7 +856,7 @@ export const I18N = {
   prompt_category_dictionary: {
     zh: `词典提示词`,
     en: `Dictionary Prompt`,
-    zh_TW: `詞典提示詞`,
+    zh_TW: `字典提示詞`,
     ja: `辞書プロンプト`,
     ko: `사전 프롬프트`,
   },
@@ -889,7 +891,7 @@ export const I18N = {
   follow_api_prompt: {
     zh: `接口默认`,
     en: `Interface Default`,
-    zh_TW: `介面預設`,
+    zh_TW: `API 預設`,
     ja: `インターフェース既定`,
     ko: `인터페이스 기본값`,
   },
@@ -931,7 +933,7 @@ export const I18N = {
   preset_prompt_dictionary_en_zh: {
     zh: `AI 英汉词典`,
     en: `AI English-Chinese Dictionary`,
-    zh_TW: `AI 英漢詞典`,
+    zh_TW: `AI 英漢字典`,
     ja: `AI 英中辞書`,
     ko: `AI 영중 사전`,
   },
@@ -1013,11 +1015,11 @@ export const I18N = {
     ko: `서버에 다른 클라이언트가 동기화한 데이터가 있는 경우, 첫 번째 동기화는 로컬 구성을 직접 덮어쓰며, 이후에는 수정 시간에 따라 새 항목이 기존 항목을 덮어씁니다.`,
   },
   sync_warn_encryption: {
-    zh: `新版本会自动将旧版明文同步数据迁移为加密数据；同步加密口令独立用于数据解密，请妥善保存，遗失后无法读取已加密的云端数据。`,
-    en: `New versions automatically migrate legacy plaintext sync data to encrypted data. The sync encryption passphrase is used independently for data decryption, so keep it safe; encrypted cloud data cannot be read if it is lost.`,
-    zh_TW: `新版本會自動將舊版明文同步資料遷移為加密資料；同步加密密碼獨立用於資料解密，請妥善保存，遺失後將無法讀取已加密的雲端資料。`,
-    ja: `新しいバージョンでは、従来の平文同期データを暗号化データへ自動移行します。同期暗号化パスフレーズはデータ復号専用に独立して使用されるため、安全に保管してください。紛失すると暗号化済みのクラウドデータは読み取れません。`,
-    ko: `새 버전은 기존 일반 텍스트 동기화 데이터를 암호화 데이터로 자동 마이그레이션합니다. 동기화 암호화 암호문은 데이터 복호화에 독립적으로 사용되므로 안전하게 보관하세요. 분실하면 암호화된 클라우드 데이터를 읽을 수 없습니다.`,
+    zh: `同步数据一律加密后才上传；云端若有未加密的同步文件，为了安全不会应用。同步加密口令独立用于数据解密，请妥善保存，遗失后无法读取已加密的云端数据。`,
+    en: `Sync data is always encrypted before it is uploaded. An unencrypted sync file in the cloud is never applied, for your safety. The sync encryption passphrase is used independently for data decryption, so keep it safe; encrypted cloud data cannot be read if it is lost.`,
+    zh_TW: `同步資料一律加密後才上傳；雲端若有沒加密的同步檔，為了安全不會套用。同步加密密碼獨立用於資料解密，請妥善保存，遺失後將無法讀取已加密的雲端資料。`,
+    ja: `同期データは必ず暗号化してからアップロードします。クラウドに暗号化されていない同期ファイルがあっても、安全のため適用しません。同期暗号化パスフレーズはデータ復号専用に独立して使用されるため、安全に保管してください。紛失すると暗号化済みのクラウドデータは読み取れません。`,
+    ko: `동기화 데이터는 항상 암호화한 뒤 업로드합니다. 클라우드에 암호화되지 않은 동기화 파일이 있으면 안전을 위해 적용하지 않습니다. 동기화 암호화 암호문은 데이터 복호화에 독립적으로 사용되므로 안전하게 보관하세요. 분실하면 암호화된 클라우드 데이터를 읽을 수 없습니다.`,
   },
   about_sync_api: {
     zh: `自建 Cocogo Sync 数据同步服务`,
@@ -1036,21 +1038,21 @@ export const I18N = {
   about_api_2: {
     zh: `2、大部分AI接口都与OpenAI兼容，因此选择OpenAI类型即可。“是否聚合发送翻译请求”所对应的 Prompt 并不相同，并且不是所有接口都支持聚合翻译。`,
     en: `2. Most AI interfaces are compatible with OpenAI, so you can simply select the OpenAI type. The prompts corresponding to “Whether to aggregate translation requests” are different, and not all interfaces support aggregated translation.`,
-    zh_TW: `2. 大部分的 AI 介面都與 OpenAI 相容，因此選擇 OpenAI 類型即可。「是否彙整發送翻譯請求」所對應的 Prompt 並不相同，並且不是所有介面都支援彙整翻譯。`,
+    zh_TW: `2. 大部分的 AI 服務都與 OpenAI 相容，選擇 OpenAI 類型即可。「是否彙整發送翻譯請求」開或關時使用的 Prompt 不同，而且不是所有服務都支援彙整翻譯。`,
     ja: `2. ほとんどの AI インターフェースは OpenAI と互換性があるため、OpenAI タイプを選択すれば問題ありません。「翻訳リクエストをまとめて送信するかどうか」に対応するプロンプトは異なり、すべてのインターフェースが集約翻訳をサポートしているわけではありません。`,
     ko: `2. 대부분의 AI 인터페이스는 OpenAI와 호환되므로 OpenAI 유형을 선택하면 됩니다. “번역 요청을 집합적으로 보낼지 여부”에 대응하는 프롬프트는 서로 다르며, 모든 인터페이스가 집합 번역을 지원하는 것은 아닙니다.`,
   },
   about_api_3: {
     zh: `3、理论上，所有翻译接口，都可以通过自定义接口 (Custom) 的形式使用。`,
     en: `3. In theory, all translation interfaces can be used by configuring them as a custom interface.`,
-    zh_TW: `3. 理論上，所有翻譯介面都可以透過自訂介面（Custom）的方式來使用。`,
+    zh_TW: `3. 理論上，所有翻譯服務都可以用自訂 API（Custom）的方式接上。`,
     ja: `3. 理論的には、すべての翻訳インターフェースはカスタム（Custom）インターフェースとして設定することで利用できます。`,
     ko: `3. 이론적으로 모든 번역 인터페이스는 커스텀(Custom) 인터페이스로 설정하여 사용할 수 있습니다.`,
   },
   about_api_proxy: {
     zh: `查看自建一个翻译接口代理`,
     en: `Check out the self-built translation interface proxy`,
-    zh_TW: `檢視如何自行架設翻譯介面 Proxy`,
+    zh_TW: `查看如何自行架設翻譯 API Proxy`,
     ja: `自作の翻訳インターフェースプロキシをチェックする`,
     ko: `자체 구축 번역 인터페이스 프록시 확인하기`,
   },
@@ -1071,21 +1073,21 @@ export const I18N = {
   under_line: {
     zh: `下划直线`,
     en: `Underline`,
-    zh_TW: `下劃直線`,
+    zh_TW: `底線`,
     ja: `下線`,
     ko: `밑줄`,
   },
   dot_line: {
     zh: `下划点状线`,
     en: `Dotted Underline`,
-    zh_TW: `下劃點狀線`,
+    zh_TW: `點狀底線`,
     ja: `点線の下線`,
     ko: `점선 밑줄`,
   },
   dash_line: {
     zh: `下划虚线`,
     en: `Dashed Underline`,
-    zh_TW: `下劃虛線`,
+    zh_TW: `虛線底線`,
     ja: `破線の下線`,
     ko: `파선 밑줄`,
   },
@@ -1099,14 +1101,14 @@ export const I18N = {
   dash_line_bold: {
     zh: `下划虚线加粗`,
     en: `Dashed Underline Bold`,
-    zh_TW: `下劃虛線`,
+    zh_TW: `粗虛線底線`,
     ja: `破線の下線 (太字)`,
     ko: `굵은 파선 밑줄`,
   },
   dash_box_bold: {
     zh: `虚线框加粗`,
     en: `Dashed Box Bold`,
-    zh_TW: `虛線框加粗`,
+    zh_TW: `粗虛線框`,
     ja: `破線ボックス (太字)`,
     ko: `굵은 파선 상자`,
   },
@@ -1127,14 +1129,14 @@ export const I18N = {
   wavy_line: {
     zh: `下划波浪线`,
     en: `Wavy Underline`,
-    zh_TW: `下劃波浪線`,
+    zh_TW: `波浪底線`,
     ja: `波線の下線`,
     ko: `물결 밑줄`,
   },
   wavy_line_bold: {
     zh: `下划波浪线加粗`,
     en: `Wavy Underline Bold`,
-    zh_TW: `下劃波浪線加粗`,
+    zh_TW: `粗波浪底線`,
     ja: `波線の下線 (太字)`,
     ko: `굵은 물결 밑줄`,
   },
@@ -1162,14 +1164,14 @@ export const I18N = {
   gradient: {
     zh: `渐变`,
     en: `Gradient`,
-    zh_TW: `漸變`,
+    zh_TW: `漸層文字`,
     ja: `グラデーション`,
     ko: `그라데이션`,
   },
   blink: {
     zh: `闪现`,
     en: `Blink`,
-    zh_TW: `閃現`,
+    zh_TW: `閃爍`,
     ja: `点滅`,
     ko: `깜박임`,
   },
@@ -1197,7 +1199,7 @@ export const I18N = {
   pattern: {
     zh: `匹配网址`,
     en: `URL pattern`,
-    zh_TW: `匹配網址`,
+    zh_TW: `比對網址`,
     ja: `URLパターン`,
     ko: `URL 패턴`,
   },
@@ -1524,7 +1526,7 @@ export const I18N = {
   deepl_api: {
     zh: `DeepL 接口`,
     en: `DeepL API`,
-    zh_TW: `DeepL 介面`,
+    zh_TW: `DeepL API`,
     ja: `DeepL API`,
     ko: `DeepL API`,
   },
@@ -1538,7 +1540,7 @@ export const I18N = {
   openai_api: {
     zh: `OpenAI 接口`,
     en: `OpenAI API`,
-    zh_TW: `OpenAI 介面`,
+    zh_TW: `OpenAI API`,
     ja: `OpenAI API`,
     ko: `OpenAI API`,
   },
@@ -1594,7 +1596,7 @@ export const I18N = {
   data_sync_url: {
     zh: `同步接口`,
     en: `Sync API`,
-    zh_TW: `同步介面`,
+    zh_TW: `同步服務網址`,
     ja: `同期API`,
     ko: `동기화 API`,
   },
@@ -1716,6 +1718,16 @@ export const I18N = {
     zh_TW: `同步失敗！`,
     ja: `同期失敗！`,
     ko: `동기화 실패!`,
+  },
+  // 雲端同步檔沒有加密而被拒收（libs/sync.js 的 SYNC_ERR_REMOTE_PLAINTEXT）。
+  // 刪掉雲端的同步檔是每種同步方式都有效的做法；修改加密密碼會用本機資料強制覆蓋雲端，
+  // 但 Cocogo Sync（Worker）沒有強制覆寫，遠端時間戳比較新時蓋不掉，所以這個做法只提 WebDAV 與 Gist
+  sync_remote_plaintext_error: {
+    zh: `同步失败：云端的同步文件没有加密（可能是旧版或其他程序写入的），为了安全没有应用。请到云端删除文件名含 cocogo 的同步文件，再点一次“立即同步”；使用 WebDAV 或 GitHub Gist 时，也可以修改加密口令（新旧口令可以相同），让这台电脑的数据加密后覆盖云端。`,
+    en: `Sync failed: the sync file in the cloud is not encrypted (it may have been written by an older version or another program), so it was not applied, for your safety. Delete the sync files whose names contain "cocogo" from the cloud, then click "Sync Now" again. With WebDAV or GitHub Gist you can also change the encryption passphrase (the new one may be the same as the old one) to overwrite the cloud with this computer's data, encrypted.`,
+    zh_TW: `同步失敗：雲端的同步檔沒有加密（可能是舊版或其他程式寫入的），為了安全沒有套用。請到雲端刪除檔名含 cocogo 的同步檔，再按一次「立即同步」；使用 WebDAV 或 GitHub Gist 時，也可以修改加密密碼（新舊密碼可以相同），讓這台電腦的資料加密後覆蓋雲端。`,
+    ja: `同期失敗：クラウドの同期ファイルが暗号化されていません（旧バージョンや別のプログラムが書き込んだ可能性があります）。安全のため適用しませんでした。クラウド上でファイル名に cocogo を含む同期ファイルを削除してから、もう一度「今すぐ同期」を押してください。WebDAV または GitHub Gist の場合は、暗号化パスフレーズを変更して（新旧同じでもかまいません）、このパソコンのデータを暗号化してクラウドに上書きすることもできます。`,
+    ko: `동기화 실패: 클라우드의 동기화 파일이 암호화되어 있지 않습니다(이전 버전이나 다른 프로그램이 쓴 파일일 수 있음). 안전을 위해 적용하지 않았습니다. 클라우드에서 이름에 cocogo가 포함된 동기화 파일을 삭제한 뒤 '지금 동기화'를 다시 누르세요. WebDAV 또는 GitHub Gist를 사용하는 경우 암호화 비밀번호를 변경하여(새 비밀번호가 기존과 같아도 됨) 이 컴퓨터의 데이터를 암호화해 클라우드에 덮어쓸 수도 있습니다.`,
   },
   error_got_some_wrong: {
     zh: `抱歉，出错了！`,
@@ -1867,7 +1879,7 @@ export const I18N = {
   fab_click_action: {
     zh: `单击悬浮按钮动作`,
     en: `Single Click Fab Action`,
-    zh_TW: `點選浮動按鈕動作`,
+    zh_TW: `點一下浮動按鈕時`,
     ja: `フローティングボタンのクリック動作`,
     ko: `플로팅 버튼 클릭 동작`,
   },
@@ -1895,7 +1907,7 @@ export const I18N = {
   hide_click_away: {
     zh: `点击外部关闭弹窗`,
     en: `Click outside to close the pop-up window`,
-    zh_TW: `點選外部區域關閉彈出視窗`,
+    zh_TW: `點選翻譯框外面時關閉翻譯框`,
     ja: `外部クリックでポップアップを閉じる`,
     ko: `바깥쪽 클릭 시 팝업 닫기`,
   },
@@ -2161,21 +2173,21 @@ export const I18N = {
   touch_tap_5: {
     zh: `单指双击`,
     en: `Double-click`,
-    zh_TW: `單指雙擊`,
+    zh_TW: `單指點兩下`,
     ja: `ダブルクリック`,
     ko: `더블 클릭`,
   },
   touch_tap_6: {
     zh: `单指三击`,
     en: `Triple-click`,
-    zh_TW: `單指三擊`,
+    zh_TW: `單指點三下`,
     ja: `トリプルクリック`,
     ko: `트리플 클릭`,
   },
   touch_tap_7: {
     zh: `双指双击`,
     en: `Two-finger double-click`,
-    zh_TW: `雙指雙擊`,
+    zh_TW: `雙指點兩下`,
     ja: `2本指ダブルクリック`,
     ko: `두 손가락 더블 클릭`,
   },
@@ -2258,7 +2270,7 @@ export const I18N = {
   },
   simple_context_menus: {
     zh: `简单右键菜单`,
-    en: `Simple_context_menus Context Menus`,
+    en: `Simple Context Menus`,
     zh_TW: `簡易右鍵選單`,
     ja: `シンプルコンテキストメニュー`,
     ko: `간단한 컨텍스트 메뉴`,
@@ -2462,7 +2474,7 @@ export const I18N = {
   tranbox_auto_height: {
     zh: `翻译框自适应高度`,
     en: `Translation box adaptive height`,
-    zh_TW: `翻譯框自適應高度`,
+    zh_TW: `翻譯框自動調整高度`,
     ja: `翻訳ボックスの高さ自動調整`,
     ko: `번역 상자 높이 자동 조절`,
   },
@@ -2476,14 +2488,14 @@ export const I18N = {
   tranbox_interact_click: {
     zh: `单击选中文本触发翻译`,
     en: `Click selected text to translate`,
-    zh_TW: `單擊選取文字觸發翻譯`,
+    zh_TW: `按一下選取的文字就翻譯`,
     ja: `選択したテキストをクリックして翻訳`,
     ko: `선택한 텍스트를 클릭하여 번역`,
   },
   tranbox_interact_dblclick: {
     zh: `双击选中文本触发翻译`,
     en: `Double-click selected text to translate`,
-    zh_TW: `雙擊選取文字觸發翻譯`,
+    zh_TW: `按兩下選取的文字就翻譯`,
     ja: `選択したテキストをダブルクリックして翻訳`,
     ko: `선택한 텍스트를 더블클릭하여 번역`,
   },
@@ -2564,28 +2576,28 @@ export const I18N = {
   default_dict: {
     zh: `默认词典`,
     en: `Default Dictionary`,
-    zh_TW: `預設詞典`,
+    zh_TW: `預設字典`,
     ja: `既定の辞書`,
     ko: `기본 사전`,
   },
   ai_dict: {
     zh: `AI 词典`,
     en: `AI Dictionary`,
-    zh_TW: `AI 詞典`,
+    zh_TW: `AI 字典`,
     ja: `AI 辞書`,
     ko: `AI 사전`,
   },
   ai_dict_api: {
     zh: `AI 词典接口`,
     en: `AI Dictionary API`,
-    zh_TW: `AI 詞典介面`,
+    zh_TW: `AI 字典使用的服務`,
     ja: `AI 辞書 API`,
     ko: `AI 사전 API`,
   },
   ai_dict_prompt: {
     zh: `AI 词典提示词`,
     en: `AI Dictionary Prompt`,
-    zh_TW: `AI 詞典提示詞`,
+    zh_TW: `AI 字典提示詞`,
     ja: `AI 辞書プロンプト`,
     ko: `AI 사전 프롬프트`,
   },
@@ -2599,35 +2611,35 @@ export const I18N = {
   api_name: {
     zh: `接口名称`,
     en: `API Name`,
-    zh_TW: `介面名稱`,
+    zh_TW: `服務名稱`,
     ja: `API名`,
     ko: `API 이름`,
   },
   model_list_url: {
     zh: `模型列表URL`,
     en: `Model List URL`,
-    zh_TW: `模型列表URL`,
+    zh_TW: `模型清單網址`,
     ja: `モデル一覧URL`,
     ko: `모델 목록 URL`,
   },
   model_list_loading: {
     zh: `正在加载模型列表...`,
     en: `Loading model list...`,
-    zh_TW: `正在載入模型列表...`,
+    zh_TW: `正在載入模型清單…`,
     ja: `モデル一覧を読み込み中...`,
     ko: `모델 목록을 불러오는 중...`,
   },
   model_list_fetch_failed: {
     zh: `模型列表加载失败`,
     en: `Failed to load model list`,
-    zh_TW: `模型列表載入失敗`,
+    zh_TW: `模型清單載入失敗`,
     ja: `モデル一覧の読み込みに失敗しました`,
     ko: `모델 목록을 불러오지 못했습니다`,
   },
   model_list_empty: {
     zh: `未获取到模型列表，可手动填写`,
     en: `No models found. You can enter one manually.`,
-    zh_TW: `未取得模型列表，可手動填寫`,
+    zh_TW: `沒有取得模型清單，可以手動填寫`,
     ja: `モデルが見つかりません。手動入力できます。`,
     ko: `모델을 찾을 수 없습니다. 직접 입력할 수 있습니다.`,
   },
@@ -2984,7 +2996,7 @@ export const I18N = {
   btn_tip_dark_mode: {
     zh: `亮色/暗色/跟随系统`,
     en: `Light/Dark/Auto`,
-    zh_TW: `亮色/暗色/跟隨系統`,
+    zh_TW: `淺色／深色／跟隨系統`,
     ja: `ライト/ダーク/自動`,
     ko: `라이트/다크/자동`,
   },
@@ -3138,7 +3150,7 @@ export const I18N = {
   builtin_sentence_break: {
     zh: `内置断句`,
     en: `Built-in Sentence Break`,
-    zh_TW: `內置斷句`,
+    zh_TW: `內建斷句`,
     ja: `内蔵文分割`,
     ko: `내장 문장 분리`,
   },
@@ -3201,7 +3213,7 @@ export const I18N = {
   subtitle_helper_3: {
     zh: `3、亦可以启用AI智能断句，但需考虑切割长度及AI接口能力，可能处理时间会很长。若处理失败，将自动降级为内置断句并翻译。`,
     en: `3. You can also enable AI intelligent segmentation, but consider the chunk length and AI interface capacity, as processing may take a long time. If it fails, it will automatically fall back to built-in sentence break and translation.`,
-    zh_TW: `3. 亦可啟用 AI 智慧斷句，但需考慮切割長度及 AI 介面能力，處理時間可能會很長。若處理失敗，將自動降級為內置斷句並翻譯。`,
+    zh_TW: `3. 也可以啟用 AI 智慧斷句，但要考量切割長度與 AI 服務的能力，處理時間可能很長；處理失敗時會自動改用內建斷句再翻譯。`,
     ja: `3. AIによるインテリジェントな文分割を有効にすることもできますが、チャンク長やAIの処理能力を考慮する必要があり、処理に時間がかかる場合があります。処理が失敗した場合は、自動的に内蔵文分割と翻訳にフォールバックされます。`,
     ko: `3. AI 지능형 분리를 활성화할 수도 있지만, 청크 길이와 AI 인터페이스 처리 능력을 고려해야 하며 처리 시간이 길어질 수 있습니다. 처리에 실패할 경우 자동으로 내장 문장 분리 및 번역으로 대체됩니다.`,
   },
@@ -3327,14 +3339,14 @@ export const I18N = {
   log_level: {
     zh: `日志级别`,
     en: `Log Level`,
-    zh_TW: `日誌等級`,
+    zh_TW: `記錄等級`,
     ja: `ログレベル`,
     ko: `로그 레벨`,
   },
   goto_custom_api_example: {
     zh: `点击查看【自定义接口示例】`,
     en: `Click to view [Custom Interface Example]`,
-    zh_TW: `點選檢視【自訂介面範例】`,
+    zh_TW: `點選查看「自訂 API 範例」`,
     ja: `【カスタムインターフェースの例】を見る`,
     ko: `[사용자 지정 인터페이스 예시] 보기`,
   },
@@ -3404,7 +3416,7 @@ export const I18N = {
   pagescroll_root_margin: {
     zh: `滚动加载提前触发 (0-10000px)`,
     en: `Early triggering of scroll loading (0-10000px)`,
-    zh_TW: `滾動載入提前觸發 (0-10000px)`,
+    zh_TW: `捲動時提前翻譯的距離（0-10000px）`,
     ja: `スクロール読み込みの事前トリガー (0-10000px)`,
     ko: `스크롤 로딩 미리 트리거 (0-10000px)`,
   },
@@ -3432,14 +3444,14 @@ export const I18N = {
   long_sentence_threshold: {
     zh: `规则断句阈值 (20-300字符)`,
     en: `Rule-based segmentation threshold (20-300 chars)`,
-    zh_TW: `規則斷句閾值 (20-300 字元)`,
+    zh_TW: `規則斷句門檻（20-300 字元）`,
     ja: `ルールベース分割閾値 (20-300文字)`,
     ko: `규칙 기반 분할 임계값 (20-300자)`,
   },
   pre_trans_seconds: {
     zh: `提前翻译时长 (10-36000s)`,
     en: `Pre translation seconds (10-36000s)`,
-    zh_TW: `提前翻譯時長 (10-36000s)`,
+    zh_TW: `提前翻譯秒數（10-36000 秒）`,
     ja: `事前翻訳時間 (10-36000s)`,
     ko: `미리 번역 시간 (10-36000s)`,
   },
@@ -3460,7 +3472,7 @@ export const I18N = {
   subtitle_same_lang: {
     zh: `原语言与目标语言相同，字幕不予处理`,
     en: `The source language is the same as the target language, subtitles will not be processed`,
-    zh_TW: `原語言與目標語言相同時，字幕不予處理`,
+    zh_TW: `原文語言與目標語言相同，不處理字幕`,
     ja: `原言語と目標言語が同じ場合、字幕は処理されません`,
     ko: `원본 언어와 대상 언어가 동일한 경우, 자막은 처리되지 않습니다`,
   },
@@ -3488,14 +3500,14 @@ export const I18N = {
   comment_support: {
     zh: `好评支持`,
     en: `Leave a Positive Review`,
-    zh_TW: `好評支持`,
+    zh_TW: `給個好評`,
     ja: `高評価で応援`,
     ko: `좋은 평가로 응원`,
   },
   appreciate_support: {
     zh: `赞赏支持`,
     en: `Support with a Tip`,
-    zh_TW: `贊賞支持`,
+    zh_TW: `贊助支持`,
     ja: `投げ銭で応援`,
     ko: `후원하기`,
   },
@@ -3607,14 +3619,14 @@ export const I18N = {
   font_size: {
     zh: `字体大小`,
     en: `Font Size`,
-    zh_TW: `字體大小`,
+    zh_TW: `字型大小`,
     ja: `フォントサイズ`,
     ko: `글꼴 크기`,
   },
   font_color: {
     zh: `字体颜色`,
     en: `Font Color`,
-    zh_TW: `字體顏色`,
+    zh_TW: `字型顏色`,
     ja: `フォントの色`,
     ko: `글꼴 색상`,
   },
@@ -4158,7 +4170,7 @@ export const I18N = {
   tranbox_lock: {
     zh: `锁定翻译框（点击外部不关闭）`,
     en: `Lock (stay open when clicking outside)`,
-    zh_TW: `鎖定翻譯框（點擊外部不關閉）`,
+    zh_TW: `鎖定翻譯框（點選外面不會關閉）`,
     ja: `翻訳ボックスを固定（外側をクリックしても閉じない）`,
     ko: `번역 상자 잠금(바깥쪽을 클릭해도 닫히지 않음)`,
   },
@@ -4175,6 +4187,21 @@ export const I18N = {
     zh_TW: `精簡模式`,
     ja: `コンパクト表示`,
     ko: `간단히 보기`,
+  },
+  // 螢幕閱讀器念出的浮動視窗名稱（劃詞翻譯框、頁面上的 Cocogo 面板）
+  tranbox_dialog_label: {
+    zh: `Cocogo 翻译框`,
+    en: `Cocogo translation box`,
+    zh_TW: `Cocogo 翻譯框`,
+    ja: `Cocogo 翻訳ボックス`,
+    ko: `Cocogo 번역 상자`,
+  },
+  content_panel_label: {
+    zh: `Cocogo 面板`,
+    en: `Cocogo panel`,
+    zh_TW: `Cocogo 面板`,
+    ja: `Cocogo パネル`,
+    ko: `Cocogo 패널`,
   },
   sug_not_supported: {
     zh: `不支持该联想词来源`,
@@ -4376,7 +4403,7 @@ export const I18N = {
   popup_unavailable_file_access_desc: {
     zh: `要翻译电脑里的文件，请到扩展程序管理页（chrome://extensions）打开此扩展的“详情”，开启“允许访问文件网址”，然后刷新此标签页。`,
     en: `To translate files on your computer, open chrome://extensions, click Details for this extension, turn on "Allow access to file URLs", then reload this tab.`,
-    zh_TW: `要翻譯電腦裡的檔案，請到擴充功能管理頁（chrome://extensions）打開這個擴充功能的「詳細資料」，開啟「允許存取檔案網址」，再重新整理這個分頁。`,
+    zh_TW: `要翻譯電腦裡的檔案，請到擴充功能管理頁（chrome://extensions）點選這個擴充功能的「詳細資料」，開啟「允許存取檔案網址」，再重新整理這個分頁。`,
     ja: `パソコン内のファイルを翻訳するには、chrome://extensions でこの拡張機能の「詳細」を開き、「ファイルの URL へのアクセスを許可する」をオンにしてから、このタブを再読み込みしてください。`,
     ko: `컴퓨터에 있는 파일을 번역하려면 chrome://extensions에서 이 확장 프로그램의 "세부정보"를 열고 "파일 URL에 대한 액세스 허용"을 켠 다음 이 탭을 새로고침하세요.`,
   },
@@ -4630,6 +4657,73 @@ export const I18N = {
     zh_TW: `這組分享密碼太容易被猜到（同一個字元重複、連續字元或常見密碼）。拿到分享字串的人可以離線反覆猜，請改用幾個彼此無關的詞串成一句話。`,
     ja: `この共有パスワードは推測されやすすぎます（同じ文字の繰り返し、連続した文字、よく使われるパスワード）。共有文字列を手に入れた人はオフラインで何度でも試せるので、関係のない単語をいくつか並べたものにしてください。`,
     ko: `이 공유 암호는 너무 쉽게 추측됩니다(같은 문자 반복, 연속된 문자, 흔한 비밀번호). 공유 문자열을 손에 넣은 사람은 오프라인에서 계속 추측해 볼 수 있으니, 서로 관련 없는 단어 몇 개를 이어 붙여 주세요.`,
+  },
+  // ---- optimize/zhtw-strings ----
+  // 原文語言下拉選單的「自動」選項（config/api.js 的 AutoDetect 要給 AI 提示詞用，不能直接改）
+  lang_auto_detect: {
+    zh: `自动检测`,
+    en: `Auto detect`,
+    zh_TW: `自動偵測`,
+    ja: `自動検出`,
+    ko: `자동 감지`,
+  },
+  // Popup 四個進階開關的說明（滑鼠移上去或聚焦時顯示，螢幕閱讀器也念得到）
+  autoscan_hint: {
+    zh: `开启：自动找出页面上的文字段落来翻译。关闭：只翻译网站规则指定的区块（已有专属规则的网站，例如 Kobo，通常是关闭）。`,
+    en: `On: find text paragraphs on the page automatically. Off: translate only the blocks the site rule names (sites with their own rule, such as Kobo, usually keep this off).`,
+    zh_TW: `開啟：自動找出頁面上的文字段落來翻譯。關閉：只翻譯網站規則指定的區塊（已有專屬規則的網站，例如 Kobo，通常是關閉）。`,
+    ja: `オン：ページ内の文章の段落を自動で見つけて翻訳します。オフ：サイトのルールで指定した部分だけを翻訳します（Kobo など専用ルールがあるサイトでは通常オフです）。`,
+    ko: `켜기: 페이지에서 글 문단을 자동으로 찾아 번역합니다. 끄기: 사이트 규칙에 지정된 영역만 번역합니다(Kobo처럼 전용 규칙이 있는 사이트는 보통 꺼져 있습니다).`,
+  },
+  scan_all_nodes_hint: {
+    zh: `连平时会跳过的地方（例如标记不翻译的区块、可编辑区域、规则里设置忽略的元素）和 Shadow DOM 里的文字都翻译；页面很大时可能变慢。`,
+    en: `Also translate text that is normally skipped (blocks marked as not to be translated, editable areas, elements the rule ignores) and text inside Shadow DOM. Large pages may get slower.`,
+    zh_TW: `連平常會略過的地方（例如標示不翻譯的區塊、可編輯區域、規則裡設定忽略的元素）和 Shadow DOM 裡的文字都翻譯；頁面很大時可能變慢。`,
+    ja: `通常はスキップする部分（翻訳しない指定のある要素、編集可能な領域、ルールで除外した要素）と Shadow DOM 内のテキストも翻訳します。大きなページでは遅くなることがあります。`,
+    ko: `평소 건너뛰는 부분(번역 안 함으로 표시된 영역, 편집 가능한 영역, 규칙에서 제외한 요소)과 Shadow DOM 안의 텍스트까지 번역합니다. 페이지가 크면 느려질 수 있습니다.`,
+  },
+  richtext_hint: {
+    zh: `翻译时保留粗体、斜体、链接等格式。`,
+    en: `Keep bold, italics, links and other formatting in the translation.`,
+    zh_TW: `翻譯時保留粗體、斜體、連結等格式。`,
+    ja: `翻訳でも太字・斜体・リンクなどの書式を保ちます。`,
+    ko: `번역할 때 굵게, 기울임꼴, 링크 같은 서식을 유지합니다.`,
+  },
+  plain_text_hint: {
+    zh: `给纯文本页面（例如在浏览器打开的 .txt 文件）用：把整页长文字切成小段，逐段翻译。`,
+    en: `For plain-text pages (such as a .txt file opened in the browser): split the long text into short chunks and translate them one by one.`,
+    zh_TW: `給純文字頁面（例如在瀏覽器開啟的 .txt 檔）用：把整頁長文字切成小段，逐段翻譯。`,
+    ja: `プレーンテキストのページ（ブラウザーで開いた .txt ファイルなど）向け：長い文章を短く区切って順番に翻訳します。`,
+    ko: `일반 텍스트 페이지(브라우저에서 연 .txt 파일 등)용: 긴 텍스트를 짧게 나눠 차례로 번역합니다.`,
+  },
+  // Popup 操作完成後的結果提示（{0} 是網域）；按鈕名稱是指令，這裡要說已經做了什麼
+  popup_rule_saved: {
+    zh: `已保存本站规则：{0}`,
+    en: `Saved the rule for {0}`,
+    zh_TW: `已儲存本站規則：{0}`,
+    ja: `{0} のルールを保存しました`,
+    ko: `{0} 규칙을 저장했습니다`,
+  },
+  popup_rule_save_failed: {
+    zh: `本站规则保存失败，请稍后再试。`,
+    en: `Couldn't save the rule for this site. Please try again later.`,
+    zh_TW: `本站規則儲存失敗，請稍後再試。`,
+    ja: `このサイトのルールを保存できませんでした。しばらくしてからもう一度お試しください。`,
+    ko: `이 사이트 규칙을 저장하지 못했습니다. 잠시 후 다시 시도하세요.`,
+  },
+  popup_blacklist_added: {
+    zh: `已加入黑名单：{0}`,
+    en: `Added to blacklist: {0}`,
+    zh_TW: `已加入黑名單：{0}`,
+    ja: `ブラックリストに追加しました：{0}`,
+    ko: `블랙리스트에 추가함: {0}`,
+  },
+  popup_blacklist_removed_one: {
+    zh: `已移出黑名单：{0}`,
+    en: `Removed from blacklist: {0}`,
+    zh_TW: `已移出黑名單：{0}`,
+    ja: `ブラックリストから削除しました：{0}`,
+    ko: `블랙리스트에서 제거함: {0}`,
   },
 };
 

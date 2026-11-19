@@ -1,5 +1,6 @@
 #!/usr/bin/env zx
-import { $ } from "zx";
+// chalk、fs（fs-extra）、path 就是 zx 原本注入的全域變數，明確匯入讓 ESLint 認得
+import { chalk, fs, path } from "zx";
 
 /**
  * 版本号同步脚本
@@ -41,6 +42,9 @@ const filesToSync = [
 ];
 
 let syncCount = 0;
+// 同步失敗的檔案。只要有一個失敗，結束碼就設為 1，讓 pnpm build 與 pnpm version:* 停下來，
+// 不會帶著對不上的版本號繼續建置
+const failedFiles = [];
 
 // 遍历并更新每个文件
 for (const file of filesToSync) {
@@ -48,6 +52,10 @@ for (const file of filesToSync) {
         if (file.type === "env") {
             // 处理 .env 文件
             let content = await fs.readFile(file.path, "utf-8");
+            // 找不到 REACT_APP_VERSION 那一行就等於沒有同步到，當成失敗而不是「無需更新」
+            if (!file.pattern.test(content)) {
+                throw new Error(`找不到符合 ${file.pattern} 的那一行`);
+            }
             const newContent = content.replace(file.pattern, file.replacement);
 
             if (content !== newContent) {
@@ -73,7 +81,18 @@ for (const file of filesToSync) {
     } catch (err) {
         console.error(chalk.red(`❌ 更新失败: ${path.relative(rootDir, file.path)}`));
         console.error(err.message);
+        failedFiles.push(path.relative(rootDir, file.path));
     }
 }
 
-console.log(chalk.blue(`\n🎉 版本号同步完成！共更新 ${syncCount} 个文件到版本 ${chalk.bold(version)}`));
+if (failedFiles.length > 0) {
+    console.error(
+        chalk.red(
+            `\n❌ 版本號同步失敗：${failedFiles.length} 個檔案沒有同步（${failedFiles.join("、")}），其餘共更新 ${syncCount} 個檔案到版本 ${chalk.bold(version)}`
+        )
+    );
+    // 用 exitCode 而不是 process.exit()，前面的訊息才會完整輸出
+    process.exitCode = 1;
+} else {
+    console.log(chalk.blue(`\n🎉 版本号同步完成！共更新 ${syncCount} 个文件到版本 ${chalk.bold(version)}`));
+}

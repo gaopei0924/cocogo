@@ -1,8 +1,9 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useId } from "react";
 import Stack from "@mui/material/Stack";
 import MenuItem from "@mui/material/MenuItem";
 import FormControlLabel from "@mui/material/FormControlLabel";
 import Switch from "@mui/material/Switch";
+import Tooltip from "@mui/material/Tooltip";
 import Button from "@mui/material/Button";
 import Grid from "@mui/material/Grid";
 import Snackbar from "@mui/material/Snackbar";
@@ -27,6 +28,7 @@ import { tryClearCaches } from "../../libs/cache";
 import { kissLog } from "../../libs/log";
 import { ignoreSelectAutofill } from "../../libs/trustedEvent";
 import { getDomainOptions, truncateMiddle } from "../../libs/url";
+import { localizeLangOptions } from "../../libs/langOptions";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
 import { useSetting } from "../../hooks/Setting";
 import PopupFooter from "./PopupFooter";
@@ -37,6 +39,49 @@ import {
 } from "./blacklistEdit";
 
 const SNACKBAR_CLOSED = { open: false, message: "", severity: "success" };
+
+// 把網域填進提示文字的 {0}。用函式當替換值：file:// 頁面的網域是本機路徑，
+// 裡面的 $&、$$ 不能被 String.replace 當成替換樣式
+const fillDomain = (template, domain) => template.replace("{0}", () => domain);
+
+// 網頁內浮動面板跑在 Shadow DOM 裡，Tooltip 不能 portal 到宿主頁面的 body
+const TOOLTIP_POPPER_PROPS = { disablePortal: true };
+
+/**
+ * 帶說明的規則小開關：滑鼠移上去或鍵盤聚焦時用 Tooltip 顯示說明。
+ *
+ * 螢幕閱讀器的說明直接用 aria-describedby 接在開關的 <input> 上：
+ * Tooltip 只能描述外層的 <label>，聚焦開關時念不到。說明文字放在 hidden 的 span，
+ * 被 aria-describedby 指到仍然念得出來，瀏覽模式下也不會多念一次。
+ *
+ * @param {Object} props
+ * @param {string} props.label 開關名稱
+ * @param {string} props.hint 開關說明
+ * 其餘屬性（name、value、checked、onChange）直接交給 Switch
+ */
+function HintedSwitch({ label, hint, ...switchProps }) {
+  const hintId = useId();
+  return (
+    <>
+      {/* describeChild：說明當描述，不要用 aria-label 蓋掉開關原本的名稱 */}
+      <Tooltip title={hint} PopperProps={TOOLTIP_POPPER_PROPS} describeChild>
+        <FormControlLabel
+          control={
+            <Switch
+              size="small"
+              inputProps={{ "aria-describedby": hintId }}
+              {...switchProps}
+            />
+          }
+          label={label}
+        />
+      </Tooltip>
+      <span id={hintId} hidden>
+        {hint}
+      </span>
+    </>
+  );
+}
 
 /**
  * Popup 弹窗内容主组件
@@ -95,7 +140,7 @@ export default function PopupCont({
     setSnackbar({
       open: true,
       severity: "success",
-      message: `${i18n("add_to_blacklist")}: ${selectedDomain}`,
+      message: fillDomain(i18n("popup_blacklist_added"), selectedDomain),
     });
   }, [selectedDomain, updateSetting, i18n]);
 
@@ -109,7 +154,7 @@ export default function PopupCont({
     setSnackbar({
       open: true,
       severity: "success",
-      message: `${i18n("remove_from_blacklist")}: ${selectedDomain}`,
+      message: fillDomain(i18n("popup_blacklist_removed_one"), selectedDomain),
     });
   }, [selectedDomain, updateSetting, i18n]);
 
@@ -223,32 +268,39 @@ export default function PopupCont({
     setSnackbar({
       open: true,
       severity: cleared ? "success" : "error",
-      message: i18n(cleared ? "popup_cache_cleared" : "popup_cache_clear_failed"),
+      message: i18n(
+        cleared ? "popup_cache_cleared" : "popup_cache_clear_failed"
+      ),
     });
   };
 
-  // 保存当前网页的域名翻译规则到配置存储中
+  // 把目前網頁的網域規則存進設定：等真的存好才說成功，失敗要讓使用者知道
   const handleSaveRule = async () => {
-    try {
-      if (!selectedDomain) {
-        return;
-      }
+    if (!selectedDomain) {
+      return;
+    }
 
+    try {
       const curRule = { ...rule, pattern: selectedDomain };
       if (isExt && isContent) {
         // 如果是扩展内容脚本，需要向 Background 消息管道请求保存规则
-        sendBgMsg(MSG_SAVE_RULE, curRule);
+        await sendBgMsg(MSG_SAVE_RULE, curRule);
       } else {
-        // 否则直接本地调用同步方法保存
-        saveRule(curRule);
+        // 否則直接在本地呼叫 saveRule 儲存
+        await saveRule(curRule);
       }
       setSnackbar({
         open: true,
         severity: "success",
-        message: `${i18n("save_rule")}: ${selectedDomain}`,
+        message: fillDomain(i18n("popup_rule_saved"), selectedDomain),
       });
     } catch (err) {
       kissLog("save rule", err);
+      setSnackbar({
+        open: true,
+        severity: "error",
+        message: i18n("popup_rule_save_failed"),
+      });
     }
   };
 
@@ -320,6 +372,9 @@ export default function PopupCont({
     [setting?.transApis]
   );
 
+  // 原文語言選項：「auto」顯示成介面語言的「自動偵測」（約 40 項，每次重算即可，i18n 每次渲染都是新函式）
+  const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
+
   // 快捷提取各种交互开关的当前启用状态
   const tranboxEnabled = setting?.tranboxSetting?.transOpen;
   const mouseHoverEnabled = setting?.mouseHoverSetting?.useMouseHover;
@@ -360,47 +415,35 @@ export default function PopupCont({
         </Grid>
         {/* 开关：网页加载后自动扫描翻译 */}
         <Grid item xs={6}>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                name="autoScan"
-                value={autoScan === "true" ? "false" : "true"}
-                checked={autoScan === "true"}
-                onChange={handleChange}
-              />
-            }
+          <HintedSwitch
+            name="autoScan"
+            value={autoScan === "true" ? "false" : "true"}
+            checked={autoScan === "true"}
+            onChange={handleChange}
             label={i18n("autoscan_alt")}
+            hint={i18n("autoscan_hint")}
           />
         </Grid>
         {/* 开关：扫描翻译所有 DOM 节点，包括隐藏元素等 */}
         <Grid item xs={6}>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                name="scanAll"
-                value={scanAll === "true" ? "false" : "true"}
-                checked={scanAll === "true"}
-                onChange={handleChange}
-              />
-            }
+          <HintedSwitch
+            name="scanAll"
+            value={scanAll === "true" ? "false" : "true"}
+            checked={scanAll === "true"}
+            onChange={handleChange}
             label={i18n("scan_all_nodes")}
+            hint={i18n("scan_all_nodes_hint")}
           />
         </Grid>
         {/* 开关：保留排版/富文本翻译 (识别加粗、链接等格式) */}
         <Grid item xs={6}>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                name="hasRichText"
-                value={hasRichText === "true" ? "false" : "true"}
-                checked={hasRichText === "true"}
-                onChange={handleChange}
-              />
-            }
+          <HintedSwitch
+            name="hasRichText"
+            value={hasRichText === "true" ? "false" : "true"}
+            checked={hasRichText === "true"}
+            onChange={handleChange}
             label={i18n("richtext_alt")}
+            hint={i18n("richtext_hint")}
           />
         </Grid>
         {/* 开关：仅显示译文 (不保留原文) */}
@@ -465,17 +508,13 @@ export default function PopupCont({
         </Grid>
         {/* 开关：纯文本扫描翻译模式 (更高性能，但不支持排版保留) */}
         <Grid item xs={6}>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                name="isPlainText"
-                value={!isPlainText}
-                checked={isPlainText}
-                onChange={handleChange}
-              />
-            }
+          <HintedSwitch
+            name="isPlainText"
+            value={!isPlainText}
+            checked={isPlainText}
+            onChange={handleChange}
             label={i18n("plain_text_translate")}
+            hint={i18n("plain_text_hint")}
           />
         </Grid>
       </Grid>
@@ -492,7 +531,7 @@ export default function PopupCont({
           onChange={handleSelectChange}
           fullWidth
         >
-          {OPT_LANGS_FROM.map(([lang, name]) => (
+          {fromLangOptions.map(([lang, name]) => (
             <MenuItem key={lang} value={lang}>
               {name}
             </MenuItem>

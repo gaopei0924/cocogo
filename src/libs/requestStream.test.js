@@ -112,6 +112,236 @@ describe("fetchStreamNative", () => {
   });
 });
 
+// 串流的逾時是「閒置逾時」：資料持續進來就不切斷，安靜太久（或一直等不到回應）才中止
+describe("fetchStreamNative idle timeout", () => {
+  const { TextEncoder: UtilTextEncoder } = require("util");
+  const encoder = new UtilTextEncoder();
+  const originalTimeout = AbortSignal.timeout;
+  const HTTP_TIMEOUT = 30; // 秒
+  const URL = "https://api.example.test/v1/chat/completions";
+
+  const flush = async () => {
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  const advance = async (ms, step = 500) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += step) {
+      await flush();
+      jest.advanceTimersByTime(Math.min(step, ms - elapsed));
+    }
+    await flush();
+  };
+
+  const collect = (iterable) => {
+    const state = { values: [], status: "pending", error: undefined };
+    (async () => {
+      try {
+        for await (const value of iterable) {
+          state.values.push(value);
+        }
+        state.status = "done";
+      } catch (error) {
+        state.status = "rejected";
+        state.error = error;
+      }
+    })();
+    return state;
+  };
+
+  const abortedError = () =>
+    new DOMException("The operation was aborted.", "AbortError");
+
+  // 每隔 intervalMs 送出一段 SSE，共 chunks 段；intervalMs 為 null 時一直不送。
+  // 和瀏覽器一樣，請求被中止時 read() 會失敗
+  const createReader = (signal, { chunks, intervalMs }) => {
+    let sent = 0;
+    return {
+      read: jest.fn(
+        () =>
+          new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(abortedError());
+              return;
+            }
+            let timer;
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(abortedError());
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
+            if (intervalMs === null) return;
+            timer = setTimeout(() => {
+              signal?.removeEventListener("abort", onAbort);
+              if (sent >= chunks) {
+                resolve({ done: true, value: undefined });
+                return;
+              }
+              sent += 1;
+              resolve({
+                done: false,
+                value: encoder.encode(`data: ${sent}\n\n`),
+              });
+            }, intervalMs);
+          })
+      ),
+      cancel: jest.fn(() => Promise.resolve()),
+    };
+  };
+
+  let fetchSignal;
+  let reader;
+
+  const mockStreamingFetch = (readerOptions) => {
+    global.fetch = jest.fn((_, init) => {
+      fetchSignal = init.signal;
+      reader = createReader(init.signal, readerOptions);
+      return Promise.resolve({ ok: true, body: { getReader: () => reader } });
+    });
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    global.TextDecoder = UtilTextDecoder;
+    fetchSignal = undefined;
+    reader = undefined;
+    // 測試環境沒有 AbortSignal.timeout；照瀏覽器的行為補上，才看得出整段逾時的問題
+    AbortSignal.timeout = (ms) => {
+      const controller = new AbortController();
+      setTimeout(
+        () =>
+          controller.abort(
+            new DOMException("signal timed out", "TimeoutError")
+          ),
+        ms
+      );
+      return controller.signal;
+    };
+  });
+
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    global.TextDecoder = originalTextDecoder;
+    if (originalTimeout) {
+      AbortSignal.timeout = originalTimeout;
+    } else {
+      delete AbortSignal.timeout;
+    }
+  });
+
+  test("keeps a stream that sends data every 5 s for 60 s", async () => {
+    mockStreamingFetch({ chunks: 12, intervalMs: 5000 });
+
+    const state = collect(
+      fetchStreamNative(URL, {}, { httpTimeout: HTTP_TIMEOUT })
+    );
+    await advance(70000);
+
+    expect(state.status).toBe("done");
+    expect(state.values).toHaveLength(12);
+    expect(fetchSignal.aborted).toBe(false);
+  });
+
+  test("fails with TimeoutError when the stream goes silent", async () => {
+    mockStreamingFetch({ chunks: 0, intervalMs: null });
+
+    const state = collect(
+      fetchStreamNative(URL, {}, { httpTimeout: HTTP_TIMEOUT })
+    );
+    await advance(29000);
+    expect(state.status).toBe("pending");
+
+    await advance(1500);
+    expect(state.status).toBe("rejected");
+    expect(state.error.name).toBe("TimeoutError");
+    expect(reader.cancel).toHaveBeenCalled();
+  });
+
+  test("fails with TimeoutError when the response never arrives", async () => {
+    global.fetch = jest.fn(
+      (_, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(abortedError()), {
+            once: true,
+          });
+        })
+    );
+
+    const state = collect(
+      fetchStreamNative(URL, {}, { httpTimeout: HTTP_TIMEOUT })
+    );
+    await advance(29000);
+    expect(state.status).toBe("pending");
+
+    await advance(1500);
+    expect(state.status).toBe("rejected");
+    expect(state.error.name).toBe("TimeoutError");
+  });
+
+  // 背景會略過 AbortError（當成使用者取消），所以取消時不能變成 TimeoutError
+  test("still reports a cancellation as AbortError", async () => {
+    mockStreamingFetch({ chunks: 0, intervalMs: null });
+    const controller = new AbortController();
+
+    const state = collect(
+      fetchStreamNative(
+        URL,
+        {},
+        { httpTimeout: HTTP_TIMEOUT, signal: controller.signal }
+      )
+    );
+    await advance(1000);
+    controller.abort();
+    await advance(1000);
+
+    expect(state.status).toBe("rejected");
+    expect(state.error.name).toBe("AbortError");
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test("leaves no timer behind after a normal end", async () => {
+    mockStreamingFetch({ chunks: 2, intervalMs: 1000 });
+
+    const state = collect(
+      fetchStreamNative(URL, {}, { httpTimeout: HTTP_TIMEOUT })
+    );
+    await advance(5000);
+
+    expect(state).toMatchObject({ status: "done", values: ["1", "2"] });
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test("leaves no timer behind when the consumer stops early", async () => {
+    mockStreamingFetch({ chunks: 5, intervalMs: 1000 });
+
+    const iterator = fetchStreamNative(URL, {}, { httpTimeout: HTTP_TIMEOUT });
+    const first = iterator.next();
+    await advance(1500);
+    await expect(first).resolves.toEqual({ value: "1", done: false });
+    await iterator.return();
+
+    expect(reader.cancel).toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test("leaves no timer behind after an HTTP error", async () => {
+    global.fetch = jest.fn(() =>
+      Promise.resolve(new Response("busy", { status: 503 }))
+    );
+
+    const state = collect(
+      fetchStreamNative(URL, {}, { httpTimeout: HTTP_TIMEOUT })
+    );
+    await advance(500);
+
+    expect(state.status).toBe("rejected");
+    expect(state.error.status).toBe(503);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
 describe("fetchStreamNative error redaction", () => {
   afterEach(() => {
     jest.restoreAllMocks();

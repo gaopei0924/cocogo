@@ -87,10 +87,50 @@ function getPromptCacheFields(apiSetting = {}, promptScope) {
   return [];
 }
 
-async function getPromptCacheSig(apiSetting = {}, promptScope) {
+// 規則術語表依詞條排序後序列化，順序不同不算改動；空的術語表與沒給一樣
+function serializeGlossary(glossary) {
+  if (!glossary || typeof glossary !== "object" || Array.isArray(glossary)) {
+    return "";
+  }
+  const entries = Object.entries(glossary).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  );
+  return entries.length ? JSON.stringify(entries) : "";
+}
+
+/**
+ * AI 譯文除了提示詞，還取決於模型、語氣與術語（服務設定的 AI 術語與規則的術語表）。
+ * 這些改了，已讀過的頁面要重新翻譯；批次佇列鍵也用同一個簽章，不同模型的段落才不會併進同一個請求。
+ * 只加在 AI 的範圍：Google、DeepL、Microsoft 這類引擎（plain）的簽章維持原樣，舊快取照常可用。
+ * 注意：這會讓既有的 AI 快取全部失效一次，回頭看讀過的頁面時會重新翻譯（並重新計費）。
+ *
+ * @param {Object} apiSetting 翻譯服務設定
+ * @param {string} promptScope 提示詞範圍
+ * @param {Object} [glossary] 規則的術語表
+ * @returns {string[]} 要一起簽章的欄位
+ */
+function getPromptCacheSettingFields(apiSetting, promptScope, glossary) {
+  if (
+    promptScope !== PROMPT_CACHE_SCOPE_BATCH &&
+    promptScope !== PROMPT_CACHE_SCOPE_NOBATCH &&
+    promptScope !== PROMPT_CACHE_SCOPE_DICT
+  ) {
+    return [];
+  }
+
+  return [
+    String(apiSetting.model ?? ""),
+    String(apiSetting.tone ?? ""),
+    String(apiSetting.aiTerms ?? ""),
+    serializeGlossary(glossary),
+  ];
+}
+
+async function getPromptCacheSig(apiSetting = {}, promptScope, glossary) {
   const promptText = [
     promptScope,
     ...getPromptCacheFields(apiSetting, promptScope),
+    ...getPromptCacheSettingFields(apiSetting, promptScope, glossary),
   ].join("\n");
 
   return (await getCacheDigest(promptText, PROMPT_CACHE_SALT)).slice(0, 16);
@@ -534,7 +574,8 @@ const apiBuiltinAITranslate = async ({ text, from, to, apiSetting }) => {
 };
 
 /**
- * 實際執行翻譯：快取、批次佇列與串流輸出（參數同 apiTranslate，不含 fallbackOnMissingKey 與 textFormat）。
+ * 實際執行翻譯：快取、批次佇列與串流輸出（參數同 apiTranslate，不含 fallbackOnMissingKey）。
+ * textFormat 會一路傳到 AI 回覆的解析：html 譯文要保留 <i1> 這類佔位標籤與實體，不能解碼。
  */
 const translateWithApi = async ({
   text,
@@ -547,6 +588,7 @@ const translateWithApi = async ({
   useCache = true,
   usePool = true,
   signal,
+  textFormat = TEXT_FORMAT_TEXT,
 }) => {
   if (!text) {
     throw new Error("The text cannot be empty.");
@@ -570,7 +612,8 @@ const translateWithApi = async ({
   const [v1, v2] = process.env.REACT_APP_VERSION.split(".");
   const promptSig = await getPromptCacheSig(
     apiSetting,
-    getTranslatePromptCacheScope(apiSetting)
+    getTranslatePromptCacheScope(apiSetting),
+    glossary
   );
   const cacheOpts = {
     apiSlug,
@@ -613,7 +656,8 @@ const translateWithApi = async ({
     const { apiSlug, batchInterval, batchSize, batchLength, useStream } =
       apiSetting;
     const enableStream = useStream && API_SPE_TYPES.stream.has(apiType);
-    const key = `${apiSlug}_${fromLang}_${toLang}_${enableStream ? "stream" : "batch"}_${promptSig}`;
+    // 一個批次只用第一筆任務的參數送出與解析，格式不同（整頁 html、劃詞框 text）要分開排隊
+    const key = `${apiSlug}_${fromLang}_${toLang}_${enableStream ? "stream" : "batch"}_${promptSig}_${textFormat}`;
     const queue = getBatchQueue(key, handleTranslate, {
       batchInterval,
       batchSize,
@@ -632,6 +676,7 @@ const translateWithApi = async ({
       onStreamChunk,
       docInfo,
       signal,
+      textFormat,
     });
   } else {
     // 2.3 不支持批量翻译、需要单个请求执行的 API (如某些流式大模型 API)
@@ -647,6 +692,7 @@ const translateWithApi = async ({
       docInfo,
       onStreamChunk,
       signal,
+      textFormat,
     });
 
     for await (const item of generator) {
@@ -723,7 +769,8 @@ const translateWithApi = async ({
  * @param {AbortSignal} params.signal AbortController 传导的取消控制信号
  * @param {boolean} params.fallbackOnMissingKey 選用的服務缺少 API 金鑰時改用免金鑰的預設服務
  *   （預設 true；呼叫端應傳入 isKeyFallbackEnabled(setting)，設定頁的測試按鈕與輸入框翻譯一律關閉）
- * @param {string} params.textFormat text 的格式：純文字 "text"（預設）或整頁翻譯序列化後的 "html"，決定改用備援服務時要不要跳脫 HTML
+ * @param {string} params.textFormat text 的格式：純文字 "text"（預設）或整頁翻譯序列化後的 "html"，
+ *   決定改用備援服務時要不要跳脫 HTML，以及 AI 譯文要不要解碼實體（html 不解碼，保留佔位標籤）
  * @returns {Promise<Object>} 最终解析出的翻译响应数据 (trText, srLang, srCode, isSame)；
  *   改用備援服務時另有 keyFallback: { fromApiSlug, fromApiName, apiSlug, apiName }（見 markKeyFallbackResult）
  */
@@ -741,13 +788,14 @@ export const apiTranslate = async ({
     ? resolveKeyFallbackSetting(apiSetting)
     : apiSetting;
   if (fallbackSetting === apiSetting) {
-    return translateWithApi({ ...params, apiSetting });
+    return translateWithApi({ ...params, apiSetting, textFormat });
   }
 
   // 新安裝還沒填金鑰時改用免金鑰的預設服務，避免懸停翻譯一直跳錯誤（不改動已儲存的設定）
-  const result = await translateWithApi(
-    adaptFallbackParams(params, fallbackSetting, textFormat)
-  );
+  const result = await translateWithApi({
+    ...adaptFallbackParams(params, fallbackSetting, textFormat),
+    textFormat,
+  });
   // 附上實際翻譯的服務，讓介面告訴使用者文字其實送到了哪裡（快取只存譯文，不受影響）
   return markKeyFallbackResult(
     adaptFallbackResult(result, fallbackSetting, textFormat),

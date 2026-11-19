@@ -171,6 +171,25 @@ describe("handleSubtitle", () => {
     expect(fetchData).not.toHaveBeenCalled();
   });
 
+  // 影片標題裡的 $& 或 {{to}} 要原樣放進提示詞，不能被當成替換語法或再展開一次
+  test("fills subtitle prompt placeholders once and keeps $ patterns", async () => {
+    await handleSubtitle({
+      events,
+      from: "en",
+      to: "zh-TW",
+      apiSetting: {
+        ...getApiSetting(OPT_TRANS_OPENAI),
+        subtitlePrompt: "Video: {{title}} | to {{to}}",
+      },
+      docInfo: { title: "$$ cash & $& {{to}}" },
+    });
+
+    const body = JSON.parse(fetchData.mock.calls[0][1].body);
+    expect(body.messages[0].content).toBe(
+      "Video: $$ cash & $& {{to}} | to zh-TW"
+    );
+  });
+
   test("keeps non-stream request when stream callback is missing", async () => {
     await handleSubtitle({
       events,

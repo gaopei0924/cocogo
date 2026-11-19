@@ -1,19 +1,6 @@
 /**
  * 各种 UI 动画和图标的 SVG 静态模板
  */
-export const loadingSvg = `<svg viewBox="-20 0 100 100" 
-     style="display: inline-block; width: 1em; height: 1em; vertical-align: middle;">
-  <circle fill="#0891B2" stroke="none" cx="6" cy="50" r="6">
-    <animateTransform attributeName="transform" dur="1s" type="translate" values="0 15 ; 0 -15; 0 15" repeatCount="indefinite" begin="0.1"/>
-  </circle>
-  <circle fill="#0891B2" stroke="none" cx="30" cy="50" r="6">
-    <animateTransform attributeName="transform" dur="1s" type="translate" values="0 10 ; 0 -10; 0 10" repeatCount="indefinite" begin="0.2"/>
-  </circle>
-  <circle fill="#0891B2" stroke="none" cx="54" cy="50" r="6">
-    <animateTransform attributeName="transform" dur="1s" type="translate" values="0 5 ; 0 -5; 0 5" repeatCount="indefinite" begin="0.3"/>
-  </circle>
-</svg>
-`;
 
 // 内部辅助函数：在特定的 XML 命名空间中创建 SVG 元素并设置属性
 function createSVGElement(tag, attributes) {
@@ -25,8 +12,59 @@ function createSVGElement(tag, attributes) {
   return el;
 }
 
+// 讀取「減少動態效果」偏好；jsdom 等環境沒有 matchMedia，讀不到一律當成沒有偏好
+function prefersReducedMotion() {
+  try {
+    return !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  } catch {
+    return false;
+  }
+}
+
+// 讓單一圓點上下彈跳（Web Animations API）。
+// 每次只跑一輪（iterations: 1），跑完時圓點若還在頁面上才再跑下一輪：
+// 無限輪（Infinity）的 WAAPI 動畫在節點被移除後不會自動停止，時間軸會一直抓著
+// 已拆下的圓點並每個畫格持續重算，一章翻完數百個載入點就會變成整頁空轉、耗電。
+// 跑完時已被拆下就 cancel()：釋放動畫，圓點回到中線。代價是同一個載入點之後若又被
+// 接回頁面，會維持整齊的靜止樣子（同「減少動態效果」）、不再跳動。目前呼叫端都是
+// 建好就同步插入、拆下就丟棄，碰不到這種情況；日後真有重新掛回的需求，請由呼叫端
+// 重新建立載入點，不要改回 Infinity。
+function bounceDot(circle, amplitude, delay) {
+  // 每段各自 ease-in-out，上下兩端都放慢，等同上游 CSS 版的 animation-timing-function
+  const keyframes = [
+    { transform: `translateY(${amplitude}px)`, easing: "ease-in-out" },
+    { transform: `translateY(-${amplitude}px)`, easing: "ease-in-out" },
+    { transform: `translateY(${amplitude}px)` },
+  ];
+  const animation = circle.animate(keyframes, {
+    duration: 1000,
+    delay,
+    iterations: 1,
+    // 等待起跑與兩輪之間都停在最低點，重播時才不會閃一下回到中線
+    fill: "both",
+  });
+  animation.onfinish = () => {
+    if (!circle.isConnected) {
+      animation.cancel();
+      return;
+    }
+    // 錯開的起跑延遲只在第一輪需要，之後歸零才不會讓三個點的節奏越拉越開
+    animation.effect?.updateTiming?.({ delay: 0 });
+    animation.play();
+  };
+}
+
 /**
  * 动态创建 Loading 动画 SVG 元素节点
+ *
+ * ⚠️ 不可改回 SVG SMIL（<animateTransform>/<animate>/<set>）：
+ *    上游回報在密集頁面上大量移除仍在播放的 SMIL 動畫（例如切換「僅顯示譯文」），
+ *    會觸發 Blink 的斷言（SVGAnimateElement::UpdateKeyframeValues，STATUS_BREAKPOINT），
+ *    整個分頁直接當掉；我們每段翻譯完成、還原、重翻時都會成批拆掉載入點，正是同一種情況。
+ *    也不要學上游在每個 SVG 裡塞 <style>@keyframes：在 HTML 文件中那等於每段都加減一份全頁樣式表。
+ *    改用 Web Animations API：不受網頁 CSP 限制，也不需要任何樣式表；
+ *    環境沒有 Element.animate，或使用者開啟「減少動態效果」時，三個點就靜止顯示。
+ *
  * @returns {SVGElement}
  */
 export function createLoadingSVG() {
@@ -34,13 +72,18 @@ export function createLoadingSVG() {
     viewBox: "-20 0 100 100",
     style:
       "display: inline-block; width: 1em; height: 1em; vertical-align: middle;",
+    // 純裝飾的載入動畫，不讓螢幕閱讀器在每個段落念出一個沒有名稱的圖形
+    "aria-hidden": "true",
+    focusable: "false",
   });
 
   const circleData = [
-    { cx: "6", begin: "0.1", values: "0 15 ; 0 -15; 0 15" },
-    { cx: "30", begin: "0.2", values: "0 10 ; 0 -10; 0 10" },
-    { cx: "54", begin: "0.3", values: "0 5 ; 0 -5; 0 5" },
+    { cx: "6", amplitude: 15, delay: 100 },
+    { cx: "30", amplitude: 10, delay: 200 },
+    { cx: "54", amplitude: 5, delay: 300 },
   ];
+
+  const animate = !prefersReducedMotion();
 
   circleData.forEach((data) => {
     const circle = createSVGElement("circle", {
@@ -50,16 +93,10 @@ export function createLoadingSVG() {
       cy: "50",
       r: "6",
     });
-    const animation = createSVGElement("animateTransform", {
-      attributeName: "transform",
-      dur: "1s",
-      type: "translate",
-      values: data.values,
-      repeatCount: "indefinite",
-      begin: data.begin,
-    });
-    circle.appendChild(animation);
     svg.appendChild(circle);
+    if (animate && typeof circle.animate === "function") {
+      bounceDot(circle, data.amplitude, data.delay);
+    }
   });
 
   return svg;

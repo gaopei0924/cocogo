@@ -48,6 +48,11 @@ const cocogoRulesFor = (transOpen) =>
  * 補了會讓遠端刪掉或改名的規則又跑回來。
  * 同 pattern（去除前後空白後比對）一律以遠端為準；使用者自己加的訂閱源原樣回傳。
  *
+ * Cocogo 規則之間的先後順序要維持：findMatchingRule 取第一條比對到的規則，比較專門的
+ * （readnow.kobo.com）一定要排在比較寬的（*.kobo.com）前面。清單裡已經有後面那條時，
+ * 缺的這條插在它前面，不能補在最後。會遇到這種清單的情況：舊版建置把當時的內建規則
+ * （只有 *.kobo.com）寫進快取初值，之後一直沒同步成功就升級；或遠端檔案日後只收了其中一條。
+ *
  * @param {string} url 訂閱規則的 URL
  * @param {Array<Object>} rules 遠端（或快取）的規則清單
  * @returns {Array<Object>} 預設訂閱源回傳新陣列；其他訂閱源回傳原清單
@@ -58,14 +63,29 @@ export const withBuiltinRules = (url, rules) => {
     return rules;
   }
 
-  const remoteRules = Array.isArray(rules) ? rules : [];
-  const remotePatterns = new Set(
-    remoteRules.map((rule) => trimPattern(rule?.pattern))
-  );
-  const additions = cocogoRulesFor(defaultSub[1]).filter(
-    ({ pattern }) => !remotePatterns.has(trimPattern(pattern))
-  );
-  return [...remoteRules, ...additions];
+  const merged = Array.isArray(rules) ? [...rules] : [];
+  const indexOfPattern = (pattern) =>
+    merged.findIndex(
+      (rule) => trimPattern(rule?.pattern) === trimPattern(pattern)
+    );
+  const cocogoRules = cocogoRulesFor(defaultSub[1]);
+
+  // 從最後一條往前補：輪到某一條時，排在它後面的 Cocogo 規則都已經在清單裡了
+  for (let i = cocogoRules.length - 1; i >= 0; i -= 1) {
+    const rule = cocogoRules[i];
+    if (indexOfPattern(rule.pattern) !== -1) {
+      continue;
+    }
+    const laterIndexes = cocogoRules
+      .slice(i + 1)
+      .map(({ pattern }) => indexOfPattern(pattern))
+      .filter((index) => index !== -1);
+    const insertAt = laterIndexes.length
+      ? Math.min(...laterIndexes)
+      : merged.length;
+    merged.splice(insertAt, 0, rule);
+  }
+  return merged;
 };
 
 /**

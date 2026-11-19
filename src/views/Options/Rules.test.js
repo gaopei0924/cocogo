@@ -13,6 +13,10 @@ import {
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+// 這個檔案的每個測試都會渲染整份 MUI 設定表單，花的是 CPU（React／MUI 開發模式加上 jsdom 排版），
+// 不是在等待；機器忙的時候單一測試可能超過 Jest 預設的 5 秒，所以放寬到 30 秒。
+jest.setTimeout(30000);
+
 jest.mock("../../hooks/I18n", () => ({
   useI18n: () => (key) => key,
 }));
@@ -50,13 +54,27 @@ jest.mock("../../hooks/Confirm", () => ({
   useConfirm: () => jest.fn(),
 }));
 
-jest.mock("../../hooks/Api", () => ({
-  useApiList: () => ({ enabledApis: [] }),
-}));
+// 用真正的 OpenAI 設定與內建譯文樣式：規則表單的翻譯服務與譯文樣式選單才有預設值
+// （OpenAI、style_none、cocogo_reading）對應的選項，不會印 MUI out-of-range 警告
+jest.mock("../../hooks/Api", () => {
+  const { DEFAULT_API_LIST, OPT_TRANS_OPENAI } =
+    jest.requireActual("../../config");
+  const enabledApis = DEFAULT_API_LIST.filter(
+    (api) => api.apiSlug === OPT_TRANS_OPENAI
+  );
+  return { useApiList: () => ({ enabledApis }) };
+});
 
-jest.mock("../../hooks/CustomStyles", () => ({
-  useAllTextStyles: () => ({ allTextStyles: [] }),
-}));
+jest.mock("../../hooks/CustomStyles", () => {
+  // 和 hooks/CustomStyles.js 的 builtinStyles 同樣的形狀
+  const { OPT_STYLE_ALL } = jest.requireActual("../../config");
+  const allTextStyles = OPT_STYLE_ALL.map((styleSlug) => ({
+    styleSlug,
+    styleName: styleSlug,
+    styleCode: "",
+  }));
+  return { useAllTextStyles: () => ({ allTextStyles }) };
+});
 
 jest.mock("./HelpButton", () => {
   return function HelpButton() {

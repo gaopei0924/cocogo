@@ -200,7 +200,10 @@ export default class TranslatorManager {
     this.#teardownSpaListeners();
 
     if (this.#isUserscript) {
-      window.removeEventListener("message", this.#innerMessageHandler);
+      // 🔒 與 #setupMessageListeners 對稱：只有油猴 iframe 註冊過 window message 監聽
+      if (this.#isIframe) {
+        window.removeEventListener("message", this.#innerMessageHandler);
+      }
     } else {
       browser.runtime.onMessage.removeListener(this.#browserMessageHandler);
     }
@@ -506,10 +509,16 @@ export default class TranslatorManager {
    *
    * 🔒 不註冊任何網頁可觸發的指令入口：以前的公開事件 "cocogo_translator" 已移除；
    * runtime 通道網頁送不進來（manifest 沒有 externally_connectable）。
+   * 🔒 油猴模式的 window message 只有 iframe 會註冊：轉發只會由上層往下送，頂層 frame
+   *    從來收不到正當的轉發（自己的 Popup、懸浮球、快捷鍵、選單都直接呼叫 processActions），
+   *    頂層收到的 message 只可能來自網頁本身，所以頂層根本不註冊監聽；
+   *    #handleInnerMessage 開頭的頂層檢查保留，當第二道防線。
    */
   #setupMessageListeners() {
     if (this.#isUserscript) {
-      window.addEventListener("message", this.#innerMessageHandler);
+      if (this.#isIframe) {
+        window.addEventListener("message", this.#innerMessageHandler);
+      }
       return;
     }
     browser.runtime.onMessage.addListener(this.#browserMessageHandler);
@@ -558,13 +567,17 @@ export default class TranslatorManager {
   }
 
   /**
-   * 处理油猴模式下 iframe 或页面内 postMessage 通信（扩展模式不注册）。
+   * 處理油猴模式下 iframe 收到的 postMessage 轉發（擴充功能模式與油猴頂層 frame 都不註冊）。
    *
-   * 🔒 正當的發送端只有上層 frame 內容腳本的 sendIframeMsg，因此只接受來自父視窗
-   * （頂層則是自己）、且屬於可轉發動作的訊息。父頁面本身的網頁腳本同樣能發送，
+   * 🔒 正當的發送端只有上層 frame 內容腳本的 sendIframeMsg，因此只接受來自父視窗、
+   * 且屬於可轉發動作的訊息。父頁面本身的網頁腳本同樣能發送，
    * 所以內容仍視為不可信，規則更新照樣經過白名單。油猴模式沒有背景頁可用，這是已知的殘留風險。
+   * 🔒 頂層 frame 的 window.parent 就是自己，網頁腳本 postMessage 給自己就能冒充上層轉發，
+   *    叫 Cocogo 翻譯（花使用者的 API 額度）、改目標語言，再被轉發進所有子 iframe，
+   *    所以頂層一律不處理。
    */
   #handleInnerMessage(event) {
+    if (!this.#isIframe) return;
     if (event.source !== window.parent) return;
     const message = parsePageMessage(event.data);
     if (!message || !isFrameRelayAction(message.action)) return;

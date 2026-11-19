@@ -6,11 +6,12 @@ import Header from "../Popup/Header";
 import Box from "@mui/material/Box";
 import Divider from "@mui/material/Divider";
 import useWindowSize from "../../hooks/WindowSize";
-import { MSG_OPEN_OPTIONS, MSG_POPUP_TOGGLE } from "../../config";
+import { MSG_OPEN_OPTIONS, MSG_POPUP_TOGGLE, newI18n } from "../../config";
 import PopupCont from "../Popup/PopupCont";
 import { isExt } from "../../libs/client";
 import { sendBgMsg } from "../../libs/msg";
 import { subscribeInnerAction } from "../../libs/innerChannel";
+import { useEscapeToClose } from "../../hooks/useTranboxShortcuts";
 
 /**
  * 内容页悬浮控制面板的主入口视图组件
@@ -41,6 +42,10 @@ export default function Action({ translator, processActions }) {
       window.removeEventListener("click", handleWindowClick);
     };
   }, []);
+
+  // 面板開著時按 Esc 關閉（規則見 hooks/useTranboxShortcuts.js 的 useEscapeToClose）
+  const handleClosePopup = useCallback(() => setShowPopup(false), []);
+  useEscapeToClose(showPopup, handleClosePopup);
 
   // 订阅扩展的内部指令，用以接收点击悬浮球等动作触发的展开/收起面板信号。
   // 🔒 走模組內的通道而不是 document 事件，網頁無法偽造（見 libs/innerChannel.js）
@@ -77,6 +82,10 @@ export default function Action({ translator, processActions }) {
     };
   }, [windowSize]);
 
+  // 面板的可讀名稱。這裡還在 SettingProvider 外面，不能用 useI18n，
+  // 直接依目前設定的介面語言讀字典（缺字時由 newI18n 退回繁中、英文）
+  const panelLabel = newI18n(setting?.uiLang)("content_panel_label");
+
   return (
     <SettingProvider context="contentPopup">
       <ThemeProvider>
@@ -85,6 +94,7 @@ export default function Action({ translator, processActions }) {
             key="pop"
             {...popProps}
             usePaper // 启用阴影卡片卡纸背景
+            dialogLabel={panelLabel} // 以具名對話框呈現給螢幕閱讀器（不是強制回應）
             handler={
               // 指针按下此 Header 区域可以整体拖动面板
               <Box style={{ cursor: "move" }}>

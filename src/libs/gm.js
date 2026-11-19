@@ -79,9 +79,12 @@ function getGmInfo() {
 
 /**
  * 注入网页的初始化脚本，用于将油猴基本信息与事件通道公开给页面环境。
+ *
+ * ⚠️ 會被 common.js 以 toString 序列化送進頁面，不可帶 istanbul 計數器（否則 --coverage 時
+ *    頁面腳本會 ReferenceError），所以函式前標了 istanbul ignore next，不要拿掉。
  * @param {string} ping 特权环境监听的自定义 CustomEvent 事件名称
  */
-export const injectScript = (ping) => {
+export const injectScript = /* istanbul ignore next */ (ping) => {
   window.APP_INFO = {
     name: process.env.REACT_APP_NAME,
     version: process.env.REACT_APP_VERSION,

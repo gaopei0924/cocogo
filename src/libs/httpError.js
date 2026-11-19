@@ -12,6 +12,8 @@ const UNREADABLE_BODY = "Unable to read error body";
 
 // 舊版串流錯誤只有狀態碼，沒有回應內容
 const LEGACY_STREAM_ERROR_RE = /HTTP error! status: (\d{3})/;
+// Chrome 原生訊息通道替背景頁拒絕的錯誤加上的前綴（"Uncaught Error: " 或只有 "Uncaught "）
+const UNCAUGHT_PREFIX_RE = /^Uncaught (?:[A-Za-z]*(?:Error|Exception): )?/;
 
 // 停用或不存在的模型，服務商會回 400 或 404
 const MODEL_ERROR_STATUSES = new Set([400, 404]);
@@ -298,8 +300,38 @@ const redactUrlPath = (url, secrets) => {
   return `${origin}${redactSecrets(url.slice(origin.length), secrets)}`;
 };
 
+// Retry-After 只有兩種寫法：整數秒數，或 HTTP 日期（一定帶英文星期或月份）
+const RETRY_AFTER_SECONDS_RE = /^\d+$/;
+const RETRY_AFTER_DATE_RE = /[a-z]/i;
+
+/**
+ * 讀出限流回應的 Retry-After，換成「還要等幾秒」。
+ * 標頭沒有、格式看不懂，或回應物件根本沒有 headers 時回傳 undefined。
+ *
+ * @param {Response} res 失敗的 Fetch Response
+ * @returns {number|undefined} 要等的秒數（已過的日期為 0）
+ */
+const readRetryAfter = (res) => {
+  let value;
+  try {
+    value = res.headers?.get?.("retry-after");
+  } catch {
+    return undefined;
+  }
+  const text = typeof value === "string" ? value.trim() : "";
+  if (RETRY_AFTER_SECONDS_RE.test(text)) {
+    return Number(text);
+  }
+  const date = RETRY_AFTER_DATE_RE.test(text) ? Date.parse(text) : NaN;
+  return Number.isNaN(date)
+    ? undefined
+    : Math.max(0, Math.ceil((date - Date.now()) / 1000));
+};
+
 /**
  * 依失敗的回應建立錯誤物件，message 為可被 parseHttpError 讀回的 JSON 字串。
+ * 有 Retry-After 時一併放進 JSON（retryAfter，單位秒）：錯誤從背景轉送到網頁時只留 message，
+ * 請求池要靠它決定限流後等多久。
  * 網址只留到路徑，請求帶的憑證與最終網址查詢參數裡的金鑰都會從網址路徑與回應內容遮掉。
  *
  * @param {Response} res 失敗的 Fetch Response
@@ -318,16 +350,20 @@ export const createHttpError = async (res, { secrets = [] } = {}) => {
     statusText: redactSecrets(res.statusText, allSecrets),
     response: redactDeep(await readErrorBody(res), allSecrets),
   };
+  const retryAfter = readRetryAfter(res);
+  if (retryAfter !== undefined) {
+    detail.retryAfter = retryAfter;
+  }
   return Object.assign(new Error(JSON.stringify(detail)), {
     status: res.status,
   });
 };
 
 /**
- * 從錯誤（或錯誤訊息）讀回 HTTP 狀態碼與回應內容。
+ * 從錯誤（或錯誤訊息）讀回 HTTP 狀態碼與回應內容；回應帶了 Retry-After 時也讀回 retryAfter（秒）。
  *
  * @param {Error|string|null|undefined} error 請求層丟出的錯誤
- * @returns {{status: number, response: *}|null} 不是 HTTP 錯誤時回傳 null
+ * @returns {{status: number, response: *, retryAfter?: number}|null} 不是 HTTP 錯誤時回傳 null
  */
 export const parseHttpError = (error) => {
   const message = typeof error === "string" ? error : error?.message;
@@ -336,9 +372,15 @@ export const parseHttpError = (error) => {
   }
 
   try {
-    const detail = JSON.parse(message);
+    // 背景頁經 Chrome 原生訊息通道拒絕的錯誤會多一段 "Uncaught Error: "（見 libs/msg.js normalizeBgError）；
+    // sendBgMsg 已經還原過，這裡再容錯一次，避免其他路徑漏掉。
+    const detail = JSON.parse(message.replace(UNCAUGHT_PREFIX_RE, ""));
     if (Number.isInteger(detail?.status)) {
-      return { status: detail.status, response: detail.response };
+      const parsed = { status: detail.status, response: detail.response };
+      if (Number.isFinite(detail.retryAfter) && detail.retryAfter >= 0) {
+        parsed.retryAfter = detail.retryAfter;
+      }
+      return parsed;
     }
   } catch {
     // 不是 JSON 格式，改試舊版串流錯誤

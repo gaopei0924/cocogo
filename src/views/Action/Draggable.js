@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, useRef, useCallback } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useRef,
+  useCallback,
+} from "react";
 import { limitNumber } from "../../libs/utils";
 import { isMobile } from "../../libs/mobile";
 import { putFab } from "../../libs/storage";
@@ -7,6 +14,13 @@ import Paper from "@mui/material/Paper";
 
 // 鍵盤聚焦時離視窗邊的距離：懸浮球的焦點環畫在按鈕外 4px（見 hooks/Theme.js），再留 2px
 const KEYBOARD_FOCUS_INSET = 6;
+// 吸邊位置差不到這麼多（px）就當成沒變，不重寫 storage（百分比換算回 px 會有小數誤差）
+const SAVED_POSITION_EPSILON = 0.5;
+
+// 兩個 px 位置是否相同；有一邊不是有效數字時當成不同，照舊寫入 storage
+const isSamePosition = (a, b) =>
+  Math.abs(a.x - b.x) <= SAVED_POSITION_EPSILON &&
+  Math.abs(a.y - b.y) <= SAVED_POSITION_EPSILON;
 
 // 计算吸附到最近视口边缘的 X 或 Y 坐标
 const getEdgePosition = ({
@@ -85,6 +99,9 @@ export default function Draggable({
   handler, // 点击并开始拖拽的触发区域
   children, // 容器内部的主体渲染元素
   usePaper,
+  // 有值時外框是具名的 role="dialog"，螢幕閱讀器才念得出這是哪個面板；
+  // 不加 aria-modal、不鎖焦點，網頁照樣能用。懸浮球不傳，維持原樣
+  dialogLabel,
 }) {
   const [hover, setHover] = useState(false);
   // 鍵盤聚焦中：吸邊時也要完整顯示，否則用 Tab 走到懸浮球只看得到 20% 透明的半顆
@@ -109,6 +126,8 @@ export default function Draggable({
   });
   // 缓存防抖的 putFab，用于将最新的拖拽坐标写入本地 storage 持久化
   const setFabPosition = useMemo(() => debounce(putFab, 500), []);
+  // 最後一次存進 storage 的吸邊位置（收起時的 px 座標）；一開始就是傳進來的已存位置
+  const savedPositionRef = useRef({ x: left, y: top });
 
   // 执行 transform 移动的 DOM 操作
   const applyTransform = useCallback((x, y) => {
@@ -137,7 +156,9 @@ export default function Draggable({
   }, [applyTransform]);
 
   // 贴边自动吸附效果逻辑
-  useEffect(() => {
+  // 用 layout effect：容器一開始在 top:0; left:0，要在瀏覽器畫出第一個畫面前就移到吸邊位置，
+  // 否則載入頁面時懸浮球會先在左上角閃一下。只有吸邊的懸浮球走這裡，不吸邊的面板不受影響
+  useLayoutEffect(() => {
     if (!snapEdge || !!origin) {
       return;
     }
@@ -146,14 +167,17 @@ export default function Draggable({
       x: position.x * windowWidth,
       y: position.y * windowHeight,
     };
-
-    const edgePosition = getEdgePosition({
+    const edgeArgs = {
       x: currentPosition.x,
       y: currentPosition.y,
       width,
       height,
       windowWidth,
       windowHeight,
+    };
+
+    const edgePosition = getEdgePosition({
+      ...edgeArgs,
       hover: expanded,
       inset: keyboardFocus ? KEYBOARD_FOCUS_INSET : 0,
     });
@@ -165,7 +189,18 @@ export default function Draggable({
       y: edgePosition.y / windowHeight,
     };
     setPosition(percentageEdge);
-    setFabPosition(edgePosition);
+
+    // 只存收起時的吸邊位置，而且有變才存。滑鼠移入、鍵盤聚焦只是畫面上展開；
+    // 每次載入頁面、每次移入移出都寫一次 storage，會跟設定頁搶著改同一份懸浮球設定
+    const collapsedPosition = getEdgePosition({
+      ...edgeArgs,
+      hover: false,
+      inset: 0,
+    });
+    if (!isSamePosition(collapsedPosition, savedPositionRef.current)) {
+      savedPositionRef.current = collapsedPosition;
+      setFabPosition(collapsedPosition);
+    }
   }, [
     origin,
     expanded,
@@ -282,6 +317,8 @@ export default function Draggable({
   return (
     <div
       ref={containerRef}
+      role={dialogLabel ? "dialog" : undefined}
+      aria-label={dialogLabel || undefined}
       style={{
         opacity,
         position: "fixed",

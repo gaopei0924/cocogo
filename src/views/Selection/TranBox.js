@@ -401,6 +401,25 @@ function TranBoxContent({
 }
 
 /**
+ * 翻譯框的外框：以具名的 role="dialog" 呈現，螢幕閱讀器才念得出這是 Cocogo 翻譯框。
+ * 不加 aria-modal、不鎖焦點，網頁照樣能用。要放在 SettingProvider 裡面，名稱才會跟著介面語言。
+ * role 與 aria-label 由 DraggableResizable 放到最外框。
+ *
+ * @param {Object} props 原樣傳給 DraggableResizable。
+ */
+function TranBoxFrame(props) {
+  const i18n = useI18n();
+
+  return (
+    <DraggableResizable
+      role="dialog"
+      aria-label={i18n("tranbox_dialog_label")}
+      {...props}
+    />
+  );
+}
+
+/**
  * 划词翻译框的主容器入口组件 (控制拖拽外壳及规则分发)
  */
 export default function TranBox(props) {
@@ -427,7 +446,7 @@ export default function TranBox(props) {
       <ThemeProvider styles={props.extStyles}>
         {props.showBox && (
           // 渲染可拖动可缩放的外壳
-          <DraggableResizable
+          <TranBoxFrame
             position={props.boxPosition}
             size={props.boxSize}
             setSize={props.setBoxSize}
@@ -466,7 +485,7 @@ export default function TranBox(props) {
               aiDictPromptSlug={props.tranboxSetting.aiDictPromptSlug}
               selectionContext={props.selectionContext}
             />
-          </DraggableResizable>
+          </TranBoxFrame>
         )}
       </ThemeProvider>
     </SettingProvider>

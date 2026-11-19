@@ -425,6 +425,475 @@ describe("handleTranslate", () => {
   });
 });
 
+describe("handleTranslate prompt placeholders", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const sendNobatch = async (text, update = {}, docInfo) => {
+    fetchData.mockResolvedValueOnce({
+      choices: [{ message: { content: "譯文" } }],
+    });
+    await collectAsyncGenerator(
+      handleTranslate([text], {
+        from: "en",
+        to: "zh-TW",
+        fromLang: "English",
+        toLang: "Traditional Chinese",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: getNobatchApiSetting(update),
+        usePool: false,
+        docInfo,
+      })
+    );
+    return JSON.parse(fetchData.mock.calls[0][1].body).messages;
+  };
+
+  // $$、$&、$' 在字串替換裡有特殊意義，選取的文字要原樣送給模型
+  test("keeps $ patterns in the selected text as written", async () => {
+    const messages = await sendNobatch("costs $$5 and $& or $' it");
+
+    expect(messages[0].content).toBe("Translate costs $$5 and $& or $' it.");
+  });
+
+  // 只代入一次：頁面標題裡剛好有 {{text}} 也不能再被展開
+  test("does not expand placeholders that appear inside page info", async () => {
+    const messages = await sendNobatch(
+      "hello",
+      {
+        nobatchPrompt: "Title: {{title}}\nTranslate {{text}} to {{to}}.",
+        nobatchUserPrompt: "Context: {{context}}\nText: {{text}}",
+      },
+      { title: "{{text}} & $& costs", context: "price $' and {{to}}" }
+    );
+
+    expect(messages[0].content).toBe(
+      "Title: {{text}} & $& costs\nTranslate hello to zh-TW."
+    );
+    expect(messages[messages.length - 1].content).toBe(
+      "Context: price $' and {{to}}\nText: hello"
+    );
+  });
+
+  test("leaves unknown placeholders untouched", async () => {
+    const messages = await sendNobatch("hello", {
+      nobatchPrompt: "Translate {{text}} {{unknown}}.",
+    });
+
+    expect(messages[0].content).toBe("Translate hello {{unknown}}.");
+  });
+});
+
+// 整頁翻譯送出的是已跳脫的 HTML，<i1>…</i1> 是連結、斜體、粗體的佔位標籤，
+// 譯文會寫回 innerHTML：html 格式不能解碼，否則格式消失、&lt;div&gt; 也會變成真的標籤
+describe("handleTranslate rich-text placeholders", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const RICH_TEXT = "<i1>斜體</i1> &amp; 文字";
+  const RICH_JSON = JSON.stringify({
+    translations: [{ id: 0, text: RICH_TEXT, sourceLanguage: "en" }],
+  });
+
+  const chatResponse = (content) => ({
+    choices: [{ message: { content } }],
+  });
+
+  const translateRich = (textFormat, update = {}) =>
+    collectAsyncGenerator(
+      handleTranslate(["<i1>Italic</i1> &amp; text"], {
+        from: "en",
+        to: "zh-TW",
+        fromLang: "English",
+        toLang: "Traditional Chinese",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_OPENAI),
+          useStream: false,
+          ...update,
+        },
+        usePool: false,
+        textFormat,
+      })
+    );
+
+  // 程式碼圍欄被拆在不同 chunk 時串流 JSON 解析器會失敗，所有段落改由結尾補齊
+  async function* fenceSplitStream() {
+    for (const content of ["```", "json", `\n${RICH_JSON}`, "\n```"]) {
+      yield JSON.stringify({ choices: [{ delta: { content } }] });
+    }
+  }
+
+  test("keeps placeholder tags and entities in a non-stream html batch", async () => {
+    fetchData.mockResolvedValueOnce(chatResponse(RICH_JSON));
+
+    await expect(translateRich("html")).resolves.toEqual([
+      { id: 0, result: [RICH_TEXT, "en"] },
+    ]);
+  });
+
+  test.each([["text"], [undefined]])(
+    "still decodes plain text results (textFormat %p)",
+    async (textFormat) => {
+      fetchData.mockResolvedValueOnce(chatResponse(RICH_JSON));
+
+      await expect(translateRich(textFormat)).resolves.toEqual([
+        { id: 0, result: ["斜體 & 文字", "en"] },
+      ]);
+    }
+  );
+
+  test("keeps tags when the model answers html in plain lines", async () => {
+    fetchData.mockResolvedValueOnce(chatResponse(RICH_TEXT));
+
+    await expect(translateRich("html")).resolves.toEqual([
+      { id: 0, result: [RICH_TEXT, ""] },
+    ]);
+  });
+
+  test("keeps tags when the stream gap fill parses the whole reply", async () => {
+    fetchStream.mockReturnValueOnce(fenceSplitStream());
+
+    await expect(
+      translateRich("html", { useStream: true, streamRenderMode: "disabled" })
+    ).resolves.toEqual([{ id: 0, result: [RICH_TEXT, "en"] }]);
+    expect(fetchData).not.toHaveBeenCalled();
+  });
+
+  test("decodes the stream gap fill for plain text", async () => {
+    fetchStream.mockReturnValueOnce(fenceSplitStream());
+
+    await expect(
+      translateRich("text", { useStream: true, streamRenderMode: "disabled" })
+    ).resolves.toEqual([{ id: 0, result: ["斜體 & 文字", "en"] }]);
+  });
+
+  // 文件裡的 resHook 範例直接回傳 parseAIRes(content)：沒指定格式時維持原本的解碼行為
+  test("parseAIRes given to resHook still decodes by default", async () => {
+    fetchData.mockResolvedValueOnce(chatResponse(RICH_JSON));
+
+    await expect(
+      translateRich("html", {
+        resHook:
+          "async ({ res, parseAIRes }) => ({ translations: parseAIRes(res.choices[0].message.content) })",
+      })
+    ).resolves.toEqual([{ id: 0, result: ["斜體 & 文字", "en"] }]);
+  });
+});
+
+// 模型漏掉或合併某一段時，譯文要依模型回的 id 對到段落，不能照陣列位置往前遞補
+describe("handleTranslate batch alignment by model id", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const FOUR = ["one", "two", "three", "four"];
+  const chat = (content) => ({ choices: [{ message: { content } }] });
+  const jsonOf = (items) => JSON.stringify({ translations: items });
+  async function* streamOf(contents) {
+    for (const content of contents) {
+      yield JSON.stringify({ choices: [{ delta: { content } }] });
+    }
+  }
+
+  const run = (texts, update = {}) =>
+    collectAsyncGenerator(
+      handleTranslate(texts, {
+        from: "en",
+        to: "zh-TW",
+        fromLang: "English",
+        toLang: "Traditional Chinese",
+        langMap: () => "",
+        glossary: "",
+        apiSetting: {
+          ...getApiSetting(OPT_TRANS_OPENAI),
+          useStream: false,
+          streamRenderMode: "disabled",
+          ...update,
+        },
+        usePool: false,
+      })
+    );
+
+  test("non-stream: a skipped id leaves only that paragraph untranslated", async () => {
+    fetchData.mockResolvedValueOnce(
+      chat(
+        jsonOf([
+          { id: 0, text: "一" },
+          { id: 1, text: "二" },
+          { id: 3, text: "四" },
+        ])
+      )
+    );
+
+    await expect(run(FOUR)).resolves.toEqual([
+      { id: 0, result: ["一", ""] },
+      { id: 1, result: ["二", ""] },
+      { id: 3, result: ["四", ""] },
+    ]);
+  });
+
+  test("non-stream: keeps only the first copy of a duplicate id", async () => {
+    fetchData.mockResolvedValueOnce(
+      chat(
+        jsonOf([
+          { id: 0, text: "一" },
+          { id: 1, text: "二" },
+          { id: 1, text: "貳" },
+          { id: 2, text: "三" },
+          { id: 3, text: "四" },
+        ])
+      )
+    );
+
+    await expect(run(FOUR)).resolves.toEqual([
+      { id: 0, result: ["一", ""] },
+      { id: 1, result: ["二", ""] },
+      { id: 2, result: ["三", ""] },
+      { id: 3, result: ["四", ""] },
+    ]);
+  });
+
+  test("non-stream: ignores ids outside the batch", async () => {
+    fetchData.mockResolvedValueOnce(
+      chat(
+        jsonOf([
+          { id: -1, text: "負" },
+          { id: 0, text: "一" },
+          { id: 7, text: "八" },
+        ])
+      )
+    );
+
+    await expect(run(["one", "two"])).resolves.toEqual([
+      { id: 0, result: ["一", ""] },
+    ]);
+  });
+
+  test("stream: the gap fill does not give a skipped paragraph the next one's text", async () => {
+    fetchStream.mockReturnValueOnce(
+      streamOf([
+        '{"translations":[',
+        '{"id":0,"text":"一"},',
+        '{"id":1,"text":"二"},',
+        '{"id":3,"text":"四"}',
+        "]}",
+      ])
+    );
+
+    await expect(run(FOUR, { useStream: true })).resolves.toEqual([
+      { id: 0, result: ["一", ""] },
+      { id: 1, result: ["二", ""] },
+      { id: 3, result: ["四", ""] },
+    ]);
+  });
+
+  test("stream: ignores duplicate and out-of-range ids", async () => {
+    fetchStream.mockReturnValueOnce(
+      streamOf([
+        '{"translations":[{"id":0,"text":"一"},',
+        '{"id":0,"text":"壹"},{"id":5,"text":"六"},',
+        '{"id":1,"text":"二"}]}',
+      ])
+    );
+
+    await expect(run(["one", "two"], { useStream: true })).resolves.toEqual([
+      { id: 0, result: ["一", ""] },
+      { id: 1, result: ["二", ""] },
+    ]);
+  });
+
+  // 截斷的多行 JSON 解析失敗時，不能把 "translations": [ 這種 JSON 片段當成譯文
+  test("stream: a truncated pretty-printed JSON reply never becomes a translation", async () => {
+    fetchStream.mockReturnValueOnce(
+      streamOf([
+        '{\n  "translations": [\n',
+        '    {"id": 0, "text": "一"},\n',
+        '    {"id": 1, "text": "二',
+      ])
+    );
+
+    await expect(run(["one", "two"], { useStream: true })).resolves.toEqual([
+      { id: 0, result: ["一", ""] },
+    ]);
+  });
+
+  test("a single text answered in plain text still works (non-stream)", async () => {
+    fetchData.mockResolvedValueOnce(chat("你好"));
+
+    await expect(run(["hello"])).resolves.toEqual([
+      { id: 0, result: ["你好", ""] },
+    ]);
+  });
+
+  test("a single text answered in plain text still works (stream)", async () => {
+    fetchStream.mockReturnValueOnce(streamOf(["你", "好"]));
+
+    await expect(run(["hello"], { useStream: true })).resolves.toEqual([
+      { id: 0, result: ["你好", ""] },
+    ]);
+  });
+
+  test("plain lines map by position only when the line count matches", async () => {
+    fetchData.mockResolvedValueOnce(chat("甲\n\n乙"));
+    await expect(run(["a", "b"])).resolves.toEqual([
+      { id: 0, result: ["甲", ""] },
+      { id: 1, result: ["乙", ""] },
+    ]);
+
+    fetchData.mockResolvedValueOnce(chat("只有一行"));
+    await expect(run(["a", "b"])).rejects.toThrow(
+      "translate got an unexpected result"
+    );
+  });
+
+  // resHook 回傳的 translations 照舊依位置對應
+  test("resHook results stay positional", async () => {
+    fetchData.mockResolvedValueOnce(chat("ignored"));
+
+    await expect(
+      run(["a", "b"], {
+        resHook: 'async () => ({ translations: [["甲", "en"], ["乙", "en"]] })',
+      })
+    ).resolves.toEqual([
+      { id: 0, result: ["甲", "en"] },
+      { id: 1, result: ["乙", "en"] },
+    ]);
+  });
+
+  // 只有一段時整份純文字回答就是這段的譯文：[1] 註腳開頭或分成多行都不能變成錯誤
+  test.each([
+    ["non-stream", false],
+    ["stream", true],
+  ])(
+    "a single text answered with a footnote marker still works (%s)",
+    async (_, useStream) => {
+      if (useStream) {
+        fetchStream.mockReturnValueOnce(streamOf(["[1] 參見", "第二章。"]));
+      } else {
+        fetchData.mockResolvedValueOnce(chat("[1] 參見第二章。"));
+      }
+
+      await expect(run(["[1] See chapter 2."], { useStream })).resolves.toEqual(
+        [{ id: 0, result: ["[1] 參見第二章。", ""] }]
+      );
+    }
+  );
+
+  test.each([
+    ["non-stream", false],
+    ["stream", true],
+  ])(
+    "a single text answered on several lines keeps the whole answer (%s)",
+    async (_, useStream) => {
+      if (useStream) {
+        fetchStream.mockReturnValueOnce(streamOf(["第一行\n", "第二行"]));
+      } else {
+        fetchData.mockResolvedValueOnce(chat("第一行\n第二行"));
+      }
+
+      await expect(run(["line one line two"], { useStream })).resolves.toEqual([
+        { id: 0, result: ["第一行\n第二行", ""] },
+      ]);
+    }
+  );
+
+  // 只有一段時放寬了逐行規則，截斷的 JSON 仍然不能被當成譯文
+  test("a single text answered with truncated JSON is still rejected", async () => {
+    fetchData.mockResolvedValueOnce(
+      chat('{"translations":[{"id":0,"text":"一')
+    );
+
+    await expect(run(["one"])).rejects.toThrow(
+      "translate got an unexpected result"
+    );
+  });
+
+  // 開頭先講一句話、後面接著截斷的 JSON：行數剛好等於段落數也不能把 JSON 片段當成譯文
+  test("stream: a chatter-prefixed truncated JSON reply never becomes a translation", async () => {
+    fetchStream.mockReturnValueOnce(
+      streamOf([
+        "Here you go:\n",
+        '{"translations":[{"id":0,"text":"一"},{"id":1,"text":"二',
+      ])
+    );
+
+    await expect(run(["one", "two"], { useStream: true })).resolves.toEqual([]);
+  });
+
+  // 模型把整批從 1 開始編號（剛好是 1..N 各一次）時，0 起算的解讀不成立，整批往前移一號
+  test("non-stream: a batch numbered 1..N is shifted back to 0..N-1", async () => {
+    fetchData.mockResolvedValueOnce(
+      chat(
+        jsonOf([
+          { id: 1, text: "一" },
+          { id: 2, text: "二" },
+        ])
+      )
+    );
+
+    await expect(run(["one", "two"])).resolves.toEqual([
+      { id: 0, result: ["一", ""] },
+      { id: 1, result: ["二", ""] },
+    ]);
+  });
+
+  // 不是剛好 1..N 時無法判斷是不是從 1 起算，照模型的 id 對應
+  test("non-stream: ids are not shifted unless they are exactly 1..N", async () => {
+    fetchData.mockResolvedValueOnce(
+      chat(
+        jsonOf([
+          { id: 1, text: "二" },
+          { id: 2, text: "三" },
+        ])
+      )
+    );
+
+    await expect(run(["one", "two", "three"])).resolves.toEqual([
+      { id: 1, result: ["二", ""] },
+      { id: 2, result: ["三", ""] },
+    ]);
+  });
+
+  // 預設的即時顯示模式：同一段已完成後，重複的 id 不能再送中間態把畫面換成另一段文字
+  test("stream realtime: no partial text follows a completed paragraph", async () => {
+    fetchStream.mockReturnValueOnce(
+      streamOf([
+        '{"translations":[{"id":0,"text":"一"},',
+        '{"id":0,"text":"壹壹',
+        '壹"},{"id":1,"text":"二',
+        '"}]}',
+      ])
+    );
+
+    const result = await run(["one", "two"], {
+      useStream: true,
+      streamRenderMode: "realtime",
+    });
+
+    const completedAt = result.findIndex(
+      (item) => item.id === 0 && item.result
+    );
+    expect(completedAt).toBeGreaterThanOrEqual(0);
+    expect(
+      result
+        .slice(completedAt + 1)
+        .filter((item) => item.id === 0 && "partialText" in item)
+    ).toEqual([]);
+    expect(result.filter((item) => item.result)).toEqual([
+      { id: 0, result: ["一", ""] },
+      { id: 1, result: ["二", ""] },
+    ]);
+    // 第二段的中間態照常送出
+    expect(
+      result.some((item) => item.id === 1 && item.partialText === "二")
+    ).toBe(true);
+  });
+});
+
 describe("handleTranslate Claude responses", () => {
   afterEach(() => {
     jest.clearAllMocks();

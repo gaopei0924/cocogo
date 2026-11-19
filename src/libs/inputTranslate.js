@@ -36,6 +36,15 @@ function getDeepActiveElement() {
   return element;
 }
 
+// 可以翻譯的 <input> 類型。沒寫 type 或寫了不認得的值時，瀏覽器的 node.type 會回報 "text"
+const TEXT_INPUT_TYPES = Object.freeze([
+  "text",
+  "search",
+  "email",
+  "url",
+  "tel",
+]);
+
 /**
  * 判断是否为可编辑区域
  * 兼容 input, textarea, 以及 contenteditable="true" 的 div/span
@@ -43,9 +52,18 @@ function getDeepActiveElement() {
 function isEditableTarget(node) {
   if (!node) return false;
 
+  // 唯讀或停用的欄位不能寫回譯文，也不該送出去
+  if (node.disabled || node.readOnly) return false;
+
   // 1. 标准输入框
   const nodeName = node.nodeName?.toUpperCase();
-  if (nodeName === "INPUT" || nodeName === "TEXTAREA") {
+  // 🔒 只認上面這幾種文字欄位：密碼欄位絕對不能送去翻譯服務（會用使用者的金鑰把密碼送出，
+  //    還會用「譯文」蓋掉密碼，讓登入失敗）；勾選框、數字、日期等欄位也不是要翻譯的文字
+  if (nodeName === "INPUT") {
+    return TEXT_INPUT_TYPES.includes(node.type);
+  }
+  // 多行輸入框照舊可以翻譯（劃詞翻譯框裡的 Alt+I 也靠這條）
+  if (nodeName === "TEXTAREA") {
     return true;
   }
 
@@ -490,6 +508,15 @@ export class InputTranslator {
       this.#resizeObserver.observe(target);
 
       this.showFloatButton(target);
+    } else if (!this.#floatBtn?.contains(target)) {
+      // 焦點移到按鈕、連結、密碼欄位等不能翻譯的地方：上面已取消失焦的延時隱藏，
+      // 這裡要自己收起按鈕，否則按鈕會留在畫面上，點下去還會跳回上一個輸入框翻譯
+      this.hideFloatButton();
+      this.#activeInput = null;
+      if (this.#resizeObserver) {
+        this.#resizeObserver.disconnect();
+        this.#resizeObserver = null;
+      }
     }
   }
 
@@ -621,7 +648,20 @@ export class InputTranslator {
     let top = rect.bottom - btnSize - padding;
     let left = rect.right - btnSize - padding;
 
-    if (rect.height < 60) top = rect.top - btnSize - 2;
+    // 矮的輸入框（單行）：按鈕優先放在上方；上方放不下（例如輸入框貼著視窗上緣）改放下方，
+    // 免得被夾回 top:0 蓋住輸入框；兩邊都放不下時放在空間較大的一邊
+    if (rect.height < 60) {
+      const gap = 2;
+      const above = rect.top - btnSize - gap;
+      const below = rect.bottom + gap;
+      if (above >= 0) {
+        top = above;
+      } else if (below + btnSize <= window.innerHeight) {
+        top = below;
+      } else {
+        top = rect.top >= window.innerHeight - rect.bottom ? above : below;
+      }
+    }
     // 确保按钮不超出屏幕范围
     left = Math.max(0, Math.min(left, window.innerWidth - btnSize - 2));
     top = Math.max(0, Math.min(top, window.innerHeight - btnSize - 2));
@@ -654,8 +694,9 @@ export class InputTranslator {
     const { apiSlug, transSign, triggerCount } = this.#config.inputRule;
     let { fromLang, toLang } = this.#config.inputRule;
 
-    // 3. 获取文本
-    let initText = getNodeText(node);
+    // 3. 获取文本（rawText 留著，譯文回來時用來確認使用者沒有再改過）
+    const rawText = getNodeText(node);
+    let initText = rawText;
 
     // 4. 处理触发字符逻辑
     // 修改：仅当非按钮触发（即键盘快捷键触发）时，才移除末尾的触发符
@@ -721,6 +762,22 @@ export class InputTranslator {
       const newText =
         (isGoogle2 ? fromGoogle2Text(trText || "") : trText)?.trim() || "";
       if (!newText || isSame) return;
+
+      // AI 翻譯可能要好幾秒。寫回譯文會先 focus() 原輸入框再整段取代，所以等待期間：
+      // 使用者已經換到別的欄位，就不要把游標搶回來；還在原欄位但又打了字，就不要蓋掉新打的內容。
+      // 這兩種情況都直接放棄這次譯文
+      if (getDeepActiveElement() !== node) {
+        logger.info(
+          "Input translation skipped: focus moved to another element."
+        );
+        return;
+      }
+      if (getNodeText(node) !== rawText) {
+        logger.info(
+          "Input translation skipped: the text changed while waiting."
+        );
+        return;
+      }
 
       // 6. 执行替换 (使用新的智能替换函数)
       const success = await smartReplaceText(node, newText);

@@ -34,6 +34,8 @@ import {
   MSG_SYNC_RULES,
   MSG_SYNC_DATA,
   MSG_RELAY_TO_FRAMES,
+  MSG_TRANS_GETRULE,
+  MSG_TRANS_TOP_STATE,
   KV_SETTING_KEY,
   KV_RULES_KEY,
   KV_WORDS_KEY,
@@ -98,6 +100,13 @@ const ORI_RULE_START_ID = 10000;
 // 独立窗口 (TranBox 独立窗口模式) 的全局状态变量
 let separateWindowId = null; // 当前已打开窗口的 ID
 let lastKnownBounds = null; // 缓存窗口最后一次有效的屏幕位置坐标与大小
+let separateWindowIdRestore = null; // 本次 worker 啟動後從 storage.session 讀回視窗 id 的 Promise（只讀一次）
+
+// 獨立視窗 id 存在 storage.session 的鍵名（瀏覽器關閉即清除）
+const STOKEY_SEPARATE_WINDOW_ID = `${STOKEY_SEPARATE_WINDOW}_id`;
+// 獨立視窗最後的位置也在 storage.session 留一份：視窗移動後 worker 才重啟、接著直接關掉視窗時，
+// 記憶體裡的 lastKnownBounds 已歸零，要靠這份才能把位置寫回 storage.local
+const STOKEY_SEPARATE_WINDOW_LAST_BOUNDS = `${STOKEY_SEPARATE_WINDOW}_last_bounds`;
 
 const DEFAULT_SEPARATE_WINDOW_BOUNDS = {
   left: 100,
@@ -105,6 +114,91 @@ const DEFAULT_SEPARATE_WINDOW_BOUNDS = {
   width: 400,
   height: 400,
 };
+
+/**
+ * MV3 的 service worker 閒置後會被關掉，下次事件再重新啟動，模組變數會歸零，
+ * 所以獨立視窗的 id 另存一份在 storage.session。
+ * 刻意不退回 storage.local：它會跨瀏覽器重啟保留，而視窗 id 重啟後會被重複使用，
+ * 舊 id 可能讓快捷鍵聚焦到不相干的視窗。沒有 storage.session 的瀏覽器維持只存在記憶體。
+ * @returns {Object|undefined}
+ */
+const getSessionStorage = () => browser.storage?.session;
+
+async function saveSeparateWindowId(windowId) {
+  try {
+    await getSessionStorage()?.set({ [STOKEY_SEPARATE_WINDOW_ID]: windowId });
+  } catch (err) {
+    kissLog("save separate window id", err);
+  }
+}
+
+/**
+ * 更新記憶體裡的獨立視窗位置，並同步一份到 storage.session。
+ * storage.session 放在記憶體、不寫磁碟；storage.local 仍只在視窗關閉時寫一次。
+ * @param {Object} bounds 視窗的座標與大小
+ */
+async function rememberSeparateWindowBounds(bounds) {
+  lastKnownBounds = bounds;
+  try {
+    await getSessionStorage()?.set({
+      [STOKEY_SEPARATE_WINDOW_LAST_BOUNDS]: bounds,
+    });
+  } catch (err) {
+    kissLog("save separate window bounds", err);
+  }
+}
+
+async function clearSavedSeparateWindowId() {
+  try {
+    await getSessionStorage()?.remove([
+      STOKEY_SEPARATE_WINDOW_ID,
+      STOKEY_SEPARATE_WINDOW_LAST_BOUNDS,
+    ]);
+  } catch (err) {
+    kissLog("clear separate window id", err);
+  }
+}
+
+async function readSavedSeparateWindow() {
+  try {
+    const stored = await getSessionStorage()?.get([
+      STOKEY_SEPARATE_WINDOW_ID,
+      STOKEY_SEPARATE_WINDOW_LAST_BOUNDS,
+    ]);
+    const windowId = stored?.[STOKEY_SEPARATE_WINDOW_ID];
+    const bounds = stored?.[STOKEY_SEPARATE_WINDOW_LAST_BOUNDS];
+    return {
+      windowId: Number.isInteger(windowId) ? windowId : null,
+      bounds: bounds && typeof bounds === "object" ? bounds : null,
+    };
+  } catch (err) {
+    kissLog("restore separate window id", err);
+    return { windowId: null, bounds: null };
+  }
+}
+
+/**
+ * 取得目前的獨立視窗 id：worker 重啟後第一次呼叫時從 storage.session 讀回 id 與最後位置，
+ * 之後所有寫入都同時更新記憶體，記憶體即為準，不再重複讀取。
+ * @returns {Promise<number|null>}
+ */
+function restoreSeparateWindowId() {
+  if (!separateWindowIdRestore) {
+    separateWindowIdRestore = readSavedSeparateWindow().then(
+      ({ windowId, bounds }) => {
+        // 讀取期間若已開了新視窗，以記憶體裡的新 id 與位置為準
+        if (separateWindowId === null && windowId !== null) {
+          separateWindowId = windowId;
+          // 位置只跟著同一個視窗的 id 讀回；沒有 id 的殘留位置（關閉後才寫入的）不使用
+          if (lastKnownBounds === null && bounds) {
+            lastKnownBounds = bounds;
+          }
+        }
+      }
+    );
+  }
+  return separateWindowIdRestore.then(() => separateWindowId);
+}
 
 /**
  * 将独立窗口的位置及宽高数据持久化保存到 storage.local 中。
@@ -126,11 +220,13 @@ async function persistSeparateWindowBounds(bounds) {
 async function openSeparateWindowWithSavedBounds() {
   try {
     // REVIEW: 窗口单例机制。若窗口已存在且被创建过，则通过查询所有窗口状态直接聚焦，避免重复创建
-    if (separateWindowId !== null) {
+    // worker 重啟後記憶體裡沒有 id，先從 storage.session 讀回
+    const existingId = await restoreSeparateWindowId();
+    if (existingId !== null) {
       const allWindows = await browser.windows.getAll();
-      const existingWin = allWindows.find((w) => w.id === separateWindowId);
+      const existingWin = allWindows.find((w) => w.id === existingId);
       if (existingWin) {
-        await browser.windows.update(separateWindowId, { focused: true });
+        await browser.windows.update(existingId, { focused: true });
         kissLog("Separate window is ready");
         return existingWin;
       }
@@ -155,12 +251,16 @@ async function openSeparateWindowWithSavedBounds() {
     });
 
     separateWindowId = win.id;
-    lastKnownBounds = {
-      left: win.left,
-      top: win.top,
-      width: win.width,
-      height: win.height,
-    };
+    // rememberSeparateWindowBounds 在第一個 await 之前就更新記憶體，與原本同步設定 lastKnownBounds 相同
+    await Promise.all([
+      rememberSeparateWindowBounds({
+        left: win.left,
+        top: win.top,
+        width: win.width,
+        height: win.height,
+      }),
+      saveSeparateWindowId(win.id),
+    ]);
 
     return win;
   } catch (err) {
@@ -177,12 +277,12 @@ async function updateCacheFromActual(windowId) {
     const win = await browser.windows.get(windowId);
     // 只有在窗口处于正常状态时才更新，最小化或最大化时不保存其 bounds
     if (win && win.state === "normal") {
-      lastKnownBounds = {
+      await rememberSeparateWindowBounds({
         left: Math.round(win.left),
         top: Math.round(win.top),
         width: Math.round(win.width),
         height: Math.round(win.height),
-      };
+      });
       kissLog("Bounds cached via fallback:", lastKnownBounds);
       // REVIEW: 针对“获取到的 left 和 top 均为 0”以及“重启后窗口越来越大”的问题：
       // 在一些 Linux 窗口管理器、macOS 或 Firefox 兼容层中，如果窗口刚创建就立即触发或在焦点切换时，
@@ -197,24 +297,28 @@ async function updateCacheFromActual(windowId) {
  * 监听窗口焦点切换事件 (用于兼容不支持 boundsChanged 的 Firefox)
  */
 browser.windows?.onFocusChanged?.addListener?.(async (windowId) => {
-  if (separateWindowId !== null) {
-    await updateCacheFromActual(separateWindowId);
+  const currentId = await restoreSeparateWindowId();
+  if (currentId !== null) {
+    await updateCacheFromActual(currentId);
   }
 });
 
 /**
  * 监听窗口大小及位置移动变化。
  * 此时只实时更新内存中的 lastKnownBounds 缓存，不频繁写入 Storage，防止 Storage API 限频报错。
+ * （只另存一份到 storage.session，它在記憶體裡、不寫磁碟；storage.local 仍只在關閉時寫入。）
+ * worker 重啟後 lastKnownBounds 是空的，缺少的欄位就留空，不能直接讀它的屬性。
  */
-browser.windows?.onBoundsChanged?.addListener?.((win) => {
-  if (separateWindowId !== null && win.id === separateWindowId) {
+browser.windows?.onBoundsChanged?.addListener?.(async (win) => {
+  const currentId = await restoreSeparateWindowId();
+  if (currentId !== null && win.id === currentId) {
     // REVIEW: 同样需要警惕在拖拽过程中 win.left / top 偶尔返回 0 的异常，此处可判定 if (win.left !== 0 && win.top !== 0) 再予更新
-    lastKnownBounds = {
-      left: win.left ?? lastKnownBounds.left,
-      top: win.top ?? lastKnownBounds.top,
-      width: win.width ?? lastKnownBounds.width,
-      height: win.height ?? lastKnownBounds.height,
-    };
+    await rememberSeparateWindowBounds({
+      left: win.left ?? lastKnownBounds?.left,
+      top: win.top ?? lastKnownBounds?.top,
+      width: win.width ?? lastKnownBounds?.width,
+      height: win.height ?? lastKnownBounds?.height,
+    });
   }
 });
 
@@ -224,13 +328,14 @@ browser.windows?.onBoundsChanged?.addListener?.((win) => {
  * 并释放全局引用。该时机设计得非常好，能极大节约 IO 开销。
  */
 browser.windows?.onRemoved?.addListener?.(async (windowId) => {
-  if (windowId === separateWindowId) {
+  if (windowId === (await restoreSeparateWindowId())) {
     if (lastKnownBounds) {
       await persistSeparateWindowBounds(lastKnownBounds);
     }
 
     separateWindowId = null;
     lastKnownBounds = null;
+    await clearSavedSeparateWindowId();
   }
 });
 
@@ -406,6 +511,19 @@ async function getUiLanguage() {
 }
 
 /**
+ * 全新安裝時打開一次設定頁：載入未封裝項目後擴充功能藏在拼圖選單裡，
+ * 「還沒有設定 AI 翻譯服務」的提示只在設定頁顯示，不打開就看不到。
+ * 打不開時只記錄，不影響後面的右鍵選單、網路規則與訂閱同步設定。
+ */
+async function openOnboardingPage() {
+  try {
+    await browser.runtime.openOptionsPage();
+  } catch (err) {
+    kissLog("open onboarding page", err);
+  }
+}
+
+/**
  * 监听扩展安装/升级事件 (onInstalled)。
  * 此时触发数据库默认初始化、右键菜单生成、CSP 网络过滤器注册、以及拉取网络订阅规则。
  */
@@ -415,6 +533,8 @@ browser.runtime.onInstalled.addListener(async (details) => {
   if (details?.reason === "install") {
     // 只有全新安裝才在設定頁提示填 API 金鑰；更新版本的既有使用者不打擾
     await markApiKeyNoticePending();
+    // 提示狀態寫好後才打開設定頁；重新載入未封裝項目屬於 update，不會再打開
+    await openOnboardingPage();
   }
   if (details?.reason === "update") {
     await runDataMigration();
@@ -467,6 +587,24 @@ browser.runtime.onStartup.addListener(async () => {
   trySyncSettingAndRules();
   trySyncAllSubRules({ subrulesList });
 });
+
+/**
+ * 每次 service worker 啟動都套用設定裡的日誌等級。
+ * onStartup 只在瀏覽器啟動時觸發；MV3 的 worker 閒置被關掉、再被事件喚醒時不會觸發，
+ * 不補這一步的話，第一次閒置之後背景頁就回到預設的 INFO，DEBUG 記錄時有時無。
+ */
+async function restoreLogLevel() {
+  try {
+    const { logLevel } = (await getSettingWithDefault()) || {};
+    if (logLevel !== undefined) {
+      logger.setLevel(logLevel);
+    }
+  } catch (err) {
+    kissLog("restore log level", err);
+  }
+}
+
+restoreLogLevel();
 
 /**
  * 決定注入目標：發出訊息的分頁與 frame，而不是目前作用中的分頁（發送的分頁可能在背景）。
@@ -551,11 +689,97 @@ const syncDataForPage = async ({ key, value } = {}) => {
 const sendToAllFramesOfTab = (tabId, message) =>
   browser.tabs.sendMessage(tabId, message);
 
+/**
+ * 發送端是否為頂層 frame（frameId 0）。沒有 frameId 的發送端（例如舊瀏覽器）視為頂層。
+ * 注意：Chrome 預先轉譯（prerender）頁面的主 frame 不是 0（見 libs/frameRelay.js）。
+ * @param {Object} [sender] runtime.onMessage 的 sender
+ * @returns {boolean}
+ */
+const isTopFrameSender = (sender) =>
+  !Number.isInteger(sender?.frameId) || sender.frameId === 0;
+
+/**
+ * 發送端是否為分頁目前顯示的主 frame（只用來決定要不要改圖示）。
+ * 預先轉譯（網址列預測、搜尋結果的 speculation rules）的頁面啟用後，主 frame 的 frameId 仍不是 0，
+ * 所以 frameId 不是 0 時，發送端網址與分頁網址相同也算主 frame。
+ * 章節 iframe（about:srcdoc、about:blank、blob:）與跨源嵌入的網址都與分頁不同，不會被誤認；
+ * 尚未啟用的預先轉譯頁面，分頁網址還是目前顯示的頁面，也不會改到圖示。
+ * @param {Object} [sender] runtime.onMessage 的 sender
+ * @returns {boolean}
+ */
+const isTabMainFrameSender = (sender) => {
+  if (isTopFrameSender(sender)) {
+    return true;
+  }
+  const url = sender?.url;
+  return typeof url === "string" && url !== "" && url === sender?.tab?.url;
+};
+
+/**
+ * 依頂層 frame 的翻譯開關更新分頁圖示。
+ * 每個 frame 的翻譯器開關時都會送 MSG_UPDATE_ICON，但圖示代表整個分頁；
+ * 子 frame（例如 Kobo 閱讀器的章節 iframe）各自開關時不改圖示，圖示才不會顯示某個 iframe 的狀態。
+ * @param {boolean} isActive
+ * @param {Object} [sender] runtime.onMessage 的 sender
+ */
+const updateIconForSender = (isActive, sender) => {
+  if (!isTabMainFrameSender(sender)) {
+    return undefined;
+  }
+  return updateIcon(isActive, sender?.tab?.id);
+};
+
+/**
+ * 子 frame 啟動時問同分頁頂層 frame（frameId 0）目前是否在翻譯（見 libs/frameState.js）。
+ *
+ * 只接受分頁裡子 frame 的內容腳本送來的請求：頂層 frame 不必問自己，沒有分頁的擴充功能頁面也不適用。
+ * 🔒 頂層 frame 回覆 MSG_TRANS_GETRULE 時會帶上整份設定（含 API 金鑰），這裡只取出
+ *    rule.transOpen 與 rule.transOnly（僅顯示譯文），回傳 {transOpen, transOnly?}；
+ *    兩者都必須剛好是字串 "true" 或 "false"，transOnly 不合格就不帶。
+ *    設定與規則的其他欄位絕不轉給子 frame（可能是任何網站嵌入的跨源 iframe）。
+ * 問不到（頂層沒有接收端、尚未啟動、預先轉譯頁面等）或格式不符時記錄並回傳 null，子 frame 沿用自己的規則。
+ * 預先轉譯中（documentLifecycle 為 "prerender"）的頁面與目前顯示的頁面同一個分頁，
+ * frame 0 是目前顯示的那一頁，不是它自己的頂層，所以不問、直接回傳 null。
+ * @param {Object} [sender] runtime.onMessage 的 sender
+ * @returns {Promise<{transOpen: "true"|"false", transOnly?: "true"|"false"}|null>}
+ */
+const queryTopFrameStateForSender = async (sender) => {
+  const tabId = sender?.tab?.id;
+  if (!Number.isInteger(tabId) || tabId < 0 || isTopFrameSender(sender)) {
+    return null;
+  }
+  if (sender.documentLifecycle === "prerender") {
+    return null;
+  }
+  try {
+    const reply = await browser.tabs.sendMessage(
+      tabId,
+      { action: MSG_TRANS_GETRULE },
+      { frameId: 0 }
+    );
+    const isRuleFlag = (value) => value === "true" || value === "false";
+    const transOpen = reply?.rule?.transOpen;
+    if (!isRuleFlag(transOpen)) {
+      return null;
+    }
+    // 🔒 逐欄挑出、重新組物件，不展開 reply.rule：只有驗證過的兩個字串會送出去
+    const transOnly = reply.rule.transOnly;
+    return isRuleFlag(transOnly) ? { transOpen, transOnly } : { transOpen };
+  } catch (err) {
+    kissLog("query top frame state", err);
+    return null;
+  }
+};
+
 // 后台消息指令与对应处理器映射表
 const messageHandlers = {
   [MSG_FETCH]: (args) => fetchHandle(args), // 跨域请求代理
   [MSG_GET_HTTPCACHE]: (args) => getHttpCache(args), // 读取翻译 HTTP 缓存
-  [MSG_PUT_HTTPCACHE]: (args) => putHttpCache(args), // 存入翻译 HTTP 缓存
+  // 存入翻譯 HTTP 快取。🔒 manifest 沒有設定 incognito（spanning 模式）時，無痕分頁與一般分頁
+  // 共用同一個背景頁與 CacheStorage；快取鍵含整段原文，寫入會把無痕視窗讀過的內容留在一般設定檔的磁碟上。
+  // 讀取不擋：只會讀到一般設定檔本來就有的資料。
+  [MSG_PUT_HTTPCACHE]: (args, sender) =>
+    sender?.tab?.incognito ? false : putHttpCache(args),
   [MSG_SHA256]: ({ text = "", salt = "" } = {}) => sha256(text, salt), // 代算缓存签名
   [MSG_OPEN_OPTIONS]: () => browser.runtime.openOptionsPage(), // 打开设置选项页
   [MSG_SAVE_RULE]: (args) => saveRule(args, trySyncRules), // 写入/保存规则，並由背景頁直接同步
@@ -570,10 +794,12 @@ const messageHandlers = {
   [MSG_SET_LOGLEVEL]: (args) => logger.setLevel(args), // 修改运行时的日志记录等级
   [MSG_CLEAR_CACHES]: () => tryClearCaches(), // 清空翻译缓存
   [MSG_OPEN_SEPARATE_WINDOW]: () => openSeparateWindowWithSavedBounds(), // 打开独立翻译小窗口
-  [MSG_UPDATE_ICON]: (args, sender) => updateIcon(args, sender?.tab?.id), // 变更页面的插件高亮图标
+  [MSG_UPDATE_ICON]: (args, sender) => updateIconForSender(args, sender), // 依頂層 frame 變更分頁的擴充功能圖示
   // 🔒 頂層 frame 的指令廣播給同分頁所有 frame；只收分頁內容腳本送來、可轉發的動作（見 libs/frameRelay.js）
   [MSG_RELAY_TO_FRAMES]: (args, sender) =>
     relayToFrames(args, sender, sendToAllFramesOfTab),
+  // 🔒 子 frame 問頂層 frame 目前的翻譯開關；只回傳 {transOpen, transOnly?}，不轉發設定
+  [MSG_TRANS_TOP_STATE]: (_args, sender) => queryTopFrameStateForSender(sender),
 };
 
 /**

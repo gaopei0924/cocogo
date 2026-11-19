@@ -17,11 +17,10 @@ export const URL_CACHE_CONTEXT = `https://${DOM_PREFIX}/context`; // 智能上�
 // 全部指向 Cocogo 自有的公开 assets repo（gaopei0924/cocogo-rules）。
 // 主程式码 repo 目前为私人，其连结不可放在使用者可见处（会 404）。
 export const URL_COCOGO_ASSETS = "https://github.com/gaopei0924/cocogo-rules"; // 公开资源库（规则、版本档、说明文件）
-export const URL_KISS_WORKER = `${URL_COCOGO_ASSETS}#cocogo-sync`; // Cocogo Sync 自建同步服务说明
+// Cocogo Sync 自建同步服務說明頁。還沒有實際頁面時留空，同步設定頁就不顯示說明連結
+export const URL_KISS_WORKER = process.env.REACT_APP_SYNC_HELP_URL || "";
 export const URL_GITHUB_GIST_TOKEN =
   "https://github.com/settings/personal-access-tokens"; // GitHub Fine-grained Token 设置页
-export const URL_KISS_PROXY = `${URL_COCOGO_ASSETS}#proxy`; // 翻译 API 跨域中转代理说明
-export const URL_KISS_RULES = URL_COCOGO_ASSETS; // 网页翻译适配规则项目地址
 export const URL_KISS_RULES_NEW_ISSUE = `${URL_COCOGO_ASSETS}/issues/new`; // 反馈网页翻译规则故障的 Issue 链接
 export const URL_RAW_PREFIX =
   "https://raw.githubusercontent.com/gaopei0924/cocogo-rules/main"; // 访问 GitHub 原始文件的 URL 前缀 (用于拉取「关于」页的 README 等)

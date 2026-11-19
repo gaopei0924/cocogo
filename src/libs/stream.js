@@ -26,6 +26,93 @@ import {
   parseXmlTranslationSegments,
 } from "./aiResponseParser";
 import { createSubtitleIndexAligner } from "./subtitleIndexAlign";
+import { extractProviderMessage, redactErrorBody } from "./httpError";
+
+// 服務商只標示出錯、沒附說明時用的訊息
+const STREAM_ERROR_FALLBACK_MESSAGE = "AI stream reported an error";
+
+// 服務商自己標的錯誤碼只收 HTTP 錯誤範圍；智譜這類業務代碼（例如 1301）不是狀態碼
+const isHttpErrorStatus = (value) =>
+  Number.isInteger(value) && value >= 400 && value <= 599;
+
+const isPlainObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * 判斷 SSE 資料框（或非串流的回應內容）是不是服務商夾帶在 HTTP 200 裡的錯誤。
+ * OpenAI 相容閘道、OpenRouter、Gemini 放的是 { error: {...} }（Ollama 的 error 是字串），
+ * Anthropic 是 { type: "error", error: {...} }，OpenRouter 串流中途出錯時另外標 finish_reason: "error"。
+ * getStreamDelta 對這些資料框只回空字串，不另外檢查的話整批會以「沒有譯文」或半段譯文結束。
+ *
+ * @param {*} json 解析後的資料框
+ * @param {{secrets?: string[]}} [options]
+ * @param {string[]} [options.secrets=[]] 要遮掉的金鑰（通常來自 collectRequestSecrets）
+ * @returns {string} 服務商的錯誤訊息（單行、最多 200 字）；不是錯誤框時回傳空字串
+ */
+export function getStreamError(json, { secrets = [] } = {}) {
+  if (!isPlainObject(json)) {
+    return "";
+  }
+
+  const { error } = json;
+  const isError =
+    (typeof error === "string" && error.trim() !== "") ||
+    (isPlainObject(error) && Object.keys(error).length > 0) ||
+    json.type === "error" ||
+    json.choices?.[0]?.finish_reason === "error";
+  if (!isError) {
+    return "";
+  }
+
+  // 🔒 訊息會顯示在網頁上：先遮掉金鑰再截短，截斷後的半把金鑰就對不上了
+  return (
+    extractProviderMessage(redactErrorBody(json, secrets)) ||
+    STREAM_ERROR_FALLBACK_MESSAGE
+  );
+}
+
+/**
+ * 把服務商夾帶的錯誤轉成 Error，交給既有的「模型已停用」判斷、非串流降級與網頁錯誤文字處理。
+ *
+ * 帶有 HTTP 範圍的錯誤碼（error.code 或 error.status，例如 Gemini 的 503）時，
+ * message 用與 createHttpError 相同的 JSON 格式，parseHttpError 才讀得到狀態碼：
+ * toFriendlyApiError 能認出模型已停用，網頁上也會顯示狀態碼與服務商訊息。
+ * 回應內容只放截短後的訊息與錯誤代碼，不放整個資料框。
+ *
+ * @param {*} json 解析後的資料框或回應內容
+ * @param {{secrets?: string[]}} [options]
+ * @param {string[]} [options.secrets=[]] 要遮掉的金鑰
+ * @returns {Error|null} 不是錯誤框時回傳 null
+ */
+export function createStreamError(json, { secrets = [] } = {}) {
+  const message = getStreamError(json, { secrets });
+  if (!message) {
+    return null;
+  }
+
+  const detail = isPlainObject(json.error) ? json.error : {};
+  const status = [detail.code, detail.status].find(isHttpErrorStatus);
+  let error;
+  if (status) {
+    const response = { error: { message } };
+    for (const field of ["code", "type", "status"]) {
+      const value = detail[field];
+      if (typeof value === "number" || typeof value === "string") {
+        response.error[field] = redactErrorBody(value, secrets);
+      }
+    }
+    error = Object.assign(
+      new Error(JSON.stringify({ url: "", status, statusText: "", response })),
+      { status }
+    );
+  } else {
+    error = new Error(message);
+  }
+
+  // 串流已經回報失敗：半段輸出不能當成完整譯文，也不能寫進快取
+  error.isAIStreamTerminal = true;
+  return error;
+}
 
 /**
  * 创建 Server-Sent Events (SSE) 协议数据流解析器

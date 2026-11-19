@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider, createTheme } from "@mui/material/styles";
-import { TranBoxHeader } from "./TranBox";
+import TranBox, { TranBoxHeader } from "./TranBox";
 import { sendBgMsg } from "../../libs/msg.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -18,10 +18,19 @@ jest.mock("../../hooks/Theme", () => ({
 jest.mock("./DraggableResizable", () => {
   const React = require("react");
 
+  // 和真正的元件一樣，把其餘 props（role、aria-label、事件）放到外框上
   return {
     __esModule: true,
-    default: ({ header, children }) =>
-      React.createElement("div", null, header, children),
+    default: ({
+      header,
+      children,
+      position,
+      size,
+      setSize,
+      setPosition,
+      autoHeight,
+      ...props
+    }) => React.createElement("div", props, header, children),
   };
 });
 
@@ -71,6 +80,24 @@ const theme = createTheme({
 });
 
 /**
+ * 在測試主題下渲染元件。
+ *
+ * @param {React.ReactNode} ui 要渲染的元件。
+ * @returns {{container: HTMLElement, root: Object}} 渲染結果。
+ */
+function mountWithTheme(ui) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  act(() => {
+    root.render(<ThemeProvider theme={theme}>{ui}</ThemeProvider>);
+  });
+
+  return { container, root };
+}
+
+/**
  * 渲染劃詞翻譯框標頭，回傳容器與各個 setter 的 mock。
  *
  * @param {Object} [props] 覆寫預設狀態。
@@ -83,25 +110,46 @@ function renderHeader(props = {}) {
     setHideClickAway: jest.fn(),
     setFollowSelection: jest.fn(),
   };
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-
-  act(() => {
-    root.render(
-      <ThemeProvider theme={theme}>
-        <TranBoxHeader
-          simpleStyle={false}
-          hideClickAway={false}
-          followSelection={false}
-          {...setters}
-          {...props}
-        />
-      </ThemeProvider>
-    );
-  });
+  const { container, root } = mountWithTheme(
+    <TranBoxHeader
+      simpleStyle={false}
+      hideClickAway={false}
+      followSelection={false}
+      {...setters}
+      {...props}
+    />
+  );
 
   return { container, root, setters };
+}
+
+/**
+ * 渲染整個劃詞翻譯框（外框、標頭與內容）。
+ *
+ * @param {Object} [props] 覆寫預設狀態。
+ * @returns {{container: HTMLElement, root: Object}} 渲染結果。
+ */
+function renderTranBox(props = {}) {
+  return mountWithTheme(
+    <TranBox
+      showBox
+      text="hello"
+      setText={jest.fn()}
+      boxPosition={{ x: 0, y: 0 }}
+      boxSize={{ w: 600, h: 400 }}
+      setBoxSize={jest.fn()}
+      setBoxPosition={jest.fn()}
+      tranboxSetting={{ apiSlugs: [], autoHeight: false }}
+      setShowBox={jest.fn()}
+      simpleStyle={false}
+      setSimpleStyle={jest.fn()}
+      hideClickAway={false}
+      setHideClickAway={jest.fn()}
+      followSelection={false}
+      setFollowSelection={jest.fn()}
+      {...props}
+    />
+  );
 }
 
 /**
@@ -282,8 +330,9 @@ describe("TranBoxHeader", () => {
 
   test("Logo 不可點，因此沒有 hover 效果", () => {
     rendered = renderHeader();
-    const logoWrapper =
-      rendered.container.querySelector('[data-testid="logo"]').parentElement;
+    const logoWrapper = rendered.container.querySelector(
+      '[data-testid="logo"]'
+    ).parentElement;
     const css = getInjectedCss();
 
     Array.from(logoWrapper.classList).forEach((className) => {
@@ -296,5 +345,57 @@ describe("TranBoxHeader", () => {
     const logo = rendered.container.querySelector('[data-testid="logo"]');
 
     expect(logo.getAttribute("data-alt")).toBe("");
+  });
+});
+
+describe("TranBox 的對話框語意", () => {
+  let rendered;
+
+  afterEach(() => {
+    act(() => {
+      rendered?.root.unmount();
+    });
+    rendered = null;
+    document.body.innerHTML = "";
+  });
+
+  const getDialog = () => rendered.container.querySelector('[role="dialog"]');
+
+  test("翻譯框是具名的對話框，標頭按鈕都在裡面", () => {
+    rendered = renderTranBox();
+    const dialog = getDialog();
+
+    expect(dialog).not.toBeNull();
+    expect(dialog.getAttribute("aria-label")).toBe("tranbox_dialog_label");
+    expect(dialog.contains(getButton(rendered.container, "close"))).toBe(true);
+    // 頁面照樣可以操作，不是強制回應的對話框
+    expect(dialog.hasAttribute("aria-modal")).toBe(false);
+  });
+
+  test("翻譯框關著時不留下對話框", () => {
+    rendered = renderTranBox({ showBox: false });
+
+    expect(getDialog()).toBeNull();
+  });
+
+  test("DraggableResizable 把 role 與 aria-label 放在最外框", () => {
+    const { default: ActualDraggableResizable } = jest.requireActual(
+      "./DraggableResizable"
+    );
+    rendered = mountWithTheme(
+      <ActualDraggableResizable
+        role="dialog"
+        aria-label="tranbox_dialog_label"
+        header={<span>header</span>}
+        setSize={jest.fn()}
+        setPosition={jest.fn()}
+      >
+        body
+      </ActualDraggableResizable>
+    );
+    const frame = rendered.container.querySelector(".KT-draggable");
+
+    expect(getDialog()).toBe(frame);
+    expect(frame.getAttribute("aria-label")).toBe("tranbox_dialog_label");
   });
 });

@@ -35,6 +35,7 @@ import { publishAddWord } from "../../libs/addWordChannel";
 import { kissLog } from "../../libs/log";
 import { tryDetectLang } from "../../libs/detect";
 import { ignoreSelectAutofill } from "../../libs/trustedEvent";
+import { localizeLangOptions } from "../../libs/langOptions";
 
 /**
  * 翻译交互核心表单组件 (集成源/目标语言选择、多引擎翻译、词典展示、汉典展示、语言检测与文本输入)
@@ -171,6 +172,9 @@ export default function TranForm({
     [transApis]
   );
 
+  // 原文語言選項：「auto」顯示成「自動偵測」（i18n 每次渲染都是新函式，不用 useMemo）
+  const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
+
   const isWord = useMemo(() => isValidWord(text), [text]);
   const xs = useMemo(() => (isPlaygound ? 6 : 4), [isPlaygound]);
   const md = useMemo(() => (isPlaygound ? 3 : 4), [isPlaygound]);
@@ -278,7 +282,7 @@ export default function TranForm({
                     setFromLang(e.target.value);
                   })}
                 >
-                  {OPT_LANGS_FROM.map(([lang, name]) => (
+                  {fromLangOptions.map(([lang, name]) => (
                     <MenuItem key={lang} value={lang}>
                       {name}
                     </MenuItem>

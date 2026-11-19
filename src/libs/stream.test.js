@@ -11,8 +11,10 @@ global.TextDecoder = global.TextDecoder || TextDecoder;
 import {
   createRealtimeStreamParser,
   createSSEParser,
+  createStreamError,
   createStreamingSubtitleParser,
   getStreamDelta,
+  getStreamError,
   parseStreamingSegments,
 } from "./stream";
 import { OPT_TRANS_EPHONEAI } from "../config";
@@ -107,6 +109,148 @@ describe("getStreamDelta", () => {
     };
 
     expect(getStreamDelta(chunk, OPT_TRANS_EPHONEAI)).toBe("hello");
+  });
+});
+
+// 服務商在 HTTP 200 的串流裡夾帶錯誤（額度用完、限流、過載）時要認得出來
+describe("getStreamError", () => {
+  test.each([
+    [
+      "OpenAI 相容閘道的 error 物件",
+      { error: { message: "Rate limit reached", type: "rate_limit" } },
+      "Rate limit reached",
+    ],
+    ["Ollama 的 error 字串", { error: "model not loaded" }, "model not loaded"],
+    [
+      "Anthropic 的 error 事件",
+      {
+        type: "error",
+        error: { type: "overloaded_error", message: "Overloaded" },
+      },
+      "Overloaded",
+    ],
+    [
+      "OpenRouter 串流中途的 finish_reason error",
+      {
+        choices: [{ delta: { content: "" }, finish_reason: "error" }],
+        error: { code: 502, message: "Upstream provider error" },
+      },
+      "Upstream provider error",
+    ],
+    [
+      "Gemini 的 error 物件",
+      {
+        error: {
+          code: 503,
+          message: "The model is overloaded.",
+          status: "UNAVAILABLE",
+        },
+      },
+      "The model is overloaded.",
+    ],
+  ])("%s", (_, frame, message) => {
+    expect(getStreamError(frame)).toBe(message);
+  });
+
+  test("沒有附說明時用預設訊息", () => {
+    expect(
+      getStreamError({ choices: [{ delta: {}, finish_reason: "error" }] })
+    ).toBe("AI stream reported an error");
+  });
+
+  test.each([
+    ["OpenAI 一般增量", { choices: [{ delta: { content: "hi" } }] }],
+    ["error 是 null", { choices: [{ delta: { content: "hi" } }], error: null }],
+    ["正常結束", { choices: [{ delta: {}, finish_reason: "stop" }] }],
+    ["Claude 增量", { type: "content_block_delta", delta: { text: "hi" } }],
+    ["Claude ping", { type: "ping" }],
+    ["Gemini 增量", { candidates: [{ content: { parts: [{ text: "hi" }] } }] }],
+    ["不是物件", "data"],
+    ["null", null],
+  ])("一般資料框回傳空字串：%s", (_, frame) => {
+    expect(getStreamError(frame)).toBe("");
+  });
+
+  test("訊息壓成一行並截到 200 字", () => {
+    const message = getStreamError({
+      error: { message: `a\n${"x".repeat(500)}` },
+    });
+    expect(message).toHaveLength(200);
+    expect(message.startsWith("a x")).toBe(true);
+    expect(message.endsWith("…")).toBe(true);
+  });
+
+  // 🔒 錯誤訊息會顯示在網頁上，請求帶的金鑰要先遮掉
+  test("遮掉這次請求帶的金鑰", () => {
+    expect(
+      getStreamError(
+        { error: { message: "Invalid key sk-test-abcdef123456" } },
+        { secrets: ["sk-test-abcdef123456"] }
+      )
+    ).toBe("Invalid key [REDACTED]");
+  });
+});
+
+describe("createStreamError", () => {
+  test("不是錯誤框時回傳 null", () => {
+    expect(createStreamError({ choices: [{ delta: { content: "hi" } }] })).toBe(
+      null
+    );
+  });
+
+  test("沒有 HTTP 狀態碼時訊息就是服務商的說明", () => {
+    const error = createStreamError({
+      type: "error",
+      error: { type: "overloaded_error", message: "Overloaded" },
+    });
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe("Overloaded");
+    expect(error.status).toBeUndefined();
+    expect(error.isAIStreamTerminal).toBe(true);
+  });
+
+  // 有 HTTP 範圍的錯誤碼時用與 HTTP 錯誤相同的格式，「模型已停用」的判斷與網頁錯誤文字才讀得到
+  test("把 HTTP 範圍的錯誤碼放進 status", () => {
+    const error = createStreamError({
+      error: {
+        code: 404,
+        message: "The model `x` does not exist",
+        type: "invalid_request_error",
+      },
+    });
+
+    expect(error.status).toBe(404);
+    expect(JSON.parse(error.message)).toEqual({
+      url: "",
+      status: 404,
+      statusText: "",
+      response: {
+        error: {
+          message: "The model `x` does not exist",
+          code: 404,
+          type: "invalid_request_error",
+        },
+      },
+    });
+  });
+
+  test("Gemini 的 status 字串保留在回應內容", () => {
+    const error = createStreamError({
+      error: { code: 503, message: "Overloaded", status: "UNAVAILABLE" },
+    });
+
+    expect(error.status).toBe(503);
+    expect(JSON.parse(error.message).response.error.status).toBe("UNAVAILABLE");
+  });
+
+  test("業務代碼不當成 HTTP 狀態碼", () => {
+    const error = createStreamError({
+      error: { code: 1301, message: "內容含有不安全資訊" },
+    });
+
+    expect(error.status).toBeUndefined();
+    expect(error.message).toBe("內容含有不安全資訊");
   });
 });
 

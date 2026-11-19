@@ -367,6 +367,197 @@ describe("apiTranslate prompt queue isolation", () => {
   });
 });
 
+describe("apiTranslate text format forwarding", () => {
+  let addTask;
+
+  beforeEach(() => {
+    mockGetCacheDigest.mockResolvedValue("a".repeat(64));
+    addTask = jest.fn().mockResolvedValue(["譯文", ""]);
+    getBatchQueue.mockImplementation(() => ({ addTask }));
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const translateAs = (textFormat, update = {}) =>
+    apiTranslate({
+      text: "<i1>Italic</i1>",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: { ...getOpenAiApiSetting("batch prompt A"), ...update },
+      useCache: false,
+      ...(textFormat && { textFormat }),
+    });
+
+  // 批次結果要知道是不是 html，才不會把 <i1> 佔位標籤解碼掉
+  test("passes textFormat to the batch task", async () => {
+    await translateAs(TEXT_FORMAT_HTML);
+    await translateAs();
+
+    expect(addTask.mock.calls[0][1].textFormat).toBe(TEXT_FORMAT_HTML);
+    expect(addTask.mock.calls[1][1].textFormat).toBe(TEXT_FORMAT_TEXT);
+  });
+
+  // 一個批次只用第一筆任務的參數，整頁（html）與劃詞框（text）不能併進同一個請求
+  test("keeps html and plain text tasks in different batch queues", async () => {
+    await translateAs(TEXT_FORMAT_HTML);
+    await translateAs(TEXT_FORMAT_TEXT);
+
+    const [htmlKey, textKey] = getBatchQueue.mock.calls.map(([key]) => key);
+    expect(htmlKey.startsWith("openai_test_")).toBe(true);
+    expect(htmlKey).not.toBe(textKey);
+  });
+
+  test("passes textFormat to a single non-batch request", async () => {
+    async function* single() {
+      yield { id: 0, result: ["譯文", ""] };
+    }
+    handleTranslate.mockImplementationOnce(single);
+
+    await translateAs(TEXT_FORMAT_HTML, { useBatchFetch: false });
+
+    expect(handleTranslate).toHaveBeenCalledWith(
+      ["<i1>Italic</i1>"],
+      expect.objectContaining({ textFormat: TEXT_FORMAT_HTML })
+    );
+  });
+
+  test("passes textFormat through the missing-key fallback", async () => {
+    await translateAs(TEXT_FORMAT_HTML, { key: "" });
+
+    expect(addTask.mock.calls[0][1].apiSetting).toBe(DEFAULT_API_SETTING);
+    expect(addTask.mock.calls[0][1].textFormat).toBe(TEXT_FORMAT_HTML);
+  });
+});
+
+// 換模型、語氣或術語後，已讀過的頁面要重新翻譯，不能一直顯示快取裡的舊譯文
+describe("apiTranslate cache key settings", () => {
+  const { createHash } = require("crypto");
+  const fakeDigest = (text) => createHash("sha256").update(text).digest("hex");
+
+  beforeEach(() => {
+    mockGetCacheDigest.mockImplementation(async (text) => fakeDigest(text));
+    getHttpCachePolyfill.mockResolvedValue(null);
+    getBatchQueue.mockImplementation(() => ({
+      addTask: jest.fn().mockResolvedValue(["譯文", ""]),
+    }));
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const translateWith = async (update = {}, glossary) => {
+    if (update.useBatchFetch === false) {
+      handleTranslate.mockImplementationOnce(async function* () {
+        yield { id: 0, result: ["譯文", ""] };
+      });
+    }
+    await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: { ...getOpenAiApiSetting("batch prompt A"), ...update },
+      glossary,
+    });
+    return {
+      cacheUrl: getHttpCachePolyfill.mock.calls.at(-1)[0],
+      queueKey: getBatchQueue.mock.calls.at(-1)?.[0],
+    };
+  };
+
+  test.each([
+    ["model", { model: "model-a" }, { model: "model-b" }],
+    ["tone", { tone: "formal" }, { tone: "casual" }],
+    ["aiTerms", { aiTerms: "Frodo,佛羅多" }, { aiTerms: "Frodo,佛羅" }],
+    [
+      "model (non-batch)",
+      { useBatchFetch: false, model: "model-a" },
+      { useBatchFetch: false, model: "model-b" },
+    ],
+  ])("a different %s gives a different cache key", async (_, a, b) => {
+    const first = await translateWith(a);
+    const second = await translateWith(b);
+
+    expect(first.cacheUrl).not.toBe(second.cacheUrl);
+  });
+
+  test("a different rule glossary gives a different cache key", async () => {
+    const first = await translateWith({}, { Frodo: "佛羅多" });
+    const second = await translateWith({}, { Frodo: "福多" });
+
+    expect(first.cacheUrl).not.toBe(second.cacheUrl);
+  });
+
+  test("glossary order and an empty glossary do not change the key", async () => {
+    const first = await translateWith({}, { Sam: "山姆", Frodo: "佛羅多" });
+    const second = await translateWith({}, { Frodo: "佛羅多", Sam: "山姆" });
+    const none = await translateWith({});
+    const empty = await translateWith({}, {});
+
+    expect(first.cacheUrl).toBe(second.cacheUrl);
+    expect(none.cacheUrl).toBe(empty.cacheUrl);
+  });
+
+  test("identical settings give identical keys", async () => {
+    const first = await translateWith({ model: "model-a" });
+    const second = await translateWith({ model: "model-a" });
+
+    expect(first.cacheUrl).toBe(second.cacheUrl);
+    expect(first.queueKey).toBe(second.queueKey);
+  });
+
+  // 一個批次只用第一筆任務的設定送出，不同模型的段落不能併進同一個請求
+  test("tasks for different models use different batch queues", async () => {
+    const first = await translateWith({ model: "model-a" });
+    const second = await translateWith({ model: "model-b" });
+
+    expect(first.queueKey).not.toBe(second.queueKey);
+  });
+
+  test("the AI dictionary cache key also follows the model", async () => {
+    const lookUp = async (model) => {
+      handleDict.mockResolvedValueOnce("## library");
+      await apiDict({
+        text: "library",
+        fromLang: "en",
+        toLang: "zh-TW",
+        apiSetting: {
+          ...getOpenAiApiSetting("batch prompt"),
+          dictPrompt: "dictionary prompt",
+          model,
+        },
+        docInfo: { title: "Doc" },
+      });
+      return getHttpCachePolyfill.mock.calls.at(-1)[0];
+    };
+
+    expect(await lookUp("model-a")).not.toBe(await lookUp("model-b"));
+    expect(await lookUp("model-a")).toBe(await lookUp("model-a"));
+  });
+
+  // Google、DeepL、Microsoft 這類非 AI 引擎的快取鍵維持原樣，舊快取照常可用
+  test("plain engines keep their pre-change cache key", async () => {
+    getBatchQueue.mockImplementation(() => ({
+      addTask: jest.fn().mockResolvedValue(["你好", "en"]),
+    }));
+
+    await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: { ...DEFAULT_API_SETTING, model: "ignored", tone: "x" },
+      glossary: { Frodo: "佛羅多" },
+    });
+
+    expect(mockGetCacheDigest).toHaveBeenCalledWith("plain", "prompt-cache");
+    expect(getHttpCachePolyfill.mock.calls[0][0]).toContain(
+      `promptSig=${fakeDigest("plain").slice(0, 16)}`
+    );
+  });
+});
+
 describe("apiTranslate non-batch stream", () => {
   beforeEach(() => {
     mockGetCacheDigest.mockResolvedValue("a".repeat(64));

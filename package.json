@@ -47,6 +47,8 @@
     "build": "pnpm sync-version && pnpm format && pnpm build:chrome && pnpm build:edge && pnpm build:thunderbird && pnpm build:firefox && pnpm build:web && pnpm build:userscript-ios && pnpm build:rules",
     "zip": "zx src/scripts/archive.mjs",
     "build+zip": "cross-env CI=true pnpm build && pnpm zip",
+    "pack:local": "zx src/scripts/pack-local.mjs",
+    "ext-key:init": "node src/scripts/ext-key-init.mjs",
     "test": "react-app-rewired test",
     "eject": "react-scripts eject"
   },

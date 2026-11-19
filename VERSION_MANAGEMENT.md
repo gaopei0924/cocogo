@@ -1,120 +1,81 @@
-# 版本号管理与发布指南
+# 版本號管理與發布指南
 
-## 📌 背景
+這份說明寫的是 Cocogo 目前實際的做法。Cocogo 是自用的分支版本，平常只建 Chrome 版、以「載入未封裝項目」的方式安裝，不經過商店，也不會自動更新。
 
-项目的版本号分散在以下多个文件中：
-- `package.json`
-- `.env` (`REACT_APP_VERSION`)
-- `public/manifest.json`
+## 版本號放在哪裡
+
+`package.json` 的 `version` 是唯一的來源。下列檔案的版本號都由 `pnpm sync-version` 從 `package.json` 複製過去，**不要手動修改**：
+
+- `.env` 的 `REACT_APP_VERSION`（設定頁顯示的版本、版本檢查用來比較）
+- `public/manifest.json`（Chrome／Edge）
 - `public/manifest.firefox.json`
 - `public/manifest.thunderbird.json`
 
-为了避免手动更新多个文件的繁琐与疏漏，项目已接入**自动化版本号管理及同步方案**。
-
-## ✨ 解决方案
-
-### 单一版本源
-**`package.json` 是项目中唯一的版本号来源**。其他所有文件的版本号均由此文件自动分发与同步。
-
-### 自动同步机制
-* **构建时自动同步：** 执行以下打包命令时，底层会自动先触发版本号同步，确保产物一致。
-  ```bash
-  pnpm build        # 构建前自动同步版本号
-  pnpm build+zip    # 打包前自动同步版本号
-  ```
-* **手动强制同步：** 如果不小心手动改动了 `package.json`，可运行此命令：
-  ```bash
-  pnpm sync-version  # 手动触发版本号同步
-  ```
-
-## 🚀 版本号更新方法
-
-更新版本号时，**强烈推荐**使用以下封装好的快捷命令。这些命令会自动完成 `package.json` 的修改并**同步到所有关联文件**。
+## 改版本號
 
 ```bash
-# 补丁版本更新 (Patch): 2.0.19 -> 2.0.20（Bug 修复）
-pnpm version:patch
-
-# 次版本更新 (Minor): 2.0.19 -> 2.1.0（新功能引入）
-pnpm version:minor
-
-# 主版本更新 (Major): 2.0.19 -> 3.0.0（重大断代更新）
-pnpm version:major
-
-# 手动指定精确版本号: 设置为 2.1.0
-pnpm version:set -- 2.1.0
+pnpm version:patch          # 2.0.28 -> 2.0.29（修正）
+pnpm version:minor          # 2.0.28 -> 2.1.0（新功能）
+pnpm version:major          # 2.0.28 -> 3.0.0（大改版）
+pnpm version:set -- 2.1.0   # 直接指定
 ```
 
-这些命令会自动完成：
-1. ✅ 更新 `package.json` 中的版本号
-2. ✅ 自动同步到其他所有文件
+這些指令會改 `package.json`（不建立 git tag），接著自動執行 `pnpm sync-version`。
 
-## 📝 完整的版本发布流程（Git 规范）
+如果是手動改了 `package.json`，請自己再跑一次：
 
-为了确保分支安全，项目采用了 `master` (生产/发版) 与 `dev` (开发/集成) 双分支管理。**禁止直接向 `master` 推送代码**，必须通过 GitHub PR 合并。
-
-以下是标准的合规发布流程：
-
-### 阶段一：在 `dev` 分支完成发版准备
 ```bash
-# 0. 确保当前在 dev 分支且代码最新
-git checkout dev
-git pull origin dev
-
-# 1. 代码格式化检查
-pnpm format
-
-# 2. 更新版本号（自动完成所有文件的同步）
-pnpm version:patch
-
-# 3. 更新 CHANGELOG.md（手动编辑）
-# 添加新版本的更新内容
-
-# 4. 构建和打包（构建前会再次确保版本号同步）
-pnpm build+zip
-
-# 5. 提交变更代码
-git add .
-git commit -m "chore: bump version to 2.0.20"
-
-# 6. 推送到远端 dev 分支
-git push origin dev
+pnpm sync-version
 ```
 
-### 阶段二：通过 GitHub PR 发布到 `master`
-1. 打开 GitHub 仓库页面，发起一个 **`dev` -> `master`** 的 Pull Request。
-2. PR 标题命名为 `Release v2.0.20`。
-3. 确认自动化检查通过后，点击 **Merge pull request** 将代码正式合入 `master`。
+`sync-version` 只要有任何一個檔案沒同步成功，最後會列出失敗的檔案並以非 0 結束，`pnpm version:*` 也會跟著失敗。看到「同步失敗」時先修好那個檔案，再跑 `pnpm sync-version`，不要直接拿去建置。用 `pnpm version:*` 時 `package.json` 已經先改好了，不要再跑一次 `pnpm version:*`，否則會多跳一版。
 
-### 阶段三：本地同步并在 `master` 标记 Tag（触发自动发版）
-```bash
-# 7. 切换到本地 master 并拉取 GitHub 确认合入的最新代码
-git checkout master
-git pull origin master
+## 建置
 
-# 8. 基于生产分支节点打上版本 Tag
-git tag -a v2.0.20 -m "Release version 2.0.20"
+| 指令 | 用途 | 會不會同步版本號 |
+| --- | --- | --- |
+| `pnpm build:chrome` | 自用：建出 `build/chrome`，到 `chrome://extensions` 按「重新載入」就換成新版 | **不會** |
+| `pnpm build` | 一次建所有目標（Chrome、Edge、Thunderbird、Firefox、網頁版、iOS 油猴腳本、規則檔） | 會（第一步就是 `sync-version`） |
+| `pnpm zip` | 只在要上傳商店時用：把 `build/` 裡已建好的產物打包成 ZIP | 不會；版本號和 `package.json` 對不上的建置會被當成過期而不打包 |
+| `pnpm build+zip` | `pnpm build` 之後接 `pnpm zip` | 會 |
 
-# 9. 推送 Tag 到远端（关键：此操作将触发 GitHub Actions 的自动发版工作流）
-git push origin v2.0.20
+注意：
 
-# 10. 切换回 dev 分支继续日常开发
-git checkout dev
+- 自用只需要 `pnpm build:chrome`。它**不會**同步版本號，所以改了版本號之後一定要先跑 `pnpm sync-version`（用 `pnpm version:*` 改的話已經跑過了），否則 `manifest.json` 的版本號和 `package.json` 對不上，建置會失敗，`build/chrome` 維持上一版不變。
+- 如果 `package.json` 裡有 `pnpm pack:local`，要把新版交給另一台電腦時用它：它會重建 Chrome 版，再在 `release/` 產生 ZIP 和中文的「如何更新」說明。
+- `pnpm build` 會先跑 `pnpm format`（Prettier 改寫整個專案的 js／json／html），會動到很多檔案，自用時不需要。
 
-# 11. 把 master 上的这个合并记录也同步回 dev
-git pull --ff-only origin dev
-git merge --ff-only origin/master
-git push origin dev
-```
+## Git 分支與 tag
 
-## 🛠️ 相关脚本文件
+- 遠端 `origin` 只有 `dev` 分支，沒有 `master`。修改先在自己的分支完成，再合併回 `dev`。
+- **打 tag 目前不會觸發任何事。** 自動發布的 `release.yml` 暫置在 `.github/workflows-pending/`，因為推送用的 token 沒有 `workflow` 權限。要啟用時照 [`.github/workflows-pending/README.md`](.github/workflows-pending/README.md) 把它移回 `.github/workflows/`。
+- 啟用之後，推送 `v*` tag 會：建置並打包 → 上傳產物 → 把 `build/web` 部署到 GitHub Pages → 用 `CHANGELOG.md` 第一個 `## ` 段落建立 GitHub Release。
 
-- `src/scripts/sync-version.mjs` - 版本号同步脚本
-- `src/scripts/update-version.mjs` - 版本号更新脚本
+## CHANGELOG
 
-## ⚠️ 注意事项
+- 每一次修改都在 `CHANGELOG.md` 最上方新增一個 `## ` 段落，最新的在最上面，例如 `## Cocogo 2026-11-01`；有改版本號時把版本號寫進標題。
+- `# 上游 KISS Translator 變更紀錄` 以下是原專案的紀錄，**不要修改或刪除**（保留原作者的歷史與歸屬）。
 
-1. **不要手动修改** `.env`、`manifest.json` 等文件中的版本号。
-2. **只需修改** `package.json` 中的版本号，或者使用 `pnpm version:*` 命令（如果手动修改了 `package.json`，记得运行 `pnpm sync-version`）。
-3. 每次构建前会自动同步版本号，确保所有文件版本一致。
-4. 更新版本后记得同步更新 `CHANGELOG.md`，确保内容与版本号完全对应。
+## 設定頁的「有新版本」提示
+
+設定頁開啟時會讀取 `.env` 的 `REACT_APP_VERSION_URL`（目前是 cocogo-rules 的 `version.txt`），內容必須是單純的版本號，例如 `2.0.29`。
+
+- 只有遠端版本號**比目前版本新**時才顯示提示；相同、比較舊、讀取失敗（例如 404）或內容不是版本號時都不顯示。
+- 想讓已安裝的舊版看到提示：發布新版後，把 cocogo-rules 的 `version.txt` 改成新的版本號。
+- `REACT_APP_VERSION_URL` 留空就完全不檢查。
+- 提示裡的「下載更新」連結指向 `REACT_APP_RELEASES_URL`，留空時只顯示文字、不放連結。目前是留空的：cocogo-rules 的 Releases 頁沒有任何版本，`release.yml` 啟用後也是發布到主 repo，不會發布到那裡。有實際下載頁時再填入。
+
+## 發布檢查清單（自用）
+
+1. 在 `dev`（或你的分支）上確認測試通過：`CI=true pnpm test --watchAll=false`
+2. 改版本號：`pnpm version:patch`（或其他 `version:*`）
+3. 在 `CHANGELOG.md` 最上方新增這次的 `## ` 段落
+4. 建置：`pnpm build:chrome`，到 `chrome://extensions` 重新載入並實際試用
+5. 提交並推送到 `origin dev`
+6. 需要時更新 cocogo-rules 的 `version.txt`，讓其他安裝看到新版提示
+
+## 相關檔案
+
+- `src/scripts/sync-version.mjs`：從 `package.json` 同步版本號
+- `src/scripts/update-version.mjs`：`pnpm version:*` 的實作
+- `.github/workflows-pending/release.yml`：暫置中的自動發布流程

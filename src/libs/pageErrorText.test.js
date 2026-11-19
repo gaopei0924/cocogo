@@ -284,6 +284,36 @@ describe("formatPageErrorText", () => {
     expect(formatPageErrorText(null, { uiLang: "xx" })).toBe("翻譯失敗");
     expect(formatPageErrorText(null)).toBe("翻譯失敗");
   });
+
+  // 擴充功能重新載入或更新後，舊分頁要重新整理；英文原文讀者看不懂，改成一句說明
+  test("asks the reader to reload the tab when the extension context is gone", () => {
+    const text = formatPageErrorText(
+      new Error("Extension context invalidated."),
+      { uiLang: "zh_TW" }
+    );
+
+    expect(text).toBe(
+      "安裝或更新擴充功能之前就開著的分頁，要重新整理後才能翻譯。"
+    );
+    expect(text).not.toContain("Extension context invalidated");
+  });
+
+  test.each([
+    [
+      "en",
+      new Error(
+        "Failed to connect to background: Extension context invalidated."
+      ),
+      "Tabs that were already open when the extension was installed or updated need to be reloaded before they can be translated.",
+    ],
+    [
+      "zh",
+      "Extension context invalidated.",
+      "安装或更新扩展前就已打开的标签页，需要刷新后才能翻译。",
+    ],
+  ])("uses the %s reload sentence", (uiLang, error, expected) => {
+    expect(formatPageErrorText(error, { uiLang })).toBe(expected);
+  });
 });
 
 describe("formatErrorLogText", () => {
@@ -372,6 +402,15 @@ describe("translation service errors in React views", () => {
       "Translation failed"
     );
     expect(formatServiceErrorText("boom")).toBe("翻譯失敗\nboom");
+  });
+
+  test("shows the reload sentence in the selection box too", () => {
+    expect(
+      formatServiceErrorText(new Error("Extension context invalidated."), {
+        i18n: newI18n("zh_TW"),
+        apiSetting,
+      })
+    ).toBe("安裝或更新擴充功能之前就開著的分頁，要重新整理後才能翻譯。");
   });
 
   test("formats the log detail with the service's keys redacted", () => {

@@ -54,11 +54,18 @@ jest.mock("./syncCrypto", () => ({
   decryptSyncValue: jest.fn(),
 }));
 
-import { changeSyncEncryptKey, syncData, syncSettingAndRules } from "./sync";
+import {
+  SYNC_ERR_REMOTE_PLAINTEXT,
+  changeSyncEncryptKey,
+  syncData,
+  syncSettingAndRules,
+  trySyncRules,
+} from "./sync";
 import {
   apiCreateGist,
   apiGetGist,
   apiListGists,
+  apiSyncData,
   apiUpdateGistFile,
 } from "../apis";
 import {
@@ -67,7 +74,9 @@ import {
   getSyncWithDefault,
   getWordsWithDefault,
   putSync,
+  setRules,
   setSetting,
+  setWords,
 } from "./storage";
 import { decryptSyncValue, encryptSyncValue } from "./syncCrypto";
 import { createClient, getPatcher } from "webdav";
@@ -94,6 +103,31 @@ const encryptedGistFileContent = (value, updateAt) =>
     updateAt,
   });
 
+// 攻擊情境：能寫入同步空間的人（WebDAV/Worker 營運者、外洩的 Gist token、
+// http:// 中間人）塞進一份「未加密」且時間戳極新的規則，想讓它被套用成受信任規則
+const PLANTED_RULES = [{ pattern: "*", injectJs: "x" }];
+const PLANTED_UPDATE_AT = 9e12;
+const plainSyncPayload = (key, value, updateAt) => ({
+  key,
+  value: JSON.stringify(value),
+  updateAt,
+});
+
+// 與真正的 syncCrypto 一致：不是密文封包的 value 會原樣回傳並標記 encrypted=false
+const mockDecryptLikeSyncCrypto = () =>
+  decryptSyncValue.mockImplementation((value) => {
+    if (typeof value === "string" && value.startsWith("bad-cipher:")) {
+      return Promise.reject(new Error("decrypt failed"));
+    }
+    if (typeof value === "string" && value.startsWith("cipher:")) {
+      return Promise.resolve({
+        value: Buffer.from(value.slice("cipher:".length), "base64").toString(),
+        encrypted: true,
+      });
+    }
+    return Promise.resolve({ value, encrypted: false });
+  });
+
 describe("WebDAV sync", () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -101,12 +135,7 @@ describe("WebDAV sync", () => {
     encryptSyncValue.mockImplementation((value) =>
       Promise.resolve(`cipher:${Buffer.from(value).toString("base64")}`)
     );
-    decryptSyncValue.mockImplementation((value) =>
-      Promise.resolve({
-        value: Buffer.from(value.slice("cipher:".length), "base64").toString(),
-        encrypted: true,
-      })
-    );
+    mockDecryptLikeSyncCrypto();
   });
 
   test("applies different remote data with an equal initial timestamp", async () => {
@@ -182,6 +211,176 @@ describe("WebDAV sync", () => {
     expect(client.putFileContents).not.toHaveBeenCalled();
     expect(result.isNew).toBe(false);
   });
+
+  test("🔒 rejects newer plaintext WebDAV data instead of applying or re-uploading it", async () => {
+    getSyncWithDefault.mockResolvedValue({
+      syncType: "WebDAV",
+      syncUrl: "https://dav.example.com",
+      syncUser: "user",
+      syncKey: "password",
+      syncEncryptKey: SYNC_ENCRYPT_KEY,
+      syncMeta: {
+        [RULES_KEY]: {
+          updateAt: 1,
+          syncAt: 1,
+        },
+      },
+    });
+    const client = {
+      exists: jest.fn().mockResolvedValue(true),
+      getFileContents: jest
+        .fn()
+        .mockResolvedValue(
+          JSON.stringify(
+            plainSyncPayload(RULES_KEY, PLANTED_RULES, PLANTED_UPDATE_AT)
+          )
+        ),
+      putFileContents: jest.fn(),
+    };
+    createClient.mockReturnValue(client);
+
+    await expect(syncData(RULES_KEY, [])).rejects.toThrow(/not encrypted/);
+
+    expect(client.putFileContents).not.toHaveBeenCalled();
+    expect(putSync).not.toHaveBeenCalled();
+  });
+
+  test("🔒 changing the passphrase skips a plaintext WebDAV remote and overwrites it with local data", async () => {
+    getSyncWithDefault.mockResolvedValue({
+      syncType: "WebDAV",
+      syncUrl: "https://dav.example.com",
+      syncUser: "user",
+      syncKey: "password",
+      syncEncryptKey: SYNC_ENCRYPT_KEY,
+      syncMeta: {
+        [SETTING_KEY]: { updateAt: 5, syncAt: 1 },
+        [RULES_KEY]: { updateAt: 5, syncAt: 1 },
+        [WORDS_KEY]: { updateAt: 5, syncAt: 1 },
+      },
+    });
+    getSettingWithDefault.mockResolvedValue({ setting: true });
+    getRulesWithDefault.mockResolvedValue([{ pattern: "local" }]);
+    getWordsWithDefault.mockResolvedValue({ hello: true });
+    const rulesFile = `/kiss-translator/${RULES_KEY}`;
+    const client = {
+      // 只有規則檔存在，而且是被塞進來的明文
+      exists: jest.fn((path) =>
+        Promise.resolve(path === "/kiss-translator" || path === rulesFile)
+      ),
+      createDirectory: jest.fn(),
+      getFileContents: jest
+        .fn()
+        .mockResolvedValue(
+          JSON.stringify(
+            plainSyncPayload(RULES_KEY, PLANTED_RULES, PLANTED_UPDATE_AT)
+          )
+        ),
+      putFileContents: jest.fn(),
+    };
+    createClient.mockReturnValue(client);
+
+    await changeSyncEncryptKey(NEW_SYNC_ENCRYPT_KEY);
+
+    expect(setRules).not.toHaveBeenCalled();
+    const rulesUploads = client.putFileContents.mock.calls.filter(
+      ([filename]) => filename === rulesFile
+    );
+    // 預先同步那一輪被拒收、不回寫；只有強制回寫那一次把本機規則用新口令加密蓋上去
+    expect(rulesUploads).toHaveLength(1);
+    const uploaded = JSON.parse(rulesUploads[0][1]);
+    expect(
+      JSON.parse(
+        Buffer.from(uploaded.value.slice("cipher:".length), "base64").toString()
+      )
+    ).toEqual([{ pattern: "local" }]);
+    expect(encryptSyncValue).toHaveBeenCalledWith(
+      JSON.stringify([{ pattern: "local" }]),
+      NEW_SYNC_ENCRYPT_KEY
+    );
+    client.putFileContents.mock.calls.forEach(([, content]) =>
+      expect(content).not.toContain("injectJs")
+    );
+    expect(putSync).toHaveBeenLastCalledWith({
+      syncEncryptKey: NEW_SYNC_ENCRYPT_KEY,
+    });
+  });
+});
+
+describe("Worker sync", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    encryptSyncValue.mockImplementation((value) =>
+      Promise.resolve(`cipher:${Buffer.from(value).toString("base64")}`)
+    );
+    mockDecryptLikeSyncCrypto();
+    getSyncWithDefault.mockResolvedValue({
+      syncType: "Worker",
+      syncUrl: "https://worker.example.com/",
+      syncKey: "worker-key",
+      syncEncryptKey: SYNC_ENCRYPT_KEY,
+      syncMeta: {
+        [RULES_KEY]: {
+          updateAt: 1,
+          syncAt: 1,
+        },
+      },
+    });
+  });
+
+  test("applies newer encrypted Worker data", async () => {
+    apiSyncData.mockResolvedValue({
+      key: RULES_KEY,
+      value: `cipher:${Buffer.from(JSON.stringify([{ pattern: "a" }])).toString(
+        "base64"
+      )}`,
+      updateAt: 50,
+    });
+
+    const result = await syncData(RULES_KEY, []);
+
+    expect(result).toEqual({ value: [{ pattern: "a" }], isNew: true });
+  });
+
+  test("🔒 rejects newer plaintext Worker data instead of applying or re-uploading it", async () => {
+    apiSyncData.mockResolvedValue(
+      plainSyncPayload(RULES_KEY, PLANTED_RULES, PLANTED_UPDATE_AT)
+    );
+
+    await expect(syncData(RULES_KEY, [])).rejects.toThrow(/not encrypted/);
+
+    // 只有原本那一次同步請求，沒有把攻擊者資料加密後再回寫
+    expect(apiSyncData).toHaveBeenCalledTimes(1);
+    expect(putSync).not.toHaveBeenCalled();
+  });
+
+  test("🔒 the plaintext rejection carries a fixed error code", async () => {
+    apiSyncData.mockResolvedValue(
+      plainSyncPayload(RULES_KEY, PLANTED_RULES, PLANTED_UPDATE_AT)
+    );
+
+    // 修改口令（以及之後的設定頁提示）靠這個代碼辨識「可以安全用本機資料蓋掉」的拒收
+    expect(SYNC_ERR_REMOTE_PLAINTEXT).toEqual(expect.any(String));
+    await expect(syncData(RULES_KEY, [])).rejects.toMatchObject({
+      code: SYNC_ERR_REMOTE_PLAINTEXT,
+    });
+  });
+
+  test("🔒 trySyncRules logs plaintext remote rules and never stores them", async () => {
+    const { kissLog } = jest.requireMock("./log");
+    getRulesWithDefault.mockResolvedValue([{ pattern: "local" }]);
+    apiSyncData.mockResolvedValue(
+      plainSyncPayload(RULES_KEY, PLANTED_RULES, PLANTED_UPDATE_AT)
+    );
+
+    await trySyncRules();
+
+    expect(setRules).not.toHaveBeenCalled();
+    expect(putSync).not.toHaveBeenCalled();
+    expect(kissLog).toHaveBeenCalledWith(
+      "sync user rules",
+      expect.stringMatching(/not encrypted/)
+    );
+  });
 });
 
 describe("GitHub Gist sync", () => {
@@ -190,21 +389,7 @@ describe("GitHub Gist sync", () => {
     encryptSyncValue.mockImplementation((value) =>
       Promise.resolve(`cipher:${Buffer.from(value).toString("base64")}`)
     );
-    decryptSyncValue.mockImplementation((value) => {
-      if (value.startsWith("bad-cipher:")) {
-        return Promise.reject(new Error("decrypt failed"));
-      }
-      if (value.startsWith("cipher:")) {
-        return Promise.resolve({
-          value: Buffer.from(
-            value.slice("cipher:".length),
-            "base64"
-          ).toString(),
-          encrypted: true,
-        });
-      }
-      return Promise.resolve({ value, encrypted: false });
-    });
+    mockDecryptLikeSyncCrypto();
     jest.spyOn(Date, "now").mockReturnValue(1000);
   });
 
@@ -261,7 +446,7 @@ describe("GitHub Gist sync", () => {
     apiGetGist.mockResolvedValue({
       files: {
         [SETTING_KEY]: {
-          content: gistFileContent({ remote: true }, 200),
+          content: encryptedGistFileContent({ remote: true }, 200),
         },
       },
     });
@@ -380,7 +565,38 @@ describe("GitHub Gist sync", () => {
     expect(result).toEqual({ value: { remote: true }, isNew: true });
   });
 
-  test("migrates newer legacy plaintext gist data to encrypted content", async () => {
+  test("🔒 rejects newer plaintext gist data instead of applying or migrating it", async () => {
+    getSyncWithDefault.mockResolvedValue({
+      syncType: "GitHub Gist",
+      syncUrl: "existing-gist",
+      syncKey: SYNC_KEY,
+      syncEncryptKey: SYNC_ENCRYPT_KEY,
+      syncMeta: {
+        [RULES_KEY]: {
+          updateAt: 10,
+          syncAt: 1,
+        },
+      },
+    });
+    apiGetGist.mockResolvedValue({
+      files: {
+        [RULES_KEY]: {
+          content: JSON.stringify(
+            plainSyncPayload(RULES_KEY, PLANTED_RULES, PLANTED_UPDATE_AT)
+          ),
+        },
+      },
+    });
+
+    await expect(syncData(RULES_KEY, [])).rejects.toThrow(/not encrypted/);
+
+    expect(apiUpdateGistFile).not.toHaveBeenCalled();
+    expect(putSync).not.toHaveBeenCalledWith({
+      syncMeta: expect.anything(),
+    });
+  });
+
+  test("🔒 a rejected plaintext gist setting never reaches setSetting", async () => {
     getSyncWithDefault.mockResolvedValue({
       syncType: "GitHub Gist",
       syncUrl: "existing-gist",
@@ -393,33 +609,19 @@ describe("GitHub Gist sync", () => {
         },
       },
     });
+    getSettingWithDefault.mockResolvedValue({ local: true });
     apiGetGist.mockResolvedValue({
       files: {
         [SETTING_KEY]: {
-          content: gistFileContent({ remote: true }, 50),
+          content: gistFileContent({ remote: true }, PLANTED_UPDATE_AT),
         },
       },
     });
 
-    const result = await syncData(SETTING_KEY, { local: true });
+    await expect(syncSettingAndRules()).rejects.toThrow(/not encrypted/);
 
-    expect(apiUpdateGistFile).toHaveBeenCalledWith(
-      "existing-gist",
-      SYNC_KEY,
-      SETTING_KEY,
-      JSON.stringify(
-        {
-          key: SETTING_KEY,
-          value: `cipher:${Buffer.from(
-            JSON.stringify({ remote: true })
-          ).toString("base64")}`,
-          updateAt: 50,
-        },
-        null,
-        2
-      )
-    );
-    expect(result).toEqual({ value: { remote: true }, isNew: true });
+    expect(setSetting).not.toHaveBeenCalled();
+    expect(apiUpdateGistFile).not.toHaveBeenCalled();
   });
 
   test("patches the existing gist file when local data is newer", async () => {
@@ -640,6 +842,95 @@ describe("GitHub Gist sync", () => {
       "upload failed"
     );
 
+    expect(putSync).not.toHaveBeenCalledWith({
+      syncEncryptKey: NEW_SYNC_ENCRYPT_KEY,
+    });
+  });
+
+  test("🔒 changing the passphrase skips a plaintext gist remote and overwrites it with local data", async () => {
+    getSyncWithDefault.mockResolvedValue({
+      syncType: "GitHub Gist",
+      syncUrl: "existing-gist",
+      syncKey: SYNC_KEY,
+      syncEncryptKey: SYNC_ENCRYPT_KEY,
+      syncMeta: {
+        [SETTING_KEY]: { updateAt: 200, syncAt: 1 },
+        [RULES_KEY]: { updateAt: 201, syncAt: 1 },
+        [WORDS_KEY]: { updateAt: 202, syncAt: 1 },
+      },
+    });
+    getSettingWithDefault.mockResolvedValue({ setting: true });
+    getRulesWithDefault.mockResolvedValue([{ pattern: "local" }]);
+    getWordsWithDefault.mockResolvedValue({ hello: true });
+    // 只有規則檔，而且是時間戳極新的明文：一般同步永遠被拒收，以前修改口令也會卡在這裡
+    apiGetGist.mockResolvedValue({
+      files: {
+        [RULES_KEY]: {
+          content: JSON.stringify(
+            plainSyncPayload(RULES_KEY, PLANTED_RULES, PLANTED_UPDATE_AT)
+          ),
+        },
+      },
+    });
+    Date.now.mockReturnValue(9999);
+
+    await changeSyncEncryptKey(NEW_SYNC_ENCRYPT_KEY);
+
+    expect(setSetting).not.toHaveBeenCalled();
+    expect(setRules).not.toHaveBeenCalled();
+    expect(setWords).not.toHaveBeenCalled();
+    const rulesUploads = apiUpdateGistFile.mock.calls.filter(
+      ([, , filename]) => filename === RULES_KEY
+    );
+    expect(rulesUploads).toHaveLength(1);
+    const uploaded = JSON.parse(rulesUploads[0][3]);
+    expect(uploaded.updateAt).toBe(9999);
+    expect(
+      JSON.parse(
+        Buffer.from(uploaded.value.slice("cipher:".length), "base64").toString()
+      )
+    ).toEqual([{ pattern: "local" }]);
+    expect(encryptSyncValue).toHaveBeenCalledWith(
+      JSON.stringify([{ pattern: "local" }]),
+      NEW_SYNC_ENCRYPT_KEY
+    );
+    apiUpdateGistFile.mock.calls.forEach(([, , , content]) =>
+      expect(content).not.toContain("injectJs")
+    );
+    expect(putSync).toHaveBeenLastCalledWith({
+      syncEncryptKey: NEW_SYNC_ENCRYPT_KEY,
+    });
+  });
+
+  test("🔒 changing the passphrase still stops when encrypted remote data cannot be decrypted", async () => {
+    getSyncWithDefault.mockResolvedValue({
+      syncType: "GitHub Gist",
+      syncUrl: "existing-gist",
+      syncKey: SYNC_KEY,
+      syncEncryptKey: SYNC_ENCRYPT_KEY,
+      syncMeta: {
+        [SETTING_KEY]: { updateAt: 10, syncAt: 1 },
+      },
+    });
+    getSettingWithDefault.mockResolvedValue({ local: true });
+    // 可能是別台裝置用另一組口令寫的密文：不能被本機資料蓋掉
+    apiGetGist.mockResolvedValue({
+      files: {
+        [SETTING_KEY]: {
+          content: JSON.stringify({
+            key: SETTING_KEY,
+            value: "bad-cipher:value",
+            updateAt: 50,
+          }),
+        },
+      },
+    });
+
+    await expect(changeSyncEncryptKey(NEW_SYNC_ENCRYPT_KEY)).rejects.toThrow(
+      "decrypt failed"
+    );
+
+    expect(apiUpdateGistFile).not.toHaveBeenCalled();
     expect(putSync).not.toHaveBeenCalledWith({
       syncEncryptKey: NEW_SYNC_ENCRYPT_KEY,
     });

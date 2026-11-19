@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import Box from "@mui/material/Box";
 import Divider from "@mui/material/Divider";
-import { sendBgMsg, sendTabMsg, getCurTab } from "../../libs/msg";
+import { sendBgMsg, sendTopFrameMsg, getCurTab } from "../../libs/msg";
 import { browser } from "../../libs/browser";
 import { useDocumentLang } from "../../hooks/I18n";
 import Header from "./Header";
@@ -31,11 +31,12 @@ const POPUP_WIDTH = 360;
 const TRANTAB_WIDTH = 480;
 
 /**
- * 向目前分頁的內容腳本查詢規則；失敗時記錄並回傳 undefined。
+ * 向目前分頁的頂層 frame 查詢規則；失敗時記錄並回傳 undefined。
+ * 只問頂層：章節 iframe 等子 frame 也會回覆自己的規則，「儲存規則」會把它存成整個網站的規則。
  */
 async function queryTabRule() {
   try {
-    return await sendTabMsg(MSG_TRANS_GETRULE);
+    return await sendTopFrameMsg(MSG_TRANS_GETRULE);
   } catch (err) {
     kissLog("query rule", err);
     return undefined;
@@ -178,7 +179,10 @@ function UnavailableView({ tab, diagnosis, onTextTranslate, onOpenSetting }) {
     contentType,
     fileAccessAllowed,
   });
-  const fileAccessHint = needsFileAccessHint({ url: tabUrl, fileAccessAllowed });
+  const fileAccessHint = needsFileAccessHint({
+    url: tabUrl,
+    fileAccessAllowed,
+  });
   const blacklistRemoval = useBlacklistRemoval(tabUrl);
 
   const handleReload = useCallback(async () => {

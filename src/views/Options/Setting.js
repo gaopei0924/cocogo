@@ -16,7 +16,6 @@ import Grid from "@mui/material/Grid";
 import {
   UI_LANGS,
   TRANS_NEWLINE_LENGTH,
-  CACHE_NAME,
   OPT_LANGDETECTOR_ALL,
   normalizeLangDetector,
   OPT_SHORTCUT_TRANSLATE,
@@ -36,7 +35,8 @@ import { useShortcut } from "../../hooks/Shortcut";
 import ShortcutInput from "./ShortcutInput";
 import { useFab } from "../../hooks/Fab";
 import { sendBgMsg } from "../../libs/msg";
-import { kissLog, LogLevel } from "../../libs/log";
+import { LogLevel } from "../../libs/log";
+import { tryClearCaches } from "../../libs/cache";
 import SettingBackup from "./SettingBackup";
 import NetworkListField, { cspListHelperText } from "./NetworkListField";
 import KeyFallbackSwitch from "./KeyFallbackSwitch";
@@ -153,13 +153,14 @@ export default function Settings() {
     });
   };
 
-  // 清除本地网络请求翻译缓存
-  const handleClearCache = () => {
-    try {
-      caches.delete(CACHE_NAME);
-      alert.success(i18n("clear_success"));
-    } catch (err) {
-      kissLog("clear cache", err);
+  // 清除本機的翻譯請求快取：等清除完成，依實際結果顯示成功或失敗
+  // （tryClearCaches 自己會記錄錯誤，失敗時回傳 false）
+  const handleClearCache = async () => {
+    const cleared = await tryClearCaches();
+    if (cleared) {
+      alert.success(i18n("popup_cache_cleared"));
+    } else {
+      alert.error(i18n("popup_cache_clear_failed"));
     }
   };
 

@@ -80,6 +80,17 @@ describe("parseHttpError", () => {
     });
   });
 
+  // Chrome 原生 runtime.onMessage：背景頁 reject 的錯誤到發送端會多一段 "Uncaught Error: "
+  test.each([
+    'Uncaught Error: {"url":"","status":402,"response":"no credit"}',
+    'Uncaught {"url":"","status":402,"response":"no credit"}',
+  ])("reads the status behind Chrome's native rejection prefix (%s)", (msg) => {
+    expect(parseHttpError(new Error(msg))).toEqual({
+      status: 402,
+      response: "no credit",
+    });
+  });
+
   test.each([
     new Error("translate got empty response"),
     new Error('{"foo":1}'),
@@ -88,6 +99,74 @@ describe("parseHttpError", () => {
     {},
   ])("returns null for a non-HTTP error (%p)", (error) => {
     expect(parseHttpError(error)).toBeNull();
+  });
+});
+
+// 限流時服務商用 Retry-After 告訴我們要等多久；錯誤從背景轉送到網頁時只留 message，所以要放進 JSON
+describe("Retry-After", () => {
+  const NOW = Date.parse("Wed, 21 Oct 2026 07:28:00 GMT");
+
+  const rateLimited = (retryAfter) =>
+    new Response(JSON.stringify({ error: { message: "Rate limit reached" } }), {
+      status: 429,
+      statusText: "Too Many Requests",
+      headers: {
+        "Content-Type": "application/json",
+        ...(retryAfter === undefined ? {} : { "Retry-After": retryAfter }),
+      },
+    });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("keeps delta seconds in the message and reads them back", async () => {
+    const error = await createHttpError(rateLimited("7"));
+
+    expect(JSON.parse(error.message).retryAfter).toBe(7);
+    expect(parseHttpError(error).retryAfter).toBe(7);
+    // 背景轉送到網頁後只剩 message
+    expect(parseHttpError(new Error(error.message)).retryAfter).toBe(7);
+  });
+
+  test("converts an HTTP date into seconds from now", async () => {
+    jest.spyOn(Date, "now").mockReturnValue(NOW);
+
+    const error = await createHttpError(
+      rateLimited("Wed, 21 Oct 2026 07:28:30 GMT")
+    );
+
+    expect(parseHttpError(error).retryAfter).toBe(30);
+  });
+
+  test("treats an HTTP date in the past as zero", async () => {
+    jest.spyOn(Date, "now").mockReturnValue(NOW);
+
+    const error = await createHttpError(
+      rateLimited("Wed, 21 Oct 2026 07:27:00 GMT")
+    );
+
+    expect(parseHttpError(error).retryAfter).toBe(0);
+  });
+
+  test.each([undefined, "soon", "1.5", ""])(
+    "leaves retryAfter out for %p",
+    async (value) => {
+      const error = await createHttpError(rateLimited(value));
+
+      expect(JSON.parse(error.message)).not.toHaveProperty("retryAfter");
+      expect(parseHttpError(error)).not.toHaveProperty("retryAfter");
+      expect(parseHttpError(error).status).toBe(429);
+    }
+  );
+
+  test("ignores a retryAfter that is not a non-negative number", () => {
+    expect(
+      parseHttpError('{"status":429,"response":"","retryAfter":"x"}')
+    ).toEqual({ status: 429, response: "" });
+    expect(
+      parseHttpError('{"status":429,"response":"","retryAfter":-3}')
+    ).not.toHaveProperty("retryAfter");
   });
 });
 
