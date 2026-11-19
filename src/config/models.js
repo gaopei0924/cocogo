@@ -38,7 +38,6 @@ const GEMINI_MODEL_SUGGESTIONS = [
   "gemini-3.8-flash",
   "gemini-4-argon",
   "gemini-3.1-pro-preview",
-  "gemini-2.5-flash",
 ];
 
 /**
@@ -111,7 +110,8 @@ export const MODEL_SUGGESTIONS = {
  * - shutdown：官方停用日（UTC 日期）；null 表示 ID 從未存在、應立即修正。
  * - 停用日之前不遷移：舊型號在那之前仍可用，提早換掉只會改變使用者的成本與譯文風格。
  * - 替代目標優先採官方指定、同價位的型號，不一律換成預設模型（避免把便宜型號換成貴的）。
- * 資料來源：各家 deprecations 頁與公告，2026-10-21 查證，2026-10-25 補查別名與快照。
+ * 資料來源：各家 deprecations 頁與公告，2026-10-21 查證，2026-10-25 補查別名與快照，
+ *           2026-11-17 補查 Gemini 2.5 Flash / Pro 停用日。
  */
 export const MODEL_RETIREMENTS = [
   {
@@ -293,6 +293,16 @@ export const MODEL_RETIREMENTS = [
     apiTypes: [OPT_TRANS_GEMINI, OPT_TRANS_GEMINI_2],
     shutdown: "2027-05-07",
     models: { "gemini-3.1-flash-lite": "gemini-3.5-flash-lite" },
+  },
+  // Google deprecations 頁（2026-11-17 查證）：停用日後請求會被自動導向替代型號，
+  // 不會直接失敗；仍明確改掉設定，避免請求端還照 2.5 的方式送思考參數
+  {
+    apiTypes: [OPT_TRANS_GEMINI, OPT_TRANS_GEMINI_2],
+    shutdown: "2026-12-01",
+    models: {
+      "gemini-2.5-flash": "gemini-3.5-flash-lite",
+      "gemini-2.5-pro": "gemini-3.8-flash",
+    },
   },
   {
     apiTypes: [OPT_TRANS_GEMINI, OPT_TRANS_GEMINI_2],

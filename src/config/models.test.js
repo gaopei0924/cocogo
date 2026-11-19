@@ -293,6 +293,62 @@ describe("dated retirement schedule", () => {
       resolveModelReplacement(OPT_TRANS_GEMINI_2, "gemini-2.0-flash", table)
     ).toBe("gemini-3.6-flash");
   });
+
+  // Google 2026-12-01 停用 Gemini 2.5 Flash / Pro；明確傳時間點，不依賴 Date.now()
+  describe("Gemini 2.5 Flash / Pro shutdown on 2026-12-01", () => {
+    const SHUTDOWN = Date.parse("2026-12-01T00:00:00Z");
+    const DAY_BEFORE = Date.parse("2026-11-30T00:00:00Z");
+
+    test.each([OPT_TRANS_GEMINI, OPT_TRANS_GEMINI_2])(
+      "%s maps gemini-2.5-flash to gemini-3.5-flash-lite from the shutdown day",
+      (apiType) => {
+        const table = buildDeprecatedTable(MODEL_RETIREMENTS, SHUTDOWN);
+        expect(table[apiType]["gemini-2.5-flash"]).toBe(
+          "gemini-3.5-flash-lite"
+        );
+        expect(table[apiType]["gemini-2.5-pro"]).toBe("gemini-3.8-flash");
+      }
+    );
+
+    test("both models keep working the day before", () => {
+      const table = buildDeprecatedTable(MODEL_RETIREMENTS, DAY_BEFORE);
+      [OPT_TRANS_GEMINI, OPT_TRANS_GEMINI_2].forEach((apiType) => {
+        expect(table[apiType]?.["gemini-2.5-flash"]).toBeUndefined();
+        expect(table[apiType]?.["gemini-2.5-pro"]).toBeUndefined();
+      });
+    });
+
+    test.each([OPT_TRANS_GEMINI, OPT_TRANS_GEMINI_2])(
+      "a saved %s setting on the official endpoint is migrated",
+      (apiType) => {
+        const official = DEFAULT_API_LIST.find(
+          (api) => api.apiType === apiType
+        );
+        const table = buildDeprecatedTable(MODEL_RETIREMENTS, SHUTDOWN);
+        expect(
+          migrateDeprecatedModel(
+            { apiType, url: official.url, model: "gemini-2.5-pro" },
+            table
+          ).model
+        ).toBe("gemini-3.8-flash");
+        expect(
+          migrateDeprecatedModel(
+            { apiType, url: official.url, model: "gemini-2.5-flash" },
+            table
+          ).model
+        ).toBe("gemini-3.5-flash-lite");
+      }
+    );
+
+    test("gemini-2.5-flash is no longer offered in the dropdown", () => {
+      expect(MODEL_SUGGESTIONS[OPT_TRANS_GEMINI]).not.toContain(
+        "gemini-2.5-flash"
+      );
+      expect(MODEL_SUGGESTIONS[OPT_TRANS_GEMINI_2]).not.toContain(
+        "gemini-2.5-flash"
+      );
+    });
+  });
 });
 
 describe("migrateDeprecatedModels", () => {
