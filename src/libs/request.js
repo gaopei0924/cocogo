@@ -285,6 +285,12 @@ export const fetchHandle = async ({ input, init, opts = {} }) => {
 export const fnPolyfill = ({ fn, msg = MSG_FETCH, ...args }) => {
   if (isExt && !isBg()) {
     const signal = args.opts?.signal;
+    // 🔒 已取消的請求不能再交給背景：sendMessage 送出後就撤不回，背景會照樣打一次付費 API
+    if (signal?.aborted) {
+      return Promise.reject(
+        new DOMException("The operation was aborted.", "AbortError")
+      );
+    }
     const safeArgs = {
       ...args,
       opts: { ...args.opts, signal: undefined },

@@ -10,8 +10,8 @@ import { isBg } from "./browser";
 import { PORT_STREAM_FETCH } from "../config";
 import { createSSEParser, createAsyncQueue } from "./stream";
 import { collectRequestSecrets, createHttpError } from "./httpError";
+import { CONTEXT_INVALIDATED_MESSAGE, isExtContextLost } from "./extContext";
 import {
-  createTimeoutSignal,
   mergeAbortSignals,
   normalizeHttpTimeout,
   resolveHttpTimeout,
@@ -221,47 +221,83 @@ async function* fetchStreamGM(
 /**
  * 浏览器原生 fetch 的 SSE 流式请求。
  *
+ * 逾時是「閒置逾時」：超過 timeout 沒收到任何資料才中止，而不是限制整段回應的總時長。
+ * 長批次的 AI 回應可能要串流好幾十秒，只要資料（含 SSE 的保活註解）持續進來就不該被切斷。
+ * 計時器在 fetch() 之前就開始算，所以等第一個位元組的時間一樣有上限；
+ * 每次讀到資料後重新計時，把資料交給呼叫端處理的時間不算在內。
+ * 逾時以 TimeoutError 結束（不是 AbortError），background 才會把它當成錯誤轉給網頁。
+ *
  * @param {string} input 请求 URL。
  * @param {Object} [init={}] Fetch 初始化参数。
  * @param {Object|number} [opts] 请求选项；兼容旧调用传入 timeout number。
- * @param {number} [opts.httpTimeout] 超时时间。
+ * @param {number} [opts.httpTimeout] 閒置逾時時間。
  * @param {AbortSignal} [opts.signal] 外部取消信号。
  * @returns {AsyncGenerator<string>} 逐条产出 SSE data 字段。
  */
 export async function* fetchStreamNative(input, init = {}, opts = {}) {
   const options = typeof opts === "number" ? { httpTimeout: opts } : opts || {};
   const timeout = normalizeHttpTimeout(options.httpTimeout);
+  const idleController = new AbortController();
+  let idleTimer = null;
+  let idleError = null;
+  const stopIdleTimer = () => {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  };
+  const startIdleTimer = () => {
+    stopIdleTimer();
+    idleTimer = setTimeout(() => {
+      idleError = new DOMException("Stream idle timeout", "TimeoutError");
+      idleController.abort(idleError);
+    }, timeout);
+  };
   const signal = mergeAbortSignals([
     init.signal,
     options.signal,
-    createTimeoutSignal(timeout),
+    idleController.signal,
   ]);
-  const response = await fetch(input, { ...init, signal });
 
-  if (!response.ok) {
-    // 讀出回應內容，上層才分辨得出「模型已停用」這類可處理的錯誤；
-    // 同時遮掉請求帶的金鑰，避免經由錯誤訊息流到網頁 DOM
-    throw await createHttpError(response, {
-      secrets: collectRequestSecrets({ input, init }),
-    });
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  const parseSSE = createSSEParser();
-
+  let reader;
+  startIdleTimer();
   try {
+    const response = await fetch(input, { ...init, signal });
+
+    if (!response.ok) {
+      // 讀出回應內容，上層才分辨得出「模型已停用」這類可處理的錯誤；
+      // 同時遮掉請求帶的金鑰，避免經由錯誤訊息流到網頁 DOM
+      throw await createHttpError(response, {
+        secrets: collectRequestSecrets({ input, init }),
+      });
+    }
+
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const parseSSE = createSSEParser();
+
     while (true) {
+      startIdleTimer();
       const { done, value } = await reader.read();
+      stopIdleTimer();
       if (done) break;
 
       for (const data of parseSSE(decoder.decode(value, { stream: true }))) {
         yield data;
       }
     }
+  } catch (error) {
+    // 閒置逾時中止後，fetch 或 reader 丟出的可能只是一般的 AbortError，統一換成 TimeoutError
+    if (idleError && (error === idleError || error?.name === "AbortError")) {
+      throw idleError;
+    }
+    throw error;
   } finally {
+    stopIdleTimer();
     // 当调用方提前结束 async generator 时，主动释放 reader 锁并推动底层连接关闭。
-    await reader.cancel?.();
+    try {
+      await reader?.cancel?.();
+    } catch {
+      // 已中止的串流 cancel 也會丟錯，不能蓋掉上面真正的錯誤
+    }
   }
 }
 
@@ -291,15 +327,20 @@ async function* fetchStreamViaPort(input, init, opts) {
     }
   };
 
+  // 串流已經有結果（完成、出錯或被取消）；之後的斷線不能再把它改成錯誤
+  let settled = false;
+
   port.onMessage.addListener((message) => {
     switch (message.type) {
       case "delta":
         asyncQueue.push(message.data);
         break;
       case "done":
+        settled = true;
         asyncQueue.finish();
         break;
       case "error":
+        settled = true;
         asyncQueue.error(new Error(message.error));
         break;
       default:
@@ -307,14 +348,34 @@ async function* fetchStreamViaPort(input, init, opts) {
     }
   });
 
+  // 背景的 service worker 被終止、當掉，或擴充功能被重新載入時，Port 會斷開，
+  // 而且不一定有 runtime.lastError。沒結果就斷線一律當成錯誤，
+  // 否則這批段落會一直轉圈，請求池的名額也永遠還不回來。
   port.onDisconnect.addListener(() => {
-    const lastError = browser.runtime.lastError;
-    if (lastError) {
-      asyncQueue.error(new Error(lastError.message || "Port disconnected"));
+    if (settled) return;
+    settled = true;
+    // runtime 只在這個 try 裡讀一次：失效的執行環境連讀 runtime 或 lastError 都可能丟錯，
+    // 這個監聽器一丟錯就不會走到下面的 asyncQueue.error，串流又會永遠等下去
+    let runtime;
+    let message;
+    let lost = false;
+    try {
+      runtime = browser.runtime;
+      message = runtime.lastError?.message;
+    } catch {
+      lost = true;
     }
+    if (!message) {
+      message =
+        lost || isExtContextLost(runtime)
+          ? CONTEXT_INVALIDATED_MESSAGE
+          : "Background disconnected before the stream finished";
+    }
+    asyncQueue.error(new Error(message));
   });
 
   const abortBySignal = () => {
+    settled = true;
     asyncQueue.error(
       new DOMException("The operation was aborted.", "AbortError")
     );

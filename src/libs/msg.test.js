@@ -1,0 +1,184 @@
+/**
+ * 分頁訊息：
+ * - sendTabMsg 廣播給分頁裡所有 frame（翻譯開關等指令）。
+ * - sendTopFrameMsg 只問頂層 frame（Popup 查詢規則）：多 frame 頁面（例如 Kobo 閱讀器）
+ *   每個 frame 都會回覆自己的規則，廣播時誰先回覆不一定，可能拿到章節 iframe 的規則。
+ *   頂層 frame 沒有接收端時（被黑名單擋下、尚未啟動、預先轉譯的頁面）才退回廣播。
+ */
+import { browser } from "./browser";
+import { normalizeBgError, sendBgMsg, sendTabMsg, sendTopFrameMsg } from "./msg";
+
+jest.mock("./browser", () => ({
+  browser: {
+    tabs: { query: jest.fn(), sendMessage: jest.fn() },
+    runtime: { sendMessage: jest.fn() },
+  },
+}));
+
+const NO_RECEIVER =
+  "Could not establish connection. Receiving end does not exist.";
+const ACTION = "trans_getrule";
+const ARGS = { x: 1 };
+
+beforeEach(() => {
+  browser.tabs.query.mockResolvedValue([{ id: 7 }]);
+});
+
+describe("sendTopFrameMsg", () => {
+  test("只送給頂層 frame（frameId 0）", async () => {
+    const reply = { rule: { transOpen: "true" }, setting: {} };
+    browser.tabs.sendMessage.mockResolvedValue(reply);
+
+    await expect(sendTopFrameMsg(ACTION, ARGS)).resolves.toBe(reply);
+
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(1);
+    expect(browser.tabs.sendMessage).toHaveBeenCalledWith(
+      7,
+      { action: ACTION, args: ARGS },
+      { frameId: 0 }
+    );
+  });
+
+  test.each([
+    NO_RECEIVER,
+    "Receiving end does not exist.",
+    "Could not establish connection.",
+  ])("頂層 frame 沒有接收端（%s）時退回廣播", async (message) => {
+    const reply = { rule: {}, setting: {} };
+    browser.tabs.sendMessage
+      .mockRejectedValueOnce(new Error(message))
+      .mockResolvedValueOnce(reply);
+
+    await expect(sendTopFrameMsg(ACTION, ARGS)).resolves.toBe(reply);
+
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(2);
+    // 退回的廣播不帶 frameId，與 sendTabMsg 相同
+    expect(browser.tabs.sendMessage.mock.calls[1]).toEqual([
+      7,
+      { action: ACTION, args: ARGS },
+    ]);
+  });
+
+  test("退回廣播也沒有接收端時靜默回傳 undefined", async () => {
+    browser.tabs.sendMessage.mockRejectedValue(new Error(NO_RECEIVER));
+
+    await expect(sendTopFrameMsg(ACTION)).resolves.toBeUndefined();
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  test("其他錯誤原樣丟出，不再廣播", async () => {
+    browser.tabs.sendMessage.mockRejectedValue(new Error("boom"));
+
+    await expect(sendTopFrameMsg(ACTION)).rejects.toThrow("boom");
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  test("退回廣播時的其他錯誤也原樣丟出", async () => {
+    browser.tabs.sendMessage
+      .mockRejectedValueOnce(new Error(NO_RECEIVER))
+      .mockRejectedValueOnce(new Error("boom"));
+
+    await expect(sendTopFrameMsg(ACTION)).rejects.toThrow("boom");
+  });
+
+  test("沒有作用中的分頁時什麼都不送", async () => {
+    browser.tabs.query.mockResolvedValue([]);
+
+    await expect(sendTopFrameMsg(ACTION)).resolves.toBeUndefined();
+    expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("sendTabMsg", () => {
+  test("廣播給分頁裡所有 frame（不帶 frameId）", async () => {
+    browser.tabs.sendMessage.mockResolvedValue("ok");
+
+    await expect(sendTabMsg(ACTION, ARGS)).resolves.toBe("ok");
+    expect(browser.tabs.sendMessage.mock.calls[0]).toEqual([
+      7,
+      { action: ACTION, args: ARGS },
+    ]);
+  });
+
+  test("沒有接收端時靜默回傳 undefined", async () => {
+    browser.tabs.sendMessage.mockRejectedValue(new Error(NO_RECEIVER));
+
+    await expect(sendTabMsg(ACTION)).resolves.toBeUndefined();
+  });
+
+  test("其他錯誤原樣丟出", async () => {
+    browser.tabs.sendMessage.mockRejectedValue(new Error("boom"));
+
+    await expect(sendTabMsg(ACTION)).rejects.toThrow("boom");
+  });
+});
+
+// Chrome 原生 runtime.onMessage（瀏覽器已內建 browser 物件時，webextension-polyfill 不會接手）：
+// 背景頁回傳的 Promise 被拒絕時，發送端拿到的是 "Uncaught Error: <原訊息>"，錯誤名稱也一律變成 Error。
+// 不還原的話，HTTP 狀態解析不到（400/402 照樣重試、429 不冷卻），AbortError 也被當成一般錯誤。
+describe("sendBgMsg", () => {
+  test("把背景頁的回覆原樣傳回", async () => {
+    browser.runtime.sendMessage.mockResolvedValue({ ok: 1 });
+
+    await expect(sendBgMsg(ACTION, ARGS)).resolves.toEqual({ ok: 1 });
+    expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+      action: ACTION,
+      args: ARGS,
+    });
+  });
+
+  test("去掉 Chrome 加的 Uncaught Error: 前綴，HTTP 錯誤的 JSON 才讀得到", async () => {
+    const json = JSON.stringify({ url: "", status: 400, response: "bad" });
+    browser.runtime.sendMessage.mockRejectedValue(
+      new Error(`Uncaught Error: ${json}`)
+    );
+
+    const err = await sendBgMsg(ACTION, ARGS).catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toBe(json);
+    expect(err.name).toBe("Error");
+  });
+
+  test.each([
+    ["AbortError", "The operation was aborted."],
+    ["TimeoutError", "signal timed out"],
+    ["TypeError", "Failed to fetch"],
+  ])("還原錯誤名稱（%s）", async (name, message) => {
+    browser.runtime.sendMessage.mockRejectedValue(
+      new Error(`Uncaught ${name}: ${message}`)
+    );
+
+    const err = await sendBgMsg(ACTION, ARGS).catch((e) => e);
+
+    expect(err.name).toBe(name);
+    expect(err.message).toBe(message);
+  });
+
+  test("沒有前綴的錯誤（webextension-polyfill、Firefox）原樣丟出", async () => {
+    const original = new Error("boom");
+    browser.runtime.sendMessage.mockRejectedValue(original);
+
+    await expect(sendBgMsg(ACTION, ARGS)).rejects.toBe(original);
+  });
+});
+
+describe("normalizeBgError", () => {
+  test.each([null, undefined, "text", { message: 1 }])(
+    "不是帶字串訊息的錯誤時原樣回傳（%p）",
+    (value) => {
+      expect(normalizeBgError(value)).toBe(value);
+    }
+  );
+
+  test("非 Error 的拒絕值（Uncaught <文字>）也去掉前綴", () => {
+    expect(normalizeBgError(new Error("Uncaught plain text")).message).toBe(
+      "plain text"
+    );
+  });
+
+  test("保留原本的錯誤當 cause", () => {
+    const original = new Error("Uncaught Error: x");
+    expect(normalizeBgError(original).cause).toBe(original);
+  });
+});
