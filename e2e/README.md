@@ -1,0 +1,51 @@
+# E2E 煙霧測試
+
+把建置好的 Chrome 版載入真的 Chrome，翻譯服務換成本機的模擬伺服器，在測試頁上實際操作一遍。Jest 測的是各個模組；這裡測的是整條路徑：背景頁啟動、內容腳本、請求與解析、寫回 DOM、iframe 之間的同步。
+
+不會連到任何外部網站，也不需要 API 金鑰。
+
+## 需要的東西
+
+- Python 3.9 以上與 Playwright：`pip install playwright`
+- 瀏覽器，二選一：
+  - Playwright 內建的 Chromium：`playwright install chromium`
+  - 自己指定執行檔：`--chrome <路徑>`，要用 Chromium 或 Chrome for Testing。一般版的 Google Chrome 從 137 版起不再接受 `--load-extension`，不能用。
+- 建置好的擴充功能：`pnpm build:chrome`（預設讀 `build/chrome`），或用 `--ext` 指到 `pnpm pack:local` 解壓縮出來的 `cocogo/` 資料夾
+
+## 怎麼跑
+
+在 repo 根目錄：
+
+```bash
+python3 e2e/run.py                                   # 全部 8 組，約 1 分鐘
+python3 e2e/run.py --only 7,8                        # 只跑指定的組別
+python3 e2e/run.py --headed                          # 顯示瀏覽器視窗
+python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可設 COCOGO_E2E_CHROME）
+```
+
+全部通過時結束碼是 0，有任何一項失敗是 1。
+
+## 測了什麼
+
+| 組別 | 內容 |
+| --- | --- |
+| 1 | 全新安裝會打開設定頁；整頁翻譯（串流與非串流），連結、`code`、實體保留 |
+| 2 | 模型漏掉一段時，只有那一段顯示重試，其餘段落沒有錯位 |
+| 3 | HTTP 200 裡夾帶「額度用完」：顯示服務商的說明，點重試只重送那一組，金鑰不進 DOM |
+| 4 | 429 加 `Retry-After` 會等待後翻完；401 不重試轟炸 |
+| 5 | 輸入框翻譯（Alt+I）：密碼欄位不送，文字欄位與 `textarea` 會翻 |
+| 6 | 劃詞翻譯框是具名對話框、按 Esc 關閉；Popup 與英文介面的選項名稱 |
+| 7 | 仿 Kobo 閱讀器：外殼不翻、章節 iframe 會翻，翻頁新增的章節跟著頂層的開關與「僅顯示譯文」 |
+| 8 | 譯文回來前切換「僅顯示譯文」，晚到的段落也跟著目前的顯示方式 |
+
+## 檔案
+
+- `run.py`：啟動瀏覽器、套用測試設定、逐組檢查
+- `mock_ai.py`：OpenAI 相容的模擬翻譯服務，譯文是「譯：」加原文，可以切換成漏段、額度用完、限流、回得慢等模式
+- `pages.py`：測試頁（一般文章、仿 Kobo 閱讀器）
+
+## 限制
+
+- 第 7 組的頁面是照 `src/config/rules.js` 註解裡的假設做的（外殼在 `#root` 底下、章節是 `srcdoc` iframe），只能驗證「假設成立時」的行為，**不能取代用真書在 Kobo 閱讀器上確認**。測試時 `readnow.kobo.com` 的請求都由測試頁回應，不會真的連過去。
+- 瀏覽器的快捷鍵（Alt+Q、Alt+S）由 Chrome 自己處理，測試沒辦法按；改成從背景頁送出同一個指令。
+- 2026-11-19 以 Chrome for Testing 153（`--chrome`）跑過。不帶 `--chrome`、改用 Playwright 內建 Chromium 的那條路徑是照 Playwright 文件寫的，還沒有實際跑過。

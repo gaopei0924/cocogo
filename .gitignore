@@ -36,3 +36,6 @@ package-lock.json
 *.zip
 .repomixignore
 .agents
+
+# e2e（Python）
+__pycache__/
