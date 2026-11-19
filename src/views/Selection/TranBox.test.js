@@ -330,8 +330,9 @@ describe("TranBoxHeader", () => {
 
   test("Logo 不可點，因此沒有 hover 效果", () => {
     rendered = renderHeader();
-    const logoWrapper =
-      rendered.container.querySelector('[data-testid="logo"]').parentElement;
+    const logoWrapper = rendered.container.querySelector(
+      '[data-testid="logo"]'
+    ).parentElement;
     const css = getInjectedCss();
 
     Array.from(logoWrapper.classList).forEach((className) => {

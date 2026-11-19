@@ -1098,7 +1098,9 @@ const genClaude = ({
     if (claudeSupportsAdaptiveThinking(model)) {
       body.thinking = { type: "adaptive" };
       if (hasEffort) {
-        body.output_config = { effort: clampClaudeEffort(model, thinkingEffort) };
+        body.output_config = {
+          effort: clampClaudeEffort(model, thinkingEffort),
+        };
       }
     } else {
       // 4.5 以前的型號只支援固定額度的思考，也不支援 effort

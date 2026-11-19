@@ -83,7 +83,13 @@ async function render(props = {}) {
   act(() =>
     root.render(
       <PopupCont
-        rule={{ transOpen: "false", textStyle: "", apiSlug: "", fromLang: "auto", toLang: "zh-TW" }}
+        rule={{
+          transOpen: "false",
+          textStyle: "",
+          apiSlug: "",
+          fromLang: "auto",
+          toLang: "zh-TW",
+        }}
         setting={{ transApis: [] }}
         setRule={jest.fn()}
         setSetting={jest.fn()}
@@ -175,9 +181,9 @@ describe("PopupCont", () => {
 
     expect(view.container.textContent).toContain("popup_cache_clear_failed");
     expect(view.container.textContent).not.toContain("popup_cache_cleared");
-    expect(
-      view.container.querySelector(".MuiAlert-filledError")
-    ).not.toBe(null);
+    expect(view.container.querySelector(".MuiAlert-filledError")).not.toBe(
+      null
+    );
     view.unmount();
   });
 
@@ -192,9 +198,12 @@ describe("PopupCont", () => {
 
     const updater = mockUpdateSetting.mock.calls[0][0];
     expect(
-      updater({ blacklist: "https://translate.google.com\nhttps://www.deepl.com" })
+      updater({
+        blacklist: "https://translate.google.com\nhttps://www.deepl.com",
+      })
     ).toEqual({
-      blacklist: "https://translate.google.com,\nhttps://www.deepl.com,\nexample.com",
+      blacklist:
+        "https://translate.google.com,\nhttps://www.deepl.com,\nexample.com",
     });
     view.unmount();
   });

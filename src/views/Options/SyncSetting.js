@@ -190,12 +190,9 @@ export default function SyncSetting() {
   //    之後同步時設定與規則就會上傳到那裡。已有連線時，先列出它要連去哪裡讓使用者確認。
   //    只顯示同步方式與網址，不顯示字串裡的密碼。
   const confirmReplaceSync = async (config) => {
-    const hasSyncConnection = [
-      syncUrl,
-      syncUser,
-      syncKey,
-      syncEncryptKey,
-    ].some(Boolean);
+    const hasSyncConnection = [syncUrl, syncUser, syncKey, syncEncryptKey].some(
+      Boolean
+    );
     if (!hasSyncConnection) {
       return true;
     }

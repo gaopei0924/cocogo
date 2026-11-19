@@ -301,8 +301,16 @@ describe("frame relay broadcast", () => {
   });
 
   test.each([
-    ["an action that is not relayable", { action: MSG_OPEN_TRANBOX, args: { text: "x" } }, TOP_FRAME],
-    ["an extension page without a tab", { action: MSG_TRANS_TOGGLE }, { id: "ext" }],
+    [
+      "an action that is not relayable",
+      { action: MSG_OPEN_TRANBOX, args: { text: "x" } },
+      TOP_FRAME,
+    ],
+    [
+      "an extension page without a tab",
+      { action: MSG_TRANS_TOGGLE },
+      { id: "ext" },
+    ],
     ["a malformed payload", undefined, TOP_FRAME],
   ])("ignores %s", async (_label, args, sender) => {
     await expect(dispatch(MSG_RELAY_TO_FRAMES, args, sender)).resolves.toBe(

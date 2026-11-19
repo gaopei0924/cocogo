@@ -268,7 +268,9 @@ export default function PopupCont({
     setSnackbar({
       open: true,
       severity: cleared ? "success" : "error",
-      message: i18n(cleared ? "popup_cache_cleared" : "popup_cache_clear_failed"),
+      message: i18n(
+        cleared ? "popup_cache_cleared" : "popup_cache_clear_failed"
+      ),
     });
   };
 

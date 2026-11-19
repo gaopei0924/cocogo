@@ -6,7 +6,12 @@
  *   頂層 frame 沒有接收端時（被黑名單擋下、尚未啟動、預先轉譯的頁面）才退回廣播。
  */
 import { browser } from "./browser";
-import { normalizeBgError, sendBgMsg, sendTabMsg, sendTopFrameMsg } from "./msg";
+import {
+  normalizeBgError,
+  sendBgMsg,
+  sendTabMsg,
+  sendTopFrameMsg,
+} from "./msg";
 
 jest.mock("./browser", () => ({
   browser: {

@@ -56,7 +56,11 @@ const REASON_COPY = {
   },
 };
 
-const IDLE_BLACKLIST = { step: BLACKLIST_STEP.IDLE, entries: [], sharedEntries: [] };
+const IDLE_BLACKLIST = {
+  step: BLACKLIST_STEP.IDLE,
+  entries: [],
+  sharedEntries: [],
+};
 
 // 用函式回傳代入值：字串形式的取代值會把 $&、$1、$$ 當成取代語法，網址或 file:// 路徑裡的 $ 會被改掉
 const fillTemplate = (template, value) =>
@@ -91,7 +95,10 @@ function getDescription(i18n, copy, blacklist) {
  * @returns {Array<{ label: string, onClick: Function, autoFocus?: boolean }>}
  */
 function getActions({ reason, blacklist, onReload, onTextTranslate }) {
-  const textTranslate = { label: "popup_text_translate", onClick: onTextTranslate };
+  const textTranslate = {
+    label: "popup_text_translate",
+    onClick: onTextTranslate,
+  };
 
   if (blacklist.step === BLACKLIST_STEP.CONFIRM) {
     // 會連其他網站一起解除，預設焦點放在比較安全的「取消」
@@ -137,7 +144,8 @@ export function PopupUnavailable({
   onReload,
 }) {
   const i18n = useI18n();
-  const copy = REASON_COPY[reason] || REASON_COPY[UNAVAILABLE_REASON.RESTRICTED];
+  const copy =
+    REASON_COPY[reason] || REASON_COPY[UNAVAILABLE_REASON.RESTRICTED];
   const actions = getActions({ reason, blacklist, onReload, onTextTranslate });
   const inBlacklistFlow = blacklist.step !== BLACKLIST_STEP.IDLE;
 
@@ -165,7 +173,9 @@ export function PopupUnavailable({
         {getDescription(i18n, copy, blacklist)}
       </Typography>
       {fileAccessHint && (
-        <Typography sx={{ fontSize: 12, color: "text.secondary", lineHeight: 1.6 }}>
+        <Typography
+          sx={{ fontSize: 12, color: "text.secondary", lineHeight: 1.6 }}
+        >
           {i18n("popup_file_access_hint")}
         </Typography>
       )}

@@ -179,7 +179,10 @@ function UnavailableView({ tab, diagnosis, onTextTranslate, onOpenSetting }) {
     contentType,
     fileAccessAllowed,
   });
-  const fileAccessHint = needsFileAccessHint({ url: tabUrl, fileAccessAllowed });
+  const fileAccessHint = needsFileAccessHint({
+    url: tabUrl,
+    fileAccessAllowed,
+  });
   const blacklistRemoval = useBlacklistRemoval(tabUrl);
 
   const handleReload = useCallback(async () => {

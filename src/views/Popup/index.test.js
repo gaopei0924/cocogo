@@ -52,7 +52,10 @@ jest.mock("../../hooks/I18n", () => ({
 }));
 
 jest.mock("../../hooks/Setting", () => ({
-  useSetting: () => ({ setting: mockSetting, updateSetting: mockUpdateSetting }),
+  useSetting: () => ({
+    setting: mockSetting,
+    updateSetting: mockUpdateSetting,
+  }),
 }));
 
 function mockComponent(testId) {
@@ -204,7 +207,10 @@ describe("Popup states", () => {
     expect(browser.scripting.executeScript).not.toHaveBeenCalled();
     // 空狀態裡的 Logo 只是裝飾，不讓螢幕閱讀器念出來
     expect(
-      view.byTestId("popup-unavailable").querySelector("img").getAttribute("alt")
+      view
+        .byTestId("popup-unavailable")
+        .querySelector("img")
+        .getAttribute("alt")
     ).toBe("");
 
     act(() => view.button("popup_text_translate").click());
@@ -347,7 +353,9 @@ describe("Popup states", () => {
     expect(mockUpdateSetting).toHaveBeenCalledTimes(1);
     const updater = mockUpdateSetting.mock.calls[0][0];
     const before = { blacklist: "https://translate.google.com,\nexample.com" };
-    expect(updater(before)).toEqual({ blacklist: "https://translate.google.com" });
+    expect(updater(before)).toEqual({
+      blacklist: "https://translate.google.com",
+    });
     expect(before.blacklist).toBe("https://translate.google.com,\nexample.com");
 
     expect(view.container.textContent).toContain("removed:example.com");

@@ -20,7 +20,8 @@ export const BRAND_COLOR_STRONG = "#0E7490";
 export const BRAND_TINT = "#ECFEFF"; // 淺色底（選取、提示區塊）
 export const SURFACE_DARK = "#1E293B"; // 網頁內浮層的深色底（懸停氣泡、字幕）
 // 商店評價頁。尚未上架時留空，介面上就不顯示「好評支持」按鈕
-export const BRAND_STORE_REVIEW_URL = process.env.REACT_APP_STORE_REVIEW_URL || "";
+export const BRAND_STORE_REVIEW_URL =
+  process.env.REACT_APP_STORE_REVIEW_URL || "";
 // 贊賞支持頁。還沒有實際頁面時留空，介面上就不顯示「贊賞支持」按鈕
 export const BRAND_SUPPORT_URL = process.env.REACT_APP_SUPPORT_URL || "";
 

@@ -131,7 +131,8 @@ describe("PopupFooter", () => {
   });
 
   test("opens the configured review url in a new tab without an opener", () => {
-    const reviewUrl = "https://chromewebstore.google.com/detail/cocogo/xyz/reviews";
+    const reviewUrl =
+      "https://chromewebstore.google.com/detail/cocogo/xyz/reviews";
     const view = render(
       <PopupFooter reviewUrl={reviewUrl} onOpenSetting={jest.fn()} />
     );

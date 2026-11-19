@@ -282,7 +282,9 @@ export const MODEL_RETIREMENTS = [
   {
     apiTypes: [OPT_TRANS_GEMINI, OPT_TRANS_GEMINI_2],
     shutdown: "2026-03-31",
-    models: { "gemini-2.5-flash-lite-preview-09-2025": "gemini-3.1-flash-lite" },
+    models: {
+      "gemini-2.5-flash-lite-preview-09-2025": "gemini-3.1-flash-lite",
+    },
   },
   {
     apiTypes: [OPT_TRANS_GEMINI, OPT_TRANS_GEMINI_2, OPT_TRANS_EPHONEAI],
@@ -487,7 +489,10 @@ const shutdownTime = (shutdown) =>
  * @param {number} [now] 時間戳；傳 Infinity 可取得含未來排程的完整表
  * @returns {Record<string, Record<string, string>>}
  */
-export function buildDeprecatedTable(rules = MODEL_RETIREMENTS, now = Date.now()) {
+export function buildDeprecatedTable(
+  rules = MODEL_RETIREMENTS,
+  now = Date.now()
+) {
   const table = {};
   rules
     .filter(({ shutdown }) => shutdownTime(shutdown) <= now)

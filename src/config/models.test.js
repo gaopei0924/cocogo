@@ -127,7 +127,9 @@ describe("migrateDeprecatedModel", () => {
   });
 
   test("treats the Gemini URL template with {{model}} as the official endpoint", () => {
-    const gemini = DEFAULT_API_LIST.find((api) => api.apiType === OPT_TRANS_GEMINI);
+    const gemini = DEFAULT_API_LIST.find(
+      (api) => api.apiType === OPT_TRANS_GEMINI
+    );
     const table = { [OPT_TRANS_GEMINI]: { "gemini-old": "gemini-new" } };
     expect(
       migrateDeprecatedModel({ ...gemini, model: "gemini-old" }, table).model
@@ -139,13 +141,17 @@ describe("migrateDeprecatedModel", () => {
       (api) => api.apiType === OPT_TRANS_EPHONEAI
     );
     const table = { [OPT_TRANS_EPHONEAI]: { "old-id": "new-id" } };
-    expect(migrateDeprecatedModel({ ...ephone, model: "old-id" }, table).model).toBe(
-      "new-id"
-    );
+    expect(
+      migrateDeprecatedModel({ ...ephone, model: "old-id" }, table).model
+    ).toBe("new-id");
   });
 
   test("leaves settings with an unparsable URL alone", () => {
-    const api = { apiType: OPT_TRANS_OPENAI, url: "not a url", model: "gpt-gone" };
+    const api = {
+      apiType: OPT_TRANS_OPENAI,
+      url: "not a url",
+      model: "gpt-gone",
+    };
     expect(migrateDeprecatedModel(api, TABLE)).toBe(api);
   });
 
@@ -161,14 +167,26 @@ describe("migrateDeprecatedModel", () => {
   test.each([["auto"], [undefined]])(
     "a non-reasoning model on thinkingMode %s keeps reasoning off after migration",
     (thinkingMode) => {
-      const api = { apiType: OPT_TRANS_OPENAI, model: "gpt-4-0613", thinkingMode };
-      expect(migrateDeprecatedModel(api, PIN_TABLE).thinkingMode).toBe("disabled");
+      const api = {
+        apiType: OPT_TRANS_OPENAI,
+        model: "gpt-4-0613",
+        thinkingMode,
+      };
+      expect(migrateDeprecatedModel(api, PIN_TABLE).thinkingMode).toBe(
+        "disabled"
+      );
     }
   );
 
   test("a model that defaulted to no reasoning also keeps it off", () => {
-    const api = { apiType: OPT_TRANS_OPENAI, model: "gpt-5.1", thinkingMode: "auto" };
-    expect(migrateDeprecatedModel(api, PIN_TABLE).thinkingMode).toBe("disabled");
+    const api = {
+      apiType: OPT_TRANS_OPENAI,
+      model: "gpt-5.1",
+      thinkingMode: "auto",
+    };
+    expect(migrateDeprecatedModel(api, PIN_TABLE).thinkingMode).toBe(
+      "disabled"
+    );
   });
 
   test.each([
@@ -266,11 +284,19 @@ describe("dated retirement schedule", () => {
     [OPT_TRANS_GEMINI, "gemini-2.5-flash-preview-09-2025", "gemini-3.6-flash"],
     [OPT_TRANS_ALIYUNBAILIAN, "qwen3.6-max-preview", "qwen3.7-max"],
     [OPT_TRANS_ALIYUNBAILIAN, "qwen-plus-1220", "qwen3.7-plus"],
-    [OPT_TRANS_SILICONFLOW, "zai-org/GLM-4.6", "deepseek-ai/DeepSeek-V4.1-Flash"],
+    [
+      OPT_TRANS_SILICONFLOW,
+      "zai-org/GLM-4.6",
+      "deepseek-ai/DeepSeek-V4.1-Flash",
+    ],
     [OPT_TRANS_DEEPSEEK, "deepseek-v4-flash", "deepseek-flash"],
   ])("already-retired %s %s moves to %s", (apiType, oldId, newId) => {
     expect(
-      resolveModelReplacement(apiType, oldId, getDeprecatedModels(at("2026-10-25")))
+      resolveModelReplacement(
+        apiType,
+        oldId,
+        getDeprecatedModels(at("2026-10-25"))
+      )
     ).toBe(newId);
   });
 
@@ -278,8 +304,18 @@ describe("dated retirement schedule", () => {
     [OPT_TRANS_OPENAI, "o3", "2026-12-11", "gpt-5.6-sol"],
     [OPT_TRANS_OPENAI, "gpt-5.1", "2027-04-01", "gpt-6-sol"],
     [OPT_TRANS_CLAUDE, "claude-sonnet-4-5", "2026-11-30", "claude-sonnet-4-6"],
-    [OPT_TRANS_OPENROUTER, "openai/gpt-5.4-nano", "2027-04-01", "openai/gpt-6-luna"],
-    [OPT_TRANS_GEMINI_2, "gemini-3.1-flash-lite", "2027-05-07", "gemini-3.5-flash-lite"],
+    [
+      OPT_TRANS_OPENROUTER,
+      "openai/gpt-5.4-nano",
+      "2027-04-01",
+      "openai/gpt-6-luna",
+    ],
+    [
+      OPT_TRANS_GEMINI_2,
+      "gemini-3.1-flash-lite",
+      "2027-05-07",
+      "gemini-3.5-flash-lite",
+    ],
   ])("%s %s keeps working until %s", (apiType, oldId, date, newId) => {
     const resolveOn = (day) =>
       resolveModelReplacement(apiType, oldId, getDeprecatedModels(at(day)));
@@ -417,9 +453,9 @@ describe("normalizeTransApis", () => {
 describe("model registry integrity", () => {
   test("every shutdown date is null or an ISO date", () => {
     MODEL_RETIREMENTS.forEach(({ shutdown }) => {
-      expect(
-        shutdown === null || /^\d{4}-\d{2}-\d{2}$/.test(shutdown)
-      ).toBe(true);
+      expect(shutdown === null || /^\d{4}-\d{2}-\d{2}$/.test(shutdown)).toBe(
+        true
+      );
     });
   });
 

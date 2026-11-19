@@ -367,7 +367,10 @@ describe("TranslatorManager page-message security boundary", () => {
       const manager = createManager();
       const before = manager._translator.rule;
 
-      dispatchWindowMessage({ action: MSG_TRANS_PUTRULE, args: { toLang: "ko" } }, window);
+      dispatchWindowMessage(
+        { action: MSG_TRANS_PUTRULE, args: { toLang: "ko" } },
+        window
+      );
 
       expect(manager._translator.rule).toEqual(before);
     });
@@ -382,7 +385,10 @@ describe("TranslatorManager page-message security boundary", () => {
 
       expect(manager._translator.rule.toLang).toBe("ja");
       expect(relayCalls()).toEqual([
-        [MSG_RELAY_TO_FRAMES, { action: MSG_TRANS_PUTRULE, args: { toLang: "ja" } }],
+        [
+          MSG_RELAY_TO_FRAMES,
+          { action: MSG_TRANS_PUTRULE, args: { toLang: "ja" } },
+        ],
       ]);
       expect(sendIframeMsg).not.toHaveBeenCalled();
     });
@@ -421,15 +427,21 @@ describe("TranslatorManager page-message security boundary", () => {
 
     test("a failed relay is logged, not thrown", async () => {
       createManager();
-      sendBgMsg.mockRejectedValueOnce(new Error("Extension context invalidated."));
+      sendBgMsg.mockRejectedValueOnce(
+        new Error("Extension context invalidated.")
+      );
 
-      expect(() => processFromPageUi({ action: MSG_TRANS_TOGGLE })).not.toThrow();
+      expect(() =>
+        processFromPageUi({ action: MSG_TRANS_TOGGLE })
+      ).not.toThrow();
       await flushAsync();
 
       sendBgMsg.mockImplementationOnce(() => {
         throw new Error("Extension context invalidated.");
       });
-      expect(() => processFromPageUi({ action: MSG_TRANS_TOGGLE })).not.toThrow();
+      expect(() =>
+        processFromPageUi({ action: MSG_TRANS_TOGGLE })
+      ).not.toThrow();
     });
   });
 
@@ -540,7 +552,9 @@ describe("TranslatorManager page-message security boundary", () => {
         dispatchWindowMessage(null);
         dispatchWindowMessage("toggle_translate");
         dispatchWindowMessage({ action: 42 });
-        dispatchWindowMessage({ action: { toString: () => MSG_TRANS_PUTRULE } });
+        dispatchWindowMessage({
+          action: { toString: () => MSG_TRANS_PUTRULE },
+        });
       }).not.toThrow();
       expect(manager._translator.rule).toEqual(before);
     });
@@ -564,7 +578,10 @@ describe("TranslatorManager page-message security boundary", () => {
     test("nested iframes keep re-relaying to their own children", () => {
       createManager({ isIframe: true, isUserscript: true });
 
-      dispatchWindowMessage({ action: MSG_TRANS_TOGGLE, args: { anything: 1 } });
+      dispatchWindowMessage({
+        action: MSG_TRANS_TOGGLE,
+        args: { anything: 1 },
+      });
 
       expect(sendIframeMsg).toHaveBeenCalledWith(MSG_TRANS_TOGGLE, undefined);
     });

@@ -10,7 +10,10 @@ import { handlePing, injectScript } from "./libs/gm";
 import { matchRule } from "./libs/rules";
 import { trySyncAllSubRules } from "./libs/subRules";
 import { isInBlacklist } from "./libs/blacklist";
-import { isPdfContentType, isTranslatableContentType } from "./libs/documentType";
+import {
+  isPdfContentType,
+  isTranslatableContentType,
+} from "./libs/documentType";
 import { runSubtitle } from "./subtitle/subtitle";
 import { logger } from "./libs/log";
 import { injectInlineJs } from "./libs/injector";

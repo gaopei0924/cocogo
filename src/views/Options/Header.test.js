@@ -8,9 +8,13 @@ jest.mock("../../hooks/I18n", () => ({
   useI18n: () => (key) => key,
 }));
 
-jest.mock("./DarkModeButton", () => function MockDarkModeButton() {
-  return null;
-});
+jest.mock(
+  "./DarkModeButton",
+  () =>
+    function MockDarkModeButton() {
+      return null;
+    }
+);
 
 describe("Options Header", () => {
   test("the drawer button is labelled through i18n", () => {

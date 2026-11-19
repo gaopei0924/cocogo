@@ -612,9 +612,7 @@ describe("common iframe startup", () => {
       await run(true);
 
       expect(injectInlineJs).toHaveBeenCalledTimes(1);
-      expect(injectInlineJs.mock.calls[0][1]).toBe(
-        "cocogo-options-injector"
-      );
+      expect(injectInlineJs.mock.calls[0][1]).toBe("cocogo-options-injector");
       expectNoNormalUserscriptStartup();
     } finally {
       window.history.pushState({}, "", originalHref);
@@ -662,9 +660,7 @@ describe("common iframe startup", () => {
       await run(true);
 
       expect(injectInlineJs).toHaveBeenCalledTimes(1);
-      expect(injectInlineJs.mock.calls[0][1]).toBe(
-        "cocogo-options-injector"
-      );
+      expect(injectInlineJs.mock.calls[0][1]).toBe("cocogo-options-injector");
       expectNoNormalUserscriptStartup();
     } finally {
       window.history.pushState({}, "", originalHref);
@@ -682,9 +678,7 @@ describe("common iframe startup", () => {
       await run(true);
 
       expect(injectInlineJs).toHaveBeenCalledTimes(1);
-      expect(injectInlineJs.mock.calls[0][1]).toBe(
-        "cocogo-options-injector"
-      );
+      expect(injectInlineJs.mock.calls[0][1]).toBe("cocogo-options-injector");
       expectNoNormalUserscriptStartup();
     } finally {
       window.history.pushState({}, "", originalHref);
@@ -702,9 +696,7 @@ describe("common iframe startup", () => {
       await run(true);
 
       expect(injectInlineJs).toHaveBeenCalledTimes(1);
-      expect(injectInlineJs.mock.calls[0][1]).toBe(
-        "cocogo-options-injector"
-      );
+      expect(injectInlineJs.mock.calls[0][1]).toBe("cocogo-options-injector");
       expectNoNormalUserscriptStartup();
     } finally {
       window.history.pushState({}, "", originalHref);

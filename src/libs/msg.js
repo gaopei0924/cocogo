@@ -26,7 +26,8 @@ export const getCurTabId = async () => {
 // 會變成 "Uncaught Error: <原訊息>"（TypeError、AbortError 等是 "Uncaught <名稱>: <原訊息>"），
 // 錯誤名稱也一律變成 Error。不還原的話，parseHttpError 讀不到 HTTP 狀態（400/402 照樣重試、
 // 429 不冷卻、額度用完或型號下架判斷不出來），AbortError / TimeoutError 也被當成一般錯誤。
-const BG_UNCAUGHT_RE = /^Uncaught (?:([A-Za-z]*(?:Error|Exception)): )?([\s\S]*)$/;
+const BG_UNCAUGHT_RE =
+  /^Uncaught (?:([A-Za-z]*(?:Error|Exception)): )?([\s\S]*)$/;
 
 /**
  * 把 Chrome 原生訊息通道加上的 "Uncaught …" 前綴去掉、還原錯誤名稱；
