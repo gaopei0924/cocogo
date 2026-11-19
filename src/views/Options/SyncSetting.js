@@ -24,7 +24,11 @@ import {
   OPT_SYNCTYPE_GIST,
 } from "../../config";
 import { useState } from "react";
-import { changeSyncEncryptKey, syncSettingAndRules } from "../../libs/sync";
+import {
+  SYNC_ERR_REMOTE_PLAINTEXT,
+  changeSyncEncryptKey,
+  syncSettingAndRules,
+} from "../../libs/sync";
 import {
   SHARE_FORMAT_ENCRYPTED,
   SHARE_FORMAT_LEGACY,
@@ -102,9 +106,17 @@ export default function SyncSetting() {
   // 分享字串對話框：create＝設定分享密碼並複製，unlock＝輸入分享密碼以匯入
   const [shareDialogMode, setShareDialogMode] = useState(null);
   const [pendingShareString, setPendingShareString] = useState("");
+  // 雲端同步檔沒有加密而被拒收：處理方式很長，全域提示 5 秒就消失（hooks/Alert.js），
+  // 所以改在按鈕下方常駐顯示，按關閉或下次同步時才收起
+  const [showRemotePlaintextHelp, setShowRemotePlaintextHelp] = useState(false);
   const { reloadSetting } = useSetting();
 
   const getSyncErrorMessage = (err, fallback = i18n("sync_failed")) => {
+    // 雲端同步檔沒有加密而被拒收：改用說明下一步怎麼做的文案，不顯示英文原始錯誤
+    if (err?.code === SYNC_ERR_REMOTE_PLAINTEXT) {
+      return i18n("sync_remote_plaintext_error");
+    }
+
     const rawMessage = err?.message || String(err || "");
     if (!rawMessage) return fallback;
 
@@ -134,12 +146,19 @@ export default function SyncSetting() {
     e.preventDefault();
     try {
       setLoading(true);
+      setShowRemotePlaintextHelp(false);
       await syncSettingAndRules();
       reloadSetting();
       alert.success(i18n("sync_success"));
     } catch (err) {
       kissLog("sync all", err);
-      alert.error(getSyncErrorMessage(err));
+      if (err?.code === SYNC_ERR_REMOTE_PLAINTEXT) {
+        // 全域提示只說同步失敗，處理方式顯示在頁面上
+        setShowRemotePlaintextHelp(true);
+        alert.error(i18n("sync_failed"));
+      } else {
+        alert.error(getSyncErrorMessage(err));
+      }
     } finally {
       setLoading(false);
     }
@@ -367,7 +386,9 @@ export default function SyncSetting() {
             value={syncUrl}
             onChange={handleChange}
             helperText={
-              syncType === OPT_SYNCTYPE_WORKER && (
+              // 說明頁網址留空時不顯示連結
+              syncType === OPT_SYNCTYPE_WORKER &&
+              URL_KISS_WORKER && (
                 <Link href={URL_KISS_WORKER} target="_blank">
                   {i18n("about_sync_api")}
                 </Link>
@@ -503,6 +524,15 @@ export default function SyncSetting() {
             {i18n("import", "import")}
           </Button>
         </Stack>
+        {showRemotePlaintextHelp && (
+          <Alert
+            severity="error"
+            closeText={i18n("close")}
+            onClose={() => setShowRemotePlaintextHelp(false)}
+          >
+            {i18n("sync_remote_plaintext_error")}
+          </Alert>
+        )}
       </Stack>
       <Dialog open={!!encryptKeyDialogMode} onClose={closeEncryptKeyDialog}>
         <DialogTitle>

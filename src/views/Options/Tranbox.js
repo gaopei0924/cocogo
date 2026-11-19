@@ -26,6 +26,7 @@ import FormControlLabel from "@mui/material/FormControlLabel";
 import Switch from "@mui/material/Switch";
 import { useCallback, useMemo } from "react";
 import { limitNumber } from "../../libs/utils";
+import { localizeLangOptions } from "../../libs/langOptions";
 import { useTranbox } from "../../hooks/Tranbox";
 import { isExt } from "../../libs/client";
 import { useApiList } from "../../hooks/Api";
@@ -37,6 +38,8 @@ import { usePromptList } from "../../hooks/Prompt";
  */
 export default function Tranbox() {
   const i18n = useI18n();
+  // 原文語言選項：「auto」顯示成「自動偵測」（i18n 每次渲染都是新函式，不用 useMemo）
+  const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
   // 查词翻译框配置管理 Hook
   const { tranboxSetting, updateTranbox } = useTranbox();
   // 启用的 API 引擎
@@ -173,7 +176,7 @@ export default function Tranbox() {
                 label={i18n("from_lang")}
                 onChange={handleChange}
               >
-                {OPT_LANGS_FROM.map(([lang, name]) => (
+                {fromLangOptions.map(([lang, name]) => (
                   <MenuItem key={lang} value={lang}>
                     {name}
                   </MenuItem>

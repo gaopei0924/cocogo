@@ -58,7 +58,9 @@ const REASON_COPY = {
 
 const IDLE_BLACKLIST = { step: BLACKLIST_STEP.IDLE, entries: [], sharedEntries: [] };
 
-const fillTemplate = (template, value) => template.replace("{0}", value);
+// 用函式回傳代入值：字串形式的取代值會把 $&、$1、$$ 當成取代語法，網址或 file:// 路徑裡的 $ 會被改掉
+const fillTemplate = (template, value) =>
+  template.replace("{0}", () => String(value));
 
 /**
  * 說明文字：黑名單流程進行中時改說明「會移除哪些規則」或「已移除哪些規則」。

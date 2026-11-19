@@ -1,12 +1,23 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import PopupFooter, { SUPPORT_URL } from "./PopupFooter";
+import PopupFooter from "./PopupFooter";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 jest.mock("../../hooks/I18n", () => ({
   useI18n: () => (key) => key,
 }));
+
+// 預設的贊賞頁網址來自 .env；用 getter 讓每個測試自己決定有沒有設定
+let mockBrandSupportUrl = "";
+jest.mock("../../config/brand", () => ({
+  ...jest.requireActual("../../config/brand"),
+  get BRAND_SUPPORT_URL() {
+    return mockBrandSupportUrl;
+  },
+}));
+
+const SUPPORT_URL = "https://example.com/cocogo/support";
 
 function render(ui) {
   const container = document.createElement("div");
@@ -34,12 +45,81 @@ describe("PopupFooter", () => {
 
   afterEach(() => {
     openSpy.mockRestore();
+    // 就算測試中途失敗，也不讓設定好的贊賞頁網址留給後面的測試
+    mockBrandSupportUrl = "";
   });
 
   test("hides the review button when no store review url is configured", () => {
-    const view = render(<PopupFooter reviewUrl="" onOpenSetting={jest.fn()} />);
+    const view = render(
+      <PopupFooter
+        reviewUrl=""
+        supportUrl={SUPPORT_URL}
+        onOpenSetting={jest.fn()}
+      />
+    );
 
     expect(textOf(view.buttons())).toEqual(["appreciate_support", "setting"]);
+    view.unmount();
+  });
+
+  test("hides the support button when no support url is configured", () => {
+    const view = render(
+      <PopupFooter reviewUrl="" supportUrl="" onOpenSetting={jest.fn()} />
+    );
+
+    expect(textOf(view.buttons())).toEqual(["setting"]);
+    view.unmount();
+  });
+
+  test("hides the support button by default while BRAND_SUPPORT_URL is empty", () => {
+    // 沒設定就不顯示，不再連到不存在的 cocogo-rules#support
+    mockBrandSupportUrl = "";
+    const view = render(<PopupFooter reviewUrl="" onOpenSetting={jest.fn()} />);
+
+    expect(textOf(view.buttons())).toEqual(["setting"]);
+    view.unmount();
+  });
+
+  test("opens BRAND_SUPPORT_URL by default once it is configured", () => {
+    mockBrandSupportUrl = SUPPORT_URL;
+    const view = render(<PopupFooter reviewUrl="" onOpenSetting={jest.fn()} />);
+
+    const [support] = view.buttons();
+    expect(support.textContent).toBe("appreciate_support");
+    act(() => support.click());
+    expect(openSpy).toHaveBeenCalledWith(
+      SUPPORT_URL,
+      "_blank",
+      "noopener,noreferrer"
+    );
+    view.unmount();
+  });
+
+  test("keeps the settings button on the right when it is the only button", () => {
+    const view = render(
+      <PopupFooter reviewUrl="" supportUrl="" onOpenSetting={jest.fn()} />
+    );
+
+    expect(textOf(view.buttons())).toEqual(["setting"]);
+    // 只剩「設定」時 space-between 會把它推到左邊，所以要靠右對齊
+    expect(getComputedStyle(view.container.firstChild).justifyContent).toBe(
+      "flex-end"
+    );
+    view.unmount();
+  });
+
+  test("keeps the buttons spread apart when there is more than one", () => {
+    const view = render(
+      <PopupFooter
+        reviewUrl=""
+        supportUrl={SUPPORT_URL}
+        onOpenSetting={jest.fn()}
+      />
+    );
+
+    expect(getComputedStyle(view.container.firstChild).justifyContent).toBe(
+      "space-between"
+    );
     view.unmount();
   });
 
@@ -70,7 +150,13 @@ describe("PopupFooter", () => {
 
   test("opens the support page and the settings", () => {
     const onOpenSetting = jest.fn();
-    const view = render(<PopupFooter reviewUrl="" onOpenSetting={onOpenSetting} />);
+    const view = render(
+      <PopupFooter
+        reviewUrl=""
+        supportUrl={SUPPORT_URL}
+        onOpenSetting={onOpenSetting}
+      />
+    );
 
     const [support, setting] = view.buttons();
     act(() => support.click());
@@ -86,7 +172,7 @@ describe("PopupFooter", () => {
   });
 
   test("omits the settings button when no handler is given", () => {
-    const view = render(<PopupFooter reviewUrl="" />);
+    const view = render(<PopupFooter reviewUrl="" supportUrl={SUPPORT_URL} />);
 
     expect(textOf(view.buttons())).toEqual(["appreciate_support"]);
     view.unmount();

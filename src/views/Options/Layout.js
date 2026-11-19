@@ -9,6 +9,7 @@ import { useTheme } from "@mui/material/styles";
 import Alert from "@mui/material/Alert";
 import Link from "@mui/material/Link";
 import { useI18n } from "../../hooks/I18n";
+import { fetchLatestVersion, isNewerVersion } from "../../libs/versionCheck";
 
 /**
  * 设置中心后台页面的通风格子骨架布局组件 (Layout)
@@ -25,17 +26,23 @@ export default function Layout() {
   const i18n = useI18n();
   const [latestVersion, setLatestVersion] = useState("");
 
+  const releasesUrl = process.env.REACT_APP_RELEASES_URL;
+
+  // 版本檔網址留空就不檢查；只有遠端版本比目前的新才提示（相同、較舊、讀取失敗都不提示）
   useEffect(() => {
-    fetch(`${process.env.REACT_APP_VERSION_URL}?t=${Date.now()}`)
-      .then((res) => res.text())
-      .then((text) => {
-        const lv = text.trim();
-        const currentVersion = process.env.REACT_APP_VERSION;
-        if (lv && currentVersion && lv !== currentVersion) {
-          setLatestVersion(lv);
-        }
-      })
-      .catch((err) => console.error("fetch version error:", err));
+    let cancelled = false;
+    fetchLatestVersion(process.env.REACT_APP_VERSION_URL).then((remote) => {
+      if (
+        !cancelled &&
+        remote &&
+        isNewerVersion(remote, process.env.REACT_APP_VERSION)
+      ) {
+        setLatestVersion(remote);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // 展开或收起侧边栏
@@ -80,13 +87,18 @@ export default function Layout() {
               {i18n("version_warning")
                 .replace("{0}", process.env.REACT_APP_VERSION)
                 .replace("{1}", latestVersion)}
-              <Link
-                href={process.env.REACT_APP_RELEASES_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {i18n("download_update")}
-              </Link>
+              {/* 沒有下載頁時不放連結，避免連到空的頁面；改成一般文字，句子才完整 */}
+              {releasesUrl ? (
+                <Link
+                  href={releasesUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {i18n("download_update")}
+                </Link>
+              ) : (
+                i18n("download_update")
+              )}
             </Alert>
           )}
           <Outlet />

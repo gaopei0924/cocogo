@@ -2,8 +2,45 @@ import { useEffect, useCallback } from "react";
 import { isGm } from "../libs/client";
 import { kissLog } from "../libs/log";
 import { subscribeInnerAction } from "../libs/innerChannel";
+import { isTrustedEvent } from "../libs/trustedEvent";
 import { useLangMap } from "./I18n";
 import { MSG_OPEN_TRANBOX } from "../config";
+
+/**
+ * 浮在網頁上的面板開著時，按 Esc 關閉。劃詞翻譯框與頁面內的 Cocogo 面板共用。
+ *
+ * - 掛在 document 的冒泡階段：框裡的 MUI 下拉選單收到 Esc 會自己關閉並停止冒泡，
+ *   這時只關選單、不連面板一起關。
+ * - 不呼叫 preventDefault：網頁（例如 Kobo 閱讀器）照樣收得到這個 Esc。
+ * - 網頁已經處理掉的 Esc（defaultPrevented）、輸入法選字中按的 Esc（isComposing）不算。
+ *   Safari 會先送 compositionend 再送 keydown，用來取消注音選字的 Esc 這時 isComposing
+ *   已是 false、只剩 keyCode 229 看得出來，所以 229 也跳過（MUI Modal 也這樣判斷）。
+ * - 只認使用者真的按下的鍵，網頁偽造的 keydown 關不掉面板。
+ *
+ * @param {boolean} open 面板是否開著；關著時不監聽
+ * @param {() => void} onClose 關閉面板
+ */
+export function useEscapeToClose(open, onClose) {
+  useEffect(() => {
+    if (!open) return undefined;
+
+    const handleKeyDown = (e) => {
+      if (
+        e.key !== "Escape" ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.defaultPrevented
+      ) {
+        return;
+      }
+      if (!isTrustedEvent(e)) return;
+      onClose();
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
+}
 
 export default function useTranboxShortcuts({
   showBox,
@@ -23,6 +60,10 @@ export default function useTranboxShortcuts({
       handleToggleTranbox();
     }
   }, [showBox, handleToggleTranbox, setShowBox]);
+
+  // 翻譯框開著時按 Esc 關閉
+  const handleClose = useCallback(() => setShowBox(false), [setShowBox]);
+  useEscapeToClose(showBox, handleClose);
 
   // 副作用：订阅打开翻译面板的内部指令（浏览器扩展快捷键触发时由 translatorManager 发出）。
   // 🔒 走模組內的通道而不是 document 事件，網頁無法偽造（見 libs/innerChannel.js）

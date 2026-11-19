@@ -67,6 +67,7 @@ import CancelIcon from "@mui/icons-material/Cancel";
 import SaveIcon from "@mui/icons-material/Save";
 import ValidationInput from "../../hooks/ValidationInput";
 import { kissLog } from "../../libs/log";
+import { localizeLangOptions } from "../../libs/langOptions";
 import { useApiList } from "../../hooks/Api";
 import ShowMoreButton from "./ShowMoreButton";
 import { useConfirm } from "../../hooks/Confirm";
@@ -91,6 +92,8 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
   const editMode = useMemo(() => !!rule, [rule]);
 
   const i18n = useI18n();
+  // 原文語言選項：「auto」顯示成「自動偵測」（i18n 每次渲染都是新函式，不用 useMemo）
+  const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
   // 编辑模式下默认禁用输入框，点击编辑按钮后才允许修改
   const [disabled, setDisabled] = useState(editMode);
   // 表单错误信息状态
@@ -385,7 +388,7 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
                 onChange={handleChange}
               >
                 {GlobalItem}
-                {OPT_LANGS_FROM.map(([lang, name]) => (
+                {fromLangOptions.map(([lang, name]) => (
                   <MenuItem key={lang} value={lang}>
                     {name}
                   </MenuItem>

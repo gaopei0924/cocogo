@@ -6,27 +6,27 @@
     "message": "雙語對照閱讀：原文一行、譯文一行，陪你把整本原文書讀完。支援網頁、選字翻譯與影片字幕。"
   },
   "translate_selection": {
-    "message": "翻譯 \"%s\""
+    "message": "翻譯「%s」"
   },
   "toggle_translate": {
-    "message": "開啟翻譯"
+    "message": "開啟／關閉整頁翻譯"
   },
   "toggle_translate_only": {
-    "message": "僅看譯文"
+    "message": "切換隱藏原文"
   },
   "toggle_style": {
-    "message": "切換樣式"
+    "message": "切換譯文樣式"
   },
   "open_options": {
     "message": "開啟設定"
   },
   "open_tranbox": {
-    "message": "開啟彈出視窗"
+    "message": "開啟翻譯框"
   },
   "open_separate_window": {
-    "message": "打開獨立視窗"
+    "message": "在獨立視窗開啟翻譯框"
   },
   "toggle_tranbox": {
-    "message": "切換劃詞翻譯"
+    "message": "開啟／關閉選取文字翻譯"
   }
 }

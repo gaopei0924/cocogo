@@ -60,7 +60,7 @@ export default function Selection({
     hideClickAway,
   });
 
-  // 3. 注册并侦听划词框专属的全局键盘快捷键 (如 Esc 关闭，特定键拉起等)
+  // 3. 劃詞翻譯框的快捷操作：框開著時按 Esc 關閉、擴充功能快捷鍵開啟或收起、油猴腳本選單開啟
   useTranboxShortcuts({
     showBox,
     setShowBox,

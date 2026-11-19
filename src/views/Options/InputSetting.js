@@ -19,6 +19,7 @@ import { useCallback } from "react";
 import Grid from "@mui/material/Grid";
 import { useApiList } from "../../hooks/Api";
 import ValidationInput from "../../hooks/ValidationInput";
+import { localizeLangOptions } from "../../libs/langOptions";
 
 /**
  * 网页输入框快捷输入翻译设置页面 (InputSetting)
@@ -26,6 +27,8 @@ import ValidationInput from "../../hooks/ValidationInput";
  */
 export default function InputSetting() {
   const i18n = useI18n();
+  // 原文語言選項：「auto」顯示成「自動偵測」（i18n 每次渲染都是新函式，不用 useMemo）
+  const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
   // 输入查词规则 Hook 状态
   const { inputRule, updateInputRule } = useInputRule();
   // 全局启用的 API 服务商列表
@@ -113,7 +116,7 @@ export default function InputSetting() {
                 label={i18n("from_lang")}
                 onChange={handleChange}
               >
-                {OPT_LANGS_FROM.map(([lang, name]) => (
+                {fromLangOptions.map(([lang, name]) => (
                   <MenuItem key={lang} value={lang}>
                     {name}
                   </MenuItem>
