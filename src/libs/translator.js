@@ -2273,11 +2273,19 @@ export class Translator {
         inner.removeAttribute("aria-busy");
       });
 
+      // 等回應的期間可能切換過「僅顯示譯文」，而切換只處理得到已經完成的譯文
+      // （見 #toggleTranslationOnly）。所以這裡看目前的規則，不用送出請求當時的 hideOrigin，
+      // 分隔用的 <br>／空白也對齊一次，否則這一段會停在舊的顯示方式
+      const hideNow = this.#rule.transOnly === "true";
+      const separator = wrapper.querySelector(
+        `:scope > br, :scope > span.${Translator.KISS_CLASS.space}`
+      );
+      if (separator) separator.hidden = hideNow;
       this.#translationNodes.set(wrapper, {
         nodes,
-        isHide: hideOrigin,
+        isHide: hideNow,
       });
-      if (hideOrigin) {
+      if (hideNow) {
         this.#withViewportAnchor(() => {
           this.#removeNodes(nodes, wrapper);
         });
@@ -3039,7 +3047,17 @@ overflow-wrap: anywhere !important;`;
       const space = el.querySelector(
         `:scope > span.${Translator.KISS_CLASS.space}`
       );
-      const { nodes } = this.#translationNodes.get(el) || {};
+      const entry = this.#translationNodes.get(el);
+      if (!entry) {
+        // 還在等回應（或失敗後只剩重試圖示）的容器還沒有登記原文節點：只切換分隔，
+        // 不能登記成已完成的譯文，否則 #hasPendingTranslation 會把它當成已完成，
+        // 懸停再觸發時就把進行中的容器移除。原文留到回應回來時由 #translateNodeGroup 依當下的規則處理
+        const hidden = transOnly === "true";
+        if (br) br.hidden = hidden;
+        if (space) space.hidden = hidden;
+        return;
+      }
+      const { nodes } = entry;
       if (transOnly === "true") {
         // 双语变为仅译文
         this.#withViewportAnchor(() => {
