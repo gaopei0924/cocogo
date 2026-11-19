@@ -4,8 +4,9 @@
  * - 公開事件 CustomEvent("cocogo_translator")：已移除，網頁送來一律無效。
  * - 擴充功能模式：頂層 frame 經背景頁（sendBgMsg → tabs.sendMessage）把指令廣播給 iframe，
  *   iframe 完全不聽 window message，父頁面的網頁腳本 postMessage 也就叫不動它。
- * - 油猴模式沒有背景頁，仍以 window message 轉發，過濾規則不變：只收父視窗、可轉發的動作，
- *   規則更新照樣經過白名單。
+ * - 油猴模式沒有背景頁，iframe 仍以 window message 接收轉發，過濾規則不變：只收父視窗、
+ *   可轉發的動作，規則更新照樣經過白名單。頂層 frame 沒有正當的發送端，根本不註冊 window message 監聽，
+ *   網頁自己 postMessage 給自己也叫不動它；頂層的轉發改由自己的介面（processActions）發起。
  * 這裡使用真正的 Translator，確認網頁送出 transStartHook 後，即使開始翻譯也讀不到任何 API 金鑰。
  */
 jest.mock("../apis", () => ({ apiTranslate: jest.fn() }));
@@ -451,12 +452,53 @@ describe("TranslatorManager page-message security boundary", () => {
       expect(leakAttr()).toBeNull();
     });
 
-    test("top-frame window messages are filtered the same way", () => {
+    test("the top frame ignores window messages, even from itself", async () => {
       const manager = createManager({ isUserscript: true });
+      const before = manager._translator.rule;
 
-      dispatchWindowMessage({ action: MSG_TRANS_PUTRULE, args: ATTACK_ARGS });
+      // 頂層的 window.parent 就是自己：網頁腳本 postMessage 給自己，以前就會被當成上層轉發
+      dispatchWindowMessage({ action: MSG_TRANS_TOGGLE }, window);
+      dispatchWindowMessage(
+        { action: MSG_TRANS_PUTRULE, args: { ...ATTACK_ARGS, toLang: "ja" } },
+        window
+      );
+      await flushAsync();
 
-      expectNoScriptsOrForeignFields(manager._translator.rule);
+      expect(manager._translator.rule).toEqual(before);
+      expect(manager._translator.rule.toLang).toBe(BASE_RULE.toLang);
+      expect(apiTranslate).not.toHaveBeenCalled();
+      expect(sendIframeMsg).not.toHaveBeenCalled();
+      expect(sendBgMsg).not.toHaveBeenCalled();
+    });
+
+    test("the top frame registers no window message listener at all", () => {
+      const addListener = jest.spyOn(window, "addEventListener");
+
+      createManager({ isUserscript: true });
+
+      const types = addListener.mock.calls.map(([type]) => type);
+      expect(types).not.toContain("message");
+      expect(types).not.toContain(LEGACY_PUBLIC_EVENT);
+    });
+
+    test("an iframe registers its window message listener", () => {
+      const addListener = jest.spyOn(window, "addEventListener");
+
+      createManager({ isIframe: true, isUserscript: true });
+
+      const types = addListener.mock.calls.map(([type]) => type);
+      expect(types).toContain("message");
+    });
+
+    test("an iframe stops listening for window messages after stop()", async () => {
+      const manager = createManager({ isIframe: true, isUserscript: true });
+      manager.stop();
+
+      dispatchWindowMessage({ action: MSG_TRANS_TOGGLE });
+      await flushAsync();
+
+      expect(apiTranslate).not.toHaveBeenCalled();
+      expect(sendIframeMsg).not.toHaveBeenCalled();
     });
 
     test("an iframe ignores messages that do not come from its parent window", () => {
@@ -503,14 +545,15 @@ describe("TranslatorManager page-message security boundary", () => {
       expect(manager._translator.rule).toEqual(before);
     });
 
-    test("relays to child iframes with postMessage, carrying only allow-listed rule fields", () => {
-      createManager({ isUserscript: true });
+    test("the top frame relays its own UI actions to child iframes with postMessage, carrying only allow-listed rule fields", () => {
+      const manager = createManager({ isUserscript: true });
 
-      dispatchWindowMessage({
+      processFromPageUi({
         action: MSG_TRANS_PUTRULE,
         args: { ...ATTACK_ARGS, toLang: "ja" },
       });
 
+      expect(manager._translator.rule.toLang).toBe("ja");
       expect(sendIframeMsg).toHaveBeenCalledTimes(1);
       expect(sendIframeMsg).toHaveBeenCalledWith(MSG_TRANS_PUTRULE, {
         toLang: "ja",

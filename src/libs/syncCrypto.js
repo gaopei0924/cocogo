@@ -126,6 +126,10 @@ export const encryptSyncValue = async (value, syncKey) => {
 
 /**
  * 解密新版同步 value；旧版明文 value 会原样返回并标记 encrypted=false。
+ *
+ * 🔒 呼叫端必須拒收 encrypted=false 的結果：同步伺服器不受信任，明文 value 沒有經過
+ *    同步口令驗證，任何能寫入同步空間的人都做得出來，不能套用、也不能回寫。
+ *    做法見 libs/sync.js 的 syncData（丟出 code 為 SYNC_ERR_REMOTE_PLAINTEXT 的錯誤）。
  * @param {string} value 远端同步包中的 value 字符串
  * @param {string} syncKey 用户设定的同步加密口令
  * @returns {Promise<{value: string, encrypted: boolean}>}

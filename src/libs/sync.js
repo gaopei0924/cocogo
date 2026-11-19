@@ -37,6 +37,12 @@ let webdavRequestPatched = false;
 const GIST_SYNC_DESCRIPTION = "kiss translator sync files";
 
 /**
+ * 遠端同步資料沒有加密而被拒收時，錯誤物件的 code。
+ * 修改同步口令時靠它辨識「可以安全用本機資料蓋掉」的遠端（見 changeSyncEncryptKey）。
+ */
+export const SYNC_ERR_REMOTE_PLAINTEXT = "SYNC_REMOTE_PLAINTEXT";
+
+/**
  * 确保 WebDAV 库的 request 通道只被补丁一次。
  *
  * @returns {void}
@@ -237,14 +243,6 @@ const syncByType = async (syncType, data, args, options) =>
       : await syncByWorker(data, args);
 
 /**
- * 将已经读取成功的旧版明文远端数据，用当前同步加密口令回写成密文。
- */
-const migratePlainSyncData = async (syncType, data, args, syncEncryptKey) => {
-  const encryptedData = await encryptSyncData(data, syncEncryptKey);
-  await syncByType(syncType, encryptedData, args, { forceWrite: true });
-};
-
-/**
  * 修改同步加密口令时强制用指定口令回写某一类个人同步数据。
  *
  * @param {string} key 同步文件键名
@@ -357,16 +355,21 @@ export const syncData = async (key, value) => {
     encryptedOrLegacyRes,
     syncEncryptKey
   );
+  // 🔒 同步伺服器（WebDAV / Gist / Worker）不受信任。未加密的遠端資料一律拒收：
+  //    Cocogo 自己從不寫出明文同步檔，能寫入同步空間的人（伺服器營運者、外洩的
+  //    Gist token 或 WebDAV 密碼、http:// 上的中間人）卻可以繞過同步口令，
+  //    塞進受信任的個人規則（例如帶 injectJs 的 "*" 規則）或改掉 API 網址的設定。
+  //    拒收時不套用、不回寫、也不更新 syncMeta。
+  if (!encrypted) {
+    const err = new Error("remote sync data is not encrypted; ignored");
+    err.code = SYNC_ERR_REMOTE_PLAINTEXT;
+    throw err;
+  }
   const newVal = JSON.parse(res.value);
   // 首次同步时本地与远端时间戳可能同为 0；此时内容不同仍需应用远端数据。
   const isNew =
     res.updateAt > updateAt ||
     (isFirstSync && res.updateAt === updateAt && res.value !== data.value);
-
-  // 新版客户端首次遇到旧版明文远端数据时，读取后立即迁移为密文。
-  if (!encrypted) {
-    await migratePlainSyncData(syncType, res, args, syncEncryptKey);
-  }
 
   // 更新本地同步元数据，包含云端的最新修改时间及当前的同步操作时间
   syncMeta[key] = {
@@ -489,11 +492,27 @@ export const syncSettingAndRules = async () => {
  *
  * 先用旧口令完成一次普通同步，确保本地拿到远端最新数据；三类数据全部
  * 用新口令回写成功后，才保存新的 syncEncryptKey，避免半失败导致旧密文不可读。
+ *
+ * 🔒 某一類的遠端資料沒有加密（不是 Cocogo 寫的，不能信任）時，只跳過那一類的拉取、
+ *    絕不套用；後面的強制回寫會用本機資料加密後把它蓋掉，這是在 App 內救回同步的方法。
+ *    解不開的密文、網路錯誤等其他錯誤照樣中止，避免蓋掉別台裝置用其他口令寫的資料。
+ *    Worker 協定沒有強制覆寫：遠端 updateAt 比現在還新（例如被塞了 9e12）時蓋不掉，
+ *    口令照樣換成功，但那一類之後仍會被拒收，只能到伺服器上刪除那份同步檔。
  * @param {string} newSyncEncryptKey 新同步加密口令
  * @returns {Promise<void>}
  */
 export const changeSyncEncryptKey = async (newSyncEncryptKey) => {
-  await syncSettingAndRules();
+  for (const syncOne of [syncSetting, syncRules, syncWords]) {
+    try {
+      await syncOne();
+    } catch (err) {
+      if (err?.code !== SYNC_ERR_REMOTE_PLAINTEXT) throw err;
+      kissLog(
+        "change sync encrypt key: overwrite plaintext remote",
+        err.message
+      );
+    }
+  }
 
   await forceSyncDataWithEncryptKey(
     KV_SETTING_KEY,

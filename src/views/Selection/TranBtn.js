@@ -18,6 +18,9 @@ const BTN_RADIUS = Math.round(
 );
 
 const ACTIVATION_KEYS = Object.freeze(["Enter", " "]);
+// 懸停觸發模式下，指標要在按鈕上停留這麼久才翻譯（毫秒）。
+// 按鈕就出現在剛放開滑鼠的位置旁，選完字移開滑鼠時常會掃過它，不等一下就會誤開翻譯框、花掉一次 API 額度
+const HOVER_TRIGGER_DELAY_MS = 300;
 const CAPTURE = Object.freeze({ capture: true });
 // 使用者用滑鼠或觸控操作過，之前按的 Tab 就不再代表「用鍵盤移到這顆按鈕」
 const POINTER_EVENT_TYPES = Object.freeze([
@@ -62,7 +65,7 @@ function useLastInputWasTab() {
  *
  * @param {Object} props
  * @param {Function} props.onTrigger - 点击/触摸按钮时的翻译触发回调
- * @param {string} props.btnEvent - 触发按钮动作的事件类型（如 "onMouseUp" 或 "onTouchEnd"）
+ * @param {string} props.btnEvent - 触发按钮动作的事件类型（如 "onMouseUp" 或 "onTouchEnd"；"onMouseOver" 懸停模式要停留 300ms 才觸發）
  * @param {Object} props.position - 选区计算出的原始绝对坐标 { x, y }
  * @param {number} props.btnOffsetX - 悬浮按钮的横向偏移量
  * @param {number} props.btnOffsetY - 悬浮按钮的纵向偏移量
@@ -95,6 +98,37 @@ export default function TranBtn({
     if (!isTrustedEvent(e)) return;
     onTrigger(e);
   };
+
+  // 懸停觸發：真實的 mouseover 開始計時，停留滿 HOVER_TRIGGER_DELAY_MS 才觸發
+  const hoverTimerRef = useRef(null);
+  const clearHoverTimer = () => {
+    clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = null;
+  };
+  // 按鈕收起（卸載）時取消還在等的觸發
+  useEffect(() => () => clearTimeout(hoverTimerRef.current), []);
+
+  const handleHoverStart = (e) => {
+    if (!isTrustedEvent(e)) return;
+    // 從按鈕移到裡面的圖示時，圖示的 mouseover 會冒泡上來，已在計時就不重來
+    if (hoverTimerRef.current) return;
+    hoverTimerRef.current = setTimeout(() => {
+      hoverTimerRef.current = null;
+      onTrigger(e);
+    }, HOVER_TRIGGER_DELAY_MS);
+  };
+
+  const handleHoverEnd = (e) => {
+    // 從按鈕移到裡面的圖示也會送出 mouseout；指標真的離開按鈕才取消
+    const next = e.relatedTarget;
+    if (next instanceof Node && e.currentTarget.contains(next)) return;
+    clearHoverTimer();
+  };
+
+  const triggerProps =
+    btnEvent === "onMouseOver"
+      ? { onMouseOver: handleHoverStart, onMouseOut: handleHoverEnd }
+      : { [btnEvent]: handleTrigger };
 
   const handleFocus = () => {
     focusedByKeyboardRef.current = lastInputWasTabRef.current;
@@ -134,7 +168,7 @@ export default function TranBtn({
       onFocus={handleFocus}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}
-      {...{ [btnEvent]: handleTrigger }}
+      {...triggerProps}
     >
       {/* 品牌标记：几何一律取自 libs/svg.js 的 BRAND_MARK，不在此处复制路径资料 */}
       {/* 尺寸同時寫在行內樣式：按鈕掛在宿主網頁，網頁的 svg { width: … } 會蓋過屬性 */}

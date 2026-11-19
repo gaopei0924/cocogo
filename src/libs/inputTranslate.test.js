@@ -471,4 +471,268 @@ describe("InputTranslator floating button", () => {
       expect(handleTranslate).toHaveBeenCalledWith({ isBtnTrigger: true });
     }
   );
+
+  // 焦點從輸入框移到按鈕、連結這類不能打字的地方：懸浮按鈕要收起，不能還指著上一個輸入框
+  test("hides when focus moves to a non-editable element and returns with the input", () => {
+    translator = createWithButton();
+    const input = focusInput("你好");
+    const button = findFloatButton();
+    expect(button.style.display).toBe("flex");
+
+    const other = document.createElement("button");
+    document.body.appendChild(other);
+    other.focus();
+    jest.advanceTimersByTime(200);
+    expect(button.style.display).toBe("none");
+
+    input.focus();
+    expect(button.style.display).toBe("flex");
+  });
+
+  test("a tap on the hidden button does not jump back to the previous input", () => {
+    translator = createWithButton();
+    jest.spyOn(translator, "handleTranslate").mockResolvedValue(undefined);
+    focusInput("你好");
+    const button = findFloatButton();
+    const other = document.createElement("button");
+    document.body.appendChild(other);
+    other.focus();
+    jest.advanceTimersByTime(200);
+
+    const tap = new Event("touchend", { bubbles: true, cancelable: true });
+    tap.mockTrusted = true;
+    button.dispatchEvent(tap);
+
+    expect(document.activeElement).toBe(other);
+  });
+
+  test("hides when focus moves from a text field to a password field", () => {
+    translator = createWithButton();
+    focusInput("帳號");
+    const button = findFloatButton();
+    expect(button.style.display).toBe("flex");
+
+    const password = document.createElement("input");
+    password.type = "password";
+    document.body.appendChild(password);
+    password.focus();
+    jest.advanceTimersByTime(200);
+
+    expect(button.style.display).toBe("none");
+  });
+
+  test.each(["checkbox", "radio", "number", "password", "date"])(
+    "does not show the button on a %s input",
+    (type) => {
+      translator = createWithButton();
+      const input = document.createElement("input");
+      input.type = type;
+      document.body.appendChild(input);
+      input.focus();
+
+      expect(findFloatButton()?.style.display).not.toBe("flex");
+    }
+  );
+
+  // jsdom 沒有版面配置，直接指定輸入框的位置
+  const focusAt = (rect) => {
+    const input = document.createElement("input");
+    input.getBoundingClientRect = () => ({
+      left: 100,
+      width: 200,
+      right: 300,
+      x: 100,
+      y: rect.top,
+      ...rect,
+    });
+    document.body.appendChild(input);
+    input.focus();
+    return input;
+  };
+
+  test("a short input at the top of the window gets the button below it", () => {
+    translator = createWithButton();
+    focusAt({ top: 0, bottom: 30, height: 30 });
+
+    // 按鈕 30px，放在輸入框下方 2px，不會蓋住輸入框
+    expect(parseFloat(findFloatButton().style.top)).toBe(32);
+  });
+
+  test("a short input with room above keeps the button above it", () => {
+    translator = createWithButton();
+    focusAt({ top: 100, bottom: 130, height: 30 });
+
+    expect(parseFloat(findFloatButton().style.top)).toBe(100 - 30 - 2);
+  });
+});
+
+// 🔒 密碼、勾選框等不是文字的欄位，以及唯讀、停用的欄位，一律不送去翻譯
+describe("InputTranslator only translates text fields", () => {
+  const createWithKey = () =>
+    createTranslator({
+      transApis: [builtin(OPT_TRANS_OPENAI, { key: "sk-test-input" })],
+    });
+
+  const focusField = (tag, props = {}) => {
+    const el = document.createElement(tag);
+    Object.assign(el, props);
+    document.body.appendChild(el);
+    el.focus();
+    return el;
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+    apiTranslate.mockResolvedValue({ trText: "", isSame: false });
+  });
+
+  afterEach(() => {
+    jest.runOnlyPendingTimers();
+    jest.useRealTimers();
+  });
+
+  test.each([
+    ["the floating button", { isBtnTrigger: true }],
+    ["the shortcut", undefined],
+  ])("🔒 never sends a password field (%s)", async (_, options) => {
+    const input = focusField("input", { type: "password", value: "secret" });
+    expect(document.activeElement).toBe(input);
+
+    await createWithKey().handleTranslate(options);
+
+    expect(apiTranslate).not.toHaveBeenCalled();
+    expect(input.value).toBe("secret");
+  });
+
+  test("a type attribute in upper case is still a password field", async () => {
+    const input = document.createElement("input");
+    input.setAttribute("type", "PASSWORD");
+    input.value = "secret";
+    document.body.appendChild(input);
+    input.focus();
+
+    await createWithKey().handleTranslate({ isBtnTrigger: true });
+
+    expect(apiTranslate).not.toHaveBeenCalled();
+    expect(input.value).toBe("secret");
+  });
+
+  test("a read-only textarea is not translated", async () => {
+    const textarea = focusField("textarea", {
+      readOnly: true,
+      value: "唯讀內容",
+    });
+    expect(document.activeElement).toBe(textarea);
+
+    await createWithKey().handleTranslate({ isBtnTrigger: true });
+
+    expect(apiTranslate).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("唯讀內容");
+  });
+
+  test("a disabled input is not translated", async () => {
+    const input = focusField("input", { value: "停用的欄位" });
+    // 先聚焦再停用（停用的欄位本來就拿不到焦點）
+    input.disabled = true;
+    expect(document.activeElement).toBe(input);
+
+    await createWithKey().handleTranslate({ isBtnTrigger: true });
+
+    expect(apiTranslate).not.toHaveBeenCalled();
+    expect(input.value).toBe("停用的欄位");
+  });
+
+  test.each([
+    ["type=email", { type: "email" }],
+    ["type=search", { type: "search" }],
+    ["no type attribute", {}],
+  ])("an input with %s is still translated", async (_, props) => {
+    focusField("input", { ...props, value: "hello" });
+
+    await createWithKey().handleTranslate({ isBtnTrigger: true });
+
+    expect(apiTranslate).toHaveBeenCalledTimes(1);
+    expect(apiTranslate.mock.calls[0][0].text).toBe("hello");
+  });
+});
+
+// AI 翻譯可能要好幾秒：等譯文回來時，使用者已經換到別的欄位或繼續打字，就不能搶回焦點或蓋掉內容
+describe("InputTranslator when the translation arrives late", () => {
+  let finish;
+
+  const createWithKey = () =>
+    createTranslator({
+      transApis: [builtin(OPT_TRANS_OPENAI, { key: "sk-test-late" })],
+    });
+
+  const loadingOverlay = () => document.querySelector('[id^="kiss-loading-"]');
+
+  beforeEach(() => {
+    // 寫回譯文的 smartReplaceText 中間有幾段 sleep，這裡用真的計時器，直接等它跑完
+    jest.useRealTimers();
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+    apiTranslate.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+  });
+
+  test.each(["textarea", "shadow textarea"])(
+    "does not refocus a %s after focus moves elsewhere",
+    async (kind) => {
+      const target = document.createElement("textarea");
+      target.value = "original";
+      if (kind === "shadow textarea") {
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        host.attachShadow({ mode: "open" }).appendChild(target);
+      } else {
+        document.body.appendChild(target);
+      }
+      target.focus();
+
+      const pending = createWithKey().handleTranslate({ isBtnTrigger: true });
+      const other = document.createElement("input");
+      other.value = "typing elsewhere";
+      document.body.appendChild(other);
+      other.focus();
+      finish({ trText: "translated", isSame: false });
+      await pending;
+
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(other);
+      expect(target.value).toBe("original");
+      expect(other.value).toBe("typing elsewhere");
+      expect(loadingOverlay()).toBeNull();
+    }
+  );
+
+  test("does not overwrite text typed while waiting", async () => {
+    const target = focusInput("original");
+
+    const pending = createWithKey().handleTranslate({ isBtnTrigger: true });
+    target.value = "original and more";
+    finish({ trText: "translated", isSame: false });
+    await pending;
+
+    expect(document.activeElement).toBe(target);
+    expect(target.value).toBe("original and more");
+    expect(loadingOverlay()).toBeNull();
+  });
+
+  test("still writes the translation when nothing changed", async () => {
+    const target = focusInput("original");
+
+    const pending = createWithKey().handleTranslate({ isBtnTrigger: true });
+    finish({ trText: "translated", isSame: false });
+    await pending;
+
+    expect(document.activeElement).toBe(target);
+    expect(target.value).toBe("translated");
+  });
 });
