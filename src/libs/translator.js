@@ -335,6 +335,12 @@ export class Translator {
   static NON_CONTENT_SELECTOR = `script, style, noscript, template, textarea,
   iframe, input, select, option, [contenteditable='true']`;
 
+  // 只當標記用、不帶格式的行內包裝：送翻譯時當成透明的，內容照常送出，但不換成占位標籤。
+  // span.koboSpan 是 Kobo 書籍每一句外面的定位標記（id 像 kobo.12.3，閱讀器用它記閱讀位置）：
+  // 一段有幾句就有幾個，全換成占位標籤的話請求變長、模型得照原文的句子邊界回傳，
+  // 譯文副本裡還會多出一批 id 重複的 span
+  static MARKER_SELECTOR = `span.koboSpan`;
+
   // 看得見、可操作的非內容元素（表單控制項與可編輯區）：一律當分段點，留在原處
   static FORM_CONTROL_SELECTOR = `input, select, textarea, [contenteditable='true']`;
 
@@ -2652,7 +2658,9 @@ overflow-wrap: anywhere !important;`;
 
         if (
           this.#rule.hasRichText === "true" &&
-          Translator.TAGS.WARP.has(node.tagName?.toUpperCase())
+          Translator.TAGS.WARP.has(node.tagName?.toUpperCase()) &&
+          // 只當標記用的包裝不帶格式，換成占位標籤只會逼譯文照原文的句子邊界切開
+          !node.matches(Translator.MARKER_SELECTOR)
         ) {
           wrapCounter++;
           const { tagName, format } = this.#placeholderConfig;
