@@ -68,7 +68,10 @@ import {
   createRealtimeStreamParser,
   detectStreamFormat,
   getStreamDelta,
+  getStreamError,
+  createStreamError,
 } from "../libs/stream";
+import { collectRequestSecrets } from "../libs/httpError";
 import { createSubtitleIndexAligner } from "../libs/subtitleIndexAlign";
 import { kissLog } from "../libs/log";
 import { fetchData, fetchStream } from "../libs/fetch";
@@ -97,6 +100,7 @@ import { getMsgHistory } from "./history";
 import { parseBilingualVtt } from "../subtitle/vtt";
 import { getDocInfo } from "../libs/docInfo";
 import { toFriendlyApiError } from "./apiErrors";
+import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "./textFormat";
 
 const keyMap = new Map();
 const urlMap = new Map();
@@ -130,6 +134,44 @@ const throwIfModelUnavailable = async (err, apiSetting) => {
   }
 };
 
+/**
+ * 服務商在 HTTP 200 的串流資料框或回應內容裡夾帶錯誤（額度用完、限流、過載）時丟出，
+ * 交給既有的「模型已停用」判斷、非串流降級與網頁錯誤文字，
+ * 不讓整批以「No response for item at index N」或半段譯文結束。
+ * 🔒 錯誤訊息會顯示在網頁上，建立前先遮掉這次請求帶的金鑰。
+ *
+ * @param {*} json 解析後的資料框或回應內容
+ * @param {string} input 請求網址
+ * @param {Object} init Fetch 初始化參數
+ */
+const throwIfProviderError = (json, input, init) => {
+  if (!getStreamError(json)) {
+    return;
+  }
+  throw createStreamError(json, {
+    secrets: collectRequestSecrets({ input, init }),
+  });
+};
+
+/**
+ * 非串流回應內容版本：同樣丟出服務商夾帶的錯誤，但先經過 toFriendlyApiError，
+ * 讓「模型已停用」與串流路徑一樣顯示可操作的提示，而不是一串 JSON。
+ * 串流迴圈不能用這個：那裡的錯誤要原樣交給 throwIfModelUnavailable 判斷要不要降級。
+ *
+ * @param {*} json 非串流的回應內容
+ * @param {string} input 請求網址
+ * @param {Object} init Fetch 初始化參數
+ * @param {Object} apiSetting 本次使用的翻譯服務設定
+ * @returns {Promise<void>} 不是錯誤內容時正常結束
+ */
+const throwIfProviderErrorBody = async (json, input, init, apiSetting) => {
+  try {
+    throwIfProviderError(json, input, init);
+  } catch (err) {
+    throw await toFriendlyApiError(err, apiSetting);
+  }
+};
+
 // 轮询key/url
 // 轮询 Key / URL 负载均衡。
 // 用于在配置了多个 API 密钥或自定义 URL 端点时，分摊频率并降低单 Key 被限流限额的风险。
@@ -152,6 +194,24 @@ const keyPick = (apiSlug, key = "", cacheMap) => {
 };
 
 /**
+ * 把提示詞模板裡的 {{name}} 佔位符一次代入。
+ *
+ * 用函式替換：值裡的 $$、$&、$'（價格、程式碼）不會被當成替換語法。
+ * 只掃一遍：頁面標題或段落裡剛好有 {{text}}、{{to}} 也照原樣送出，不會再被後面的佔位符展開。
+ * values 沒列到的佔位符保留原樣。
+ *
+ * @param {string} template 提示詞模板
+ * @param {Object<string, *>} values 以佔位符（例如 INPUT_PLACE_TEXT）為鍵的代入值
+ * @returns {string} 代入後的提示詞
+ */
+const fillPromptTemplate = (template, values) =>
+  String(template ?? "").replace(/\{\{\w+\}\}/g, (placeholder) =>
+    Object.prototype.hasOwnProperty.call(values, placeholder)
+      ? String(values[placeholder] ?? "")
+      : placeholder
+  );
+
+/**
  * 依据配置参数和当前页面元数据生成大模型 Prompt 系统指示。
  */
 const genSystemPrompt = ({
@@ -164,17 +224,18 @@ const genSystemPrompt = ({
   texts,
   docInfo: { title = "", description = "", summary = "", context = "" } = {},
 }) =>
-  String(systemPrompt || "")
-    .replaceAll(INPUT_PLACE_TITLE, title)
-    .replaceAll(INPUT_PLACE_DESCRIPTION, description)
-    .replaceAll(INPUT_PLACE_SUMMARY, summary)
-    .replaceAll(INPUT_PLACE_CONTEXT, context)
-    .replaceAll(INPUT_PLACE_TONE, tone)
-    .replaceAll(INPUT_PLACE_FROM, from)
-    .replaceAll(INPUT_PLACE_TO, to)
-    .replaceAll(INPUT_PLACE_FROM_LANG, fromLang)
-    .replaceAll(INPUT_PLACE_TO_LANG, toLang)
-    .replaceAll(INPUT_PLACE_TEXT, texts[0]);
+  fillPromptTemplate(systemPrompt || "", {
+    [INPUT_PLACE_TITLE]: title,
+    [INPUT_PLACE_DESCRIPTION]: description,
+    [INPUT_PLACE_SUMMARY]: summary,
+    [INPUT_PLACE_CONTEXT]: context,
+    [INPUT_PLACE_TONE]: tone,
+    [INPUT_PLACE_FROM]: from,
+    [INPUT_PLACE_TO]: to,
+    [INPUT_PLACE_FROM_LANG]: fromLang,
+    [INPUT_PLACE_TO_LANG]: toLang,
+    [INPUT_PLACE_TEXT]: texts[0],
+  });
 
 const genUserPrompt = ({
   nobatchUserPrompt,
@@ -214,18 +275,19 @@ const genUserPrompt = ({
     .map(([term, definition]) => `- ${term}: ${definition}`)
     .join("\n");
 
-  return String(nobatchUserPrompt || "")
-    .replaceAll(INPUT_PLACE_TITLE, title)
-    .replaceAll(INPUT_PLACE_DESCRIPTION, description)
-    .replaceAll(INPUT_PLACE_SUMMARY, summary)
-    .replaceAll(INPUT_PLACE_CONTEXT, context)
-    .replaceAll(INPUT_PLACE_TONE, tone)
-    .replaceAll(INPUT_PLACE_GLOSSARY, glossaryStr)
-    .replaceAll(INPUT_PLACE_FROM, from)
-    .replaceAll(INPUT_PLACE_TO, to)
-    .replaceAll(INPUT_PLACE_FROM_LANG, fromLang)
-    .replaceAll(INPUT_PLACE_TO_LANG, toLang)
-    .replaceAll(INPUT_PLACE_TEXT, texts[0]);
+  return fillPromptTemplate(nobatchUserPrompt || "", {
+    [INPUT_PLACE_TITLE]: title,
+    [INPUT_PLACE_DESCRIPTION]: description,
+    [INPUT_PLACE_SUMMARY]: summary,
+    [INPUT_PLACE_CONTEXT]: context,
+    [INPUT_PLACE_TONE]: tone,
+    [INPUT_PLACE_GLOSSARY]: glossaryStr,
+    [INPUT_PLACE_FROM]: from,
+    [INPUT_PLACE_TO]: to,
+    [INPUT_PLACE_FROM_LANG]: fromLang,
+    [INPUT_PLACE_TO_LANG]: toLang,
+    [INPUT_PLACE_TEXT]: texts[0],
+  });
 };
 
 const genSubtitlePrompt = ({
@@ -242,16 +304,17 @@ const genSubtitlePrompt = ({
   const glossaryStr = Object.entries(aiGlossary)
     .map(([term, definition]) => `- ${term}: ${definition}`)
     .join("\n");
-  return String(subtitlePrompt || "")
-    .replaceAll(INPUT_PLACE_TITLE, title)
-    .replaceAll(INPUT_PLACE_DESCRIPTION, description)
-    .replaceAll(INPUT_PLACE_SUMMARY, summary)
-    .replaceAll(INPUT_PLACE_TONE, tone)
-    .replaceAll(INPUT_PLACE_GLOSSARY, glossaryStr)
-    .replaceAll(INPUT_PLACE_FROM, from)
-    .replaceAll(INPUT_PLACE_TO, to)
-    .replaceAll(INPUT_PLACE_FROM_LANG, fromLang)
-    .replaceAll(INPUT_PLACE_TO_LANG, toLang);
+  return fillPromptTemplate(subtitlePrompt || "", {
+    [INPUT_PLACE_TITLE]: title,
+    [INPUT_PLACE_DESCRIPTION]: description,
+    [INPUT_PLACE_SUMMARY]: summary,
+    [INPUT_PLACE_TONE]: tone,
+    [INPUT_PLACE_GLOSSARY]: glossaryStr,
+    [INPUT_PLACE_FROM]: from,
+    [INPUT_PLACE_TO]: to,
+    [INPUT_PLACE_FROM_LANG]: fromLang,
+    [INPUT_PLACE_TO_LANG]: toLang,
+  });
 };
 
 const normalizeSubtitleContext = (text) =>
@@ -284,14 +347,42 @@ const buildSubtitleUserPrompt = ({
   return sections.join("\n\n");
 };
 
+const keepText = (text) => text;
+
+/**
+ * 依 text 的格式選擇 AI 譯文的解碼方式。
+ *
+ * html：整頁翻譯送出的是已跳脫的 HTML，譯文裡的 <i1>…</i1> 是連結、斜體、粗體的佔位標籤，
+ * 之後會寫回 innerHTML 再還原格式。decodeHTMLEntities 取的是 textContent，會剝掉這些標籤，
+ * 也會把 &lt;div&gt; 變成真的標籤，所以 html 一律原樣保留（與串流 JSON 路徑相同）。
+ * text：純文字照舊解碼實體。
+ *
+ * @param {string} textFormat TEXT_FORMAT_TEXT 或 TEXT_FORMAT_HTML
+ * @returns {Function} 譯文解碼函式
+ */
+const getAIResDecoder = (textFormat) =>
+  textFormat === TEXT_FORMAT_HTML ? keepText : decodeHTMLEntities;
+
+// 純文字逐行兜底：<br> 轉回換行再解碼
+const decodePlainLine = (line, decodeText) =>
+  decodeText(line.replace(/<br\s*\/?>/gi, "\n").trim());
+
 /**
  * 强健的大模型翻译结果解析器 (AI Response Robust Parser)。
  * 完美解决大模型在翻译时常混杂的 Markdown、未闭合 JSON、XML、数字列表及无规换行文本的纠错与规避问题。
+ * 這個函式也交給使用者的 resHook 使用（見 custom-api_v2.md），回傳格式與預設的解碼行為不能改。
  * @param {string} raw 大模型返回的原始字符串内容
  * @param {boolean} useBatchFetch 是否为批量翻译模式
+ * @param {string} [textFormat="text"] 原文格式；"html" 時保留佔位標籤與實體、不解碼。
+ *   上游版本的第 3 個參數是 batchProtocol、textFormat 排第 4；本專案沒有 batchProtocol，
+ *   所以 textFormat 接在 useBatchFetch 後面
  * @returns {Array<[string, string]>} 解析后的双元组列表 [译文, 源语言检测结果]
  */
-const parseAIRes = (raw, useBatchFetch = true) => {
+const parseAIRes = (
+  raw,
+  useBatchFetch = true,
+  textFormat = TEXT_FORMAT_TEXT
+) => {
   if (!raw) {
     return [];
   }
@@ -301,6 +392,8 @@ const parseAIRes = (raw, useBatchFetch = true) => {
     return [[raw]];
   }
 
+  const decodeText = getAIResDecoder(textFormat);
+
   // 剥离 Markdown 常用的 ```json...``` 代码块包裹
   let content = stripMarkdownCodeBlock(raw).trim();
 
@@ -308,17 +401,146 @@ const parseAIRes = (raw, useBatchFetch = true) => {
   // 这里不再直接使用 DOMParser 解析 XML，避免浏览器 Trusted Types / DOMPurify
   // 清洗自定义标签后导致非流式路径拿不到 <t> 译文。
   const structuredSegments = parseCompleteTranslationSegments(content, {
-    decodeText: decodeHTMLEntities,
+    decodeText,
   });
   if (structuredSegments.length > 0) {
     return structuredSegments.map((segment) => segment.translation);
   }
 
   // 兜底策略：纯文本按行切割解析
-  return content.split("\n").map((line) => {
-    const text = decodeHTMLEntities(line.replace(/<br\s*\/?>/gi, "\n").trim());
-    return [text, ""];
+  return content
+    .split("\n")
+    .map((line) => [decodePlainLine(line, decodeText), ""]);
+};
+
+// 看起來像 JSON 片段的一行：單獨的 { 或 [、以 {" [{ [" 開頭、只剩收尾括號，
+// 或帶有譯文 JSON 的欄位名（"translations": 、"text": 、"id": 等）
+const JSON_FRAGMENT_LINE =
+  /^\s*(?:[{[]\s*$|\{\s*"|\[\s*[{["]|[}\]][}\],\s]*$)|"(?:translations|translation|text|id|sourceLanguage)"\s*:/;
+
+/**
+ * 模型把整批從 1 開始編號時（id 剛好是 1..N 各一次）改回 0 起算。
+ * 送出的段落 id 是 0..N-1，這組 id 裡的 N 對不到任何段落，0 起算的解讀不成立；
+ * 依位置對應時這種回答本來就對得上，依 id 對應後不處理的話每段都會拿到上一段的譯文。
+ * 只要不是剛好 1..N（漏號、重號）就照模型的 id 對應，因為無法判斷是不是整批位移。
+ *
+ * @param {Array<{id: number, translation: [string, string]}>} segments 結構化解析結果
+ * @param {number} total 這次送出的段落數
+ * @returns {Array<{id: number, translation: [string, string]}>} 調整後的段落
+ */
+const shiftOneBasedSegments = (segments, total) => {
+  if (total < 1 || segments.length !== total) {
+    return segments;
+  }
+  const ids = new Set(segments.map(({ id }) => id));
+  for (let id = 1; id <= total; id++) {
+    if (!ids.has(id)) {
+      return segments;
+    }
+  }
+  return segments.map((segment) => ({ ...segment, id: segment.id - 1 }));
+};
+
+/**
+ * 批次 AI 回覆的內部解析：保留模型回的段落 id，讓譯文依 id 對到段落，而不是依陣列位置。
+ * 模型漏掉或合併某一段時，依位置對應會讓後面的段落拿到下一段的譯文，錯的譯文還會寫進快取；
+ * 依 id 對應時只有漏掉的那段沒有譯文，翻譯器會顯示一般的重試按鈕。
+ * parseAIRes 交給 resHook 使用，要維持 [譯文, 語言] 的舊格式，所以另外寫這個函式。
+ *
+ * 解析不出結構化格式時的純文字兜底：
+ * 1. 任何一行看起來像 JSON 片段就放棄：JSON 被截斷而解析失敗時（前面可能還有一句開場白），
+ *    "translations": [ 這種片段不能當成譯文；
+ * 2. 只有一段時，整份回答就是這段的譯文（多行照樣保留；[1] 這類註腳開頭也不是 JSON）；
+ * 3. 多段時只在非空白行數剛好等於段落數時依行號對應：對不上就無法確定哪一行是哪一段，寧可讓段落重試。
+ *
+ * @param {string} raw 模型回覆的原始文字
+ * @param {boolean} useBatchFetch 是否為批次翻譯
+ * @param {number} total 這次送出的段落數
+ * @param {string} [textFormat="text"] 原文格式；"html" 時保留佔位標籤與實體、不解碼
+ * @returns {Array<{id: number, translation: [string, string]}>} 帶模型 id 的段落
+ */
+const parseAIResSegments = (
+  raw,
+  useBatchFetch = true,
+  total = 0,
+  textFormat = TEXT_FORMAT_TEXT
+) => {
+  if (!raw) {
+    return [];
+  }
+
+  // 非批次只有一段，整份回覆就是譯文
+  if (!useBatchFetch) {
+    return [{ id: 0, translation: [raw] }];
+  }
+
+  const decodeText = getAIResDecoder(textFormat);
+  const content = stripMarkdownCodeBlock(raw).trim();
+  const structuredSegments = parseCompleteTranslationSegments(content, {
+    decodeText,
   });
+  if (structuredSegments.length > 0) {
+    return shiftOneBasedSegments(structuredSegments, total);
+  }
+
+  const lines = content.split("\n").filter((line) => line.trim());
+  if (lines.some((line) => JSON_FRAGMENT_LINE.test(line))) {
+    return [];
+  }
+
+  if (total === 1) {
+    return [{ id: 0, translation: [decodePlainLine(content, decodeText), ""] }];
+  }
+
+  if (lines.length !== total) {
+    return [];
+  }
+
+  return lines.map((line, id) => ({
+    id,
+    translation: [decodePlainLine(line, decodeText), ""],
+  }));
+};
+
+/**
+ * 把批次結果整理成 { id, result }，讓 batchQueue 依 id 交回各段落。
+ *
+ * 接受兩種項目：
+ * - { id, translation }：AI 服務的結構化結果，依模型回的 id 對應；
+ * - [譯文, 語言] 這類舊格式：resHook、自訂介面與 Microsoft、DeepL、Google 2 等非 AI 引擎，
+ *   本來就依位置對應。
+ * 不是整數或超出 [0, total) 的 id 直接丟掉；同一個 id 只留第一次出現的譯文
+ * （batchQueue 只採用第一個結果，第二個照樣送出的話畫面會被換成另一段文字）。
+ *
+ * @param {Array} items parseTransRes 的結果
+ * @param {number} total 這次送出的段落數
+ * @returns {Array<{id: number, result: *}>} 可以直接 yield 的結果
+ */
+export const alignBatchTranslations = (items, total) => {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+
+  const seen = new Set();
+  const aligned = [];
+  items.forEach((item, index) => {
+    const isSegment =
+      item !== null &&
+      typeof item === "object" &&
+      !Array.isArray(item) &&
+      "translation" in item;
+    const id = isSegment ? item.id : index;
+    const result = isSegment ? item.translation : item;
+    if (result === undefined || result === null) {
+      return;
+    }
+    if (!Number.isInteger(id) || id < 0 || id >= total || seen.has(id)) {
+      return;
+    }
+    seen.add(id);
+    aligned.push({ id, result });
+  });
+  return aligned;
 };
 
 /**
@@ -1263,6 +1485,8 @@ export const genTransReq = async ({ reqHook, ...args }) => {
 
 /**
  * 解析翻译接口返回数据
+ * AI 服務回傳 { id, translation }（依模型回的 id 對應段落），resHook 與其他引擎回傳
+ * [譯文, 語言]（依位置對應），兩種都交給 alignBatchTranslations 整理。
  * @param {*} res
  * @param {*} param3
  * @returns
@@ -1282,6 +1506,7 @@ export const parseTransRes = async (
     userMsg,
     apiType,
     useBatchFetch,
+    textFormat = TEXT_FORMAT_TEXT,
   }
 ) => {
   // 执行 response hook
@@ -1377,13 +1602,23 @@ export const parseTransRes = async (
           content: modelMsg.content,
         });
       }
-      return parseAIRes(modelMsg?.content, useBatchFetch);
+      return parseAIResSegments(
+        modelMsg?.content,
+        useBatchFetch,
+        texts?.length,
+        textFormat
+      );
     case OPT_TRANS_GEMINI:
       modelMsg = res?.candidates?.[0]?.content;
       if (history && userMsg && modelMsg) {
         history.add(userMsg, modelMsg);
       }
-      return parseAIRes(geminiText(modelMsg?.parts), useBatchFetch);
+      return parseAIResSegments(
+        geminiText(modelMsg?.parts),
+        useBatchFetch,
+        texts?.length,
+        textFormat
+      );
     case OPT_TRANS_CLAUDE:
       modelMsg = { role: res?.role, content: claudeText(res?.content) };
       if (history && userMsg && modelMsg) {
@@ -1392,7 +1627,12 @@ export const parseTransRes = async (
           content: modelMsg.content,
         });
       }
-      return parseAIRes(claudeText(res?.content), useBatchFetch);
+      return parseAIResSegments(
+        claudeText(res?.content),
+        useBatchFetch,
+        texts?.length,
+        textFormat
+      );
     case OPT_TRANS_CLOUDFLAREAI:
       return [[res?.result?.translated_text]];
     case OPT_TRANS_OLLAMA:
@@ -1411,7 +1651,12 @@ export const parseTransRes = async (
           content: modelMsg.content,
         });
       }
-      return parseAIRes(modelMsg?.content, useBatchFetch);
+      return parseAIResSegments(
+        modelMsg?.content,
+        useBatchFetch,
+        texts?.length,
+        textFormat
+      );
     case OPT_TRANS_CUSTOMIZE:
       if (useBatchFetch) {
         return (res?.translations ?? res)?.map((item) => [item.text, item.src]);
@@ -1548,8 +1793,18 @@ export const handleDict = async ({
         httpTimeout,
         signal,
       })) {
+        let json;
         try {
-          const json = JSON.parse(rawData);
+          json = JSON.parse(rawData);
+        } catch (err) {
+          // 忽略单个 SSE 数据帧解析失败，等待后续帧继续输出。
+          kissLog("dictionary stream: skip non-JSON frame", err);
+          continue;
+        }
+        // 服務商回報錯誤時中止串流，改走非串流，不把半段釋義當成結果
+        throwIfProviderError(json, input, init);
+
+        try {
           const delta = getStreamDelta(json, apiType);
           if (!delta) continue;
 
@@ -1557,8 +1812,8 @@ export const handleDict = async ({
           // 流式模型可能先输出 Markdown 代码围栏，边流式展示边剥离可避免 UI 闪出 ```。
           fullContent = stripMarkdownCodeBlock(fullContent, true);
           onStreamChunk({ markdown: fullContent });
-        } catch {
-          // 忽略单个 SSE 数据帧解析失败，等待后续帧继续输出。
+        } catch (err) {
+          kissLog("dictionary stream: frame handling failed", err);
         }
       }
 
@@ -1609,6 +1864,12 @@ export const handleDict = async ({
 
     const fallbackMarkdown = parseDictRes(fallbackRes, apiType);
     if (!fallbackMarkdown) {
+      await throwIfProviderErrorBody(
+        fallbackRes,
+        fallbackInput,
+        fallbackInit,
+        apiSetting
+      );
       throw new Error("dictionary got empty content");
     }
 
@@ -1632,6 +1893,7 @@ export const handleDict = async ({
 
   const markdown = parseDictRes(res, apiType);
   if (!markdown) {
+    await throwIfProviderErrorBody(res, input, init, apiSetting);
     throw new Error("dictionary got empty content");
   }
 
@@ -1659,6 +1921,7 @@ export async function* handleTranslate(
     usePool,
     docInfo,
     signal,
+    textFormat = TEXT_FORMAT_TEXT,
   }
 ) {
   if (signal?.aborted) return;
@@ -1723,13 +1986,18 @@ export async function* handleTranslate(
       history,
       userMsg,
       ...apiSetting,
+      textFormat,
     });
-    if (!result?.length) {
+    // 依模型回的 id 交回段落；對不上的段落留給 batchQueue 標成失敗，讓使用者重試
+    const aligned = alignBatchTranslations(result, texts.length);
+    if (!aligned.length) {
+      // 回應內容是服務商的錯誤（例如額度用完）時，顯示服務商的說明而不是籠統的訊息
+      await throwIfProviderErrorBody(response, input, init, apiSetting);
       throw new Error("translate got an unexpected result");
     }
 
-    for (let i = 0; i < result.length; i++) {
-      yield { id: i, result: result[i] };
+    for (const item of aligned) {
+      yield item;
     }
   };
 
@@ -1748,6 +2016,7 @@ export async function* handleTranslate(
         httpTimeout,
         signal,
         streamRenderMode: apiSetting.streamRenderMode || "disabled",
+        textFormat,
       });
       return;
     } catch (err) {
@@ -1785,11 +2054,24 @@ async function* handleTranslateStreamInternal(
     httpTimeout,
     signal,
     streamRenderMode,
+    textFormat,
   }
 ) {
   const results = new Array(texts.length).fill(null);
   let fullContent = "";
   const processedIds = new Set();
+
+  // 只收這批範圍內、還沒填過的 id：模型重複輸出同一段時保留第一次的譯文，
+  // 超出範圍的 id 對不到任何段落
+  const isOpenSlot = (id) =>
+    Number.isInteger(id) && id >= 0 && id < texts.length && !results[id];
+  const acceptResult = (id, translation) => {
+    if (!isOpenSlot(id)) {
+      return false;
+    }
+    results[id] = translation;
+    return true;
+  };
 
   const jsonParser = createStreamingJsonParser();
   const realtimeParser =
@@ -1806,8 +2088,17 @@ async function* handleTranslateStreamInternal(
       httpTimeout,
       signal,
     })) {
+      let json;
       try {
-        const json = JSON.parse(rawData);
+        json = JSON.parse(rawData);
+      } catch (err) {
+        kissLog("translate stream: skip non-JSON frame", err);
+        continue;
+      }
+      // 服務商回報錯誤時中止串流，交給外層改走非串流；放在下面的 catch 外面，才不會被吞掉
+      throwIfProviderError(json, input, init);
+
+      try {
         const delta = getStreamDelta(json, apiType);
 
         if (delta) {
@@ -1826,7 +2117,8 @@ async function* handleTranslateStreamInternal(
           if (realtimeParser && streamRenderMode === "realtime") {
             const items = realtimeParser.write(delta);
             for (const { id, partialText, isComplete } of items) {
-              if (!isComplete) {
+              // 已完成的段落不再送中間態，否則重複的 id 會把畫面換成另一段文字
+              if (!isComplete && isOpenSlot(id)) {
                 yield { id, partialText, isComplete: false };
               }
             }
@@ -1842,28 +2134,31 @@ async function* handleTranslateStreamInternal(
                 for (const { id, translation } of jsonParser.write(
                   fullContent
                 )) {
-                  results[id] = translation;
-                  yield { id, result: translation };
+                  if (acceptResult(id, translation)) {
+                    yield { id, result: translation };
+                  }
                 }
               }
             }
           } else if (isJsonFormat) {
             for (const { id, translation } of jsonParser.write(delta)) {
-              results[id] = translation;
-              yield { id, result: translation };
+              if (acceptResult(id, translation)) {
+                yield { id, result: translation };
+              }
             }
           } else {
             for (const { id, translation } of parseStreamingSegments(
               fullContent,
               processedIds
             )) {
-              results[id] = translation;
-              yield { id, result: translation };
+              if (acceptResult(id, translation)) {
+                yield { id, result: translation };
+              }
             }
           }
         }
-      } catch (e) {
-        // 忽略解析错误
+      } catch (err) {
+        kissLog("translate stream: frame handling failed", err);
       }
     }
 
@@ -1876,13 +2171,16 @@ async function* handleTranslateStreamInternal(
   }
 
   // 最终再解析一次，捕获可能遗漏的段落
+  // 依模型回的 id 補齊：照位置補會讓漏掉的段落拿到下一段的譯文，而且會被寫進快取
   const hasEmpty = results.some((r) => !r);
   if (hasEmpty) {
-    const parsed = parseAIRes(fullContent, useBatchFetch);
-    for (let i = 0; i < texts.length && i < parsed.length; i++) {
-      if (!results[i]) {
-        results[i] = parsed[i];
-        yield { id: i, result: results[i] };
+    const parsed = alignBatchTranslations(
+      parseAIResSegments(fullContent, useBatchFetch, texts.length, textFormat),
+      texts.length
+    );
+    for (const { id, result } of parsed) {
+      if (acceptResult(id, result)) {
+        yield { id, result };
       }
     }
   }
@@ -1995,6 +2293,14 @@ export const handleSubtitle = async ({
     return [];
   }
 
+  // 解析不到字幕時，回應內容若是服務商夾帶的錯誤（例如限流），丟出服務商的說明而不是默默回傳空陣列
+  const finishSubtitles = async (subtitles) => {
+    if (!subtitles?.length) {
+      await throwIfProviderErrorBody(res, input, init, apiSetting);
+    }
+    return subtitles;
+  };
+
   switch (apiType) {
     case OPT_TRANS_EPHONEAI:
     case OPT_TRANS_OPENAI:
@@ -2008,7 +2314,9 @@ export const handleSubtitle = async ({
     case OPT_TRANS_GEMINI_2:
     case OPT_TRANS_OPENROUTER:
     case OPT_TRANS_OLLAMA:
-      return parseSTRes(res?.choices?.[0]?.message?.content ?? "", events);
+      return finishSubtitles(
+        parseSTRes(res?.choices?.[0]?.message?.content ?? "", events)
+      );
     case OPT_TRANS_GEMINI: {
       const candidate = res?.candidates?.[0];
       const { thinkingMode, thinkingEffort, model } = apiSetting;
@@ -2049,10 +2357,12 @@ export const handleSubtitle = async ({
           );
         }
       }
-      return parseSTRes(geminiText(candidate?.content?.parts), events);
+      return finishSubtitles(
+        parseSTRes(geminiText(candidate?.content?.parts), events)
+      );
     }
     case OPT_TRANS_CLAUDE:
-      return parseSTRes(claudeText(res?.content), events);
+      return finishSubtitles(parseSTRes(claudeText(res?.content), events));
     case OPT_TRANS_CUSTOMIZE:
       return res;
     default:
@@ -2122,15 +2432,25 @@ async function handleSubtitleStreamInternal(
       throw new DOMException("The operation was aborted.", "AbortError");
     }
 
+    let json;
     try {
-      const json = JSON.parse(rawData);
+      json = JSON.parse(rawData);
+    } catch (err) {
+      // 单个 SSE 分片异常不终止整条字幕流，等待后续分片或最终兜底解析补齐。
+      kissLog("subtitle stream: skip non-JSON frame", err);
+      continue;
+    }
+    // 服務商回報錯誤時中止串流，改走非串流，不把半批字幕當成完整結果
+    throwIfProviderError(json, input, init);
+
+    try {
       const delta = getStreamDelta(json, apiType);
       if (!delta) continue;
 
       fullContent += delta;
       appendSubtitles(parser.write(delta), false);
-    } catch {
-      // 单个 SSE 分片异常不终止整条字幕流，等待后续分片或最终兜底解析补齐。
+    } catch (err) {
+      kissLog("subtitle stream: frame handling failed", err);
     }
   }
 

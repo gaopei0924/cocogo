@@ -18,6 +18,8 @@ jest.mock("../libs/stream", () => ({
   createRealtimeStreamParser: jest.fn(),
   detectStreamFormat: jest.fn(),
   getStreamDelta: jest.fn(),
+  getStreamError: jest.fn(() => ""),
+  createStreamError: jest.fn(() => null),
 }));
 
 import { fetchData, fetchStream } from "../libs/fetch";
@@ -67,6 +69,28 @@ describe("handleDict", () => {
     expect(body.messages[0].content).not.toContain("# Context");
     expect(body.messages[body.messages.length - 1].content).toBe(
       "Explain library in The library closes at six.."
+    );
+  });
+
+  // 所在段落常有價格或程式碼，$$、$& 要原樣送出，段落裡的 {{text}} 也不能再被展開
+  test("keeps $ patterns and placeholders inside the context paragraph", async () => {
+    fetchData.mockResolvedValueOnce({
+      choices: [{ message: { content: "## library" } }],
+    });
+
+    await handleDict({
+      text: "library",
+      from: "English",
+      to: "Traditional Chinese",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: openaiApi,
+      context: "Fees cost $$5 and $& per {{text}}",
+    });
+
+    const body = JSON.parse(fetchData.mock.calls[0][1].body);
+    expect(body.messages[body.messages.length - 1].content).toBe(
+      "Explain library in Fees cost $$5 and $& per {{text}}."
     );
   });
 
