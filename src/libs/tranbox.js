@@ -46,6 +46,11 @@ export class TransboxManager {
       this.#container = document.createElement("div");
       this.#container.id = APP_CONSTS.boxID;
       this.#container.className = "notranslate";
+      // 容器不能佔網頁的版面。它是 body 最後一個區塊，高度雖然是 0，在多欄排版裡仍可能被排到
+      // 新的一欄：Kobo 閱讀器量頁數時連 0 高度的區塊也算，章節最後就多出一頁空白；
+      // body 是 flex／grid 又有 gap 的網頁則會多一格間距。固定在文件原點就不參與排版。
+      // 框內的元件是 position: fixed，按鈕另外掛在 body 底下，都不受這個容器的定位影響。
+      this.#container.style.cssText = "position:absolute;top:0;left:0;";
 
       document.body.appendChild(this.#container);
       this.#shadowContainer = this.#container.attachShadow({ mode: "open" });
