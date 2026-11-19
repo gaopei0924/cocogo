@@ -732,6 +732,99 @@ async def scenario_stale_rules_cache(playwright, opts):
     await env["context"].close()
 
 
+# 分頁排版裡一章的狀態；pageWidth 用來換算段落落在第幾頁
+PAGED_STATE = """(pageWidth) => {
+  const root = document.documentElement;
+  const paragraphs = Array.from(document.querySelectorAll("p"));
+  const next = paragraphs.find((p) => !p.querySelector("cocogo-t"));
+  return {
+    total: paragraphs.length,
+    translated: paragraphs.filter((p) => p.querySelector("cocogo-t")).length,
+    busy: document.querySelectorAll("cocogo-t [aria-busy]").length,
+    nextId: next ? next.id : null,
+    nextPage: next ? Math.floor(next.getBoundingClientRect().left / pageWidth) : null,
+    scroll: [root.scrollLeft, root.scrollTop, document.body.scrollLeft, document.body.scrollTop],
+    neededPages: Math.ceil(root.scrollWidth / pageWidth),
+  };
+}"""
+
+
+async def scenario_paged_layout(playwright, opts):
+    print("10. 仿閱讀器的分頁排版（多欄、量頁數、章節 iframe 不能捲動）")
+    env = await start(playwright, opts, "ok", True)
+    page, worker = env["page"], env["worker"]
+    shells = {
+        "blocks": pages.paged_shell(pages.block_chapter()),
+        "text": pages.paged_shell(pages.text_chapter()),
+    }
+
+    async def serve_shell(route):
+        kind = "text" if route.request.url.endswith("/text") else "blocks"
+        await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=shells[kind])
+
+    await env["context"].route(KOBO_ORIGIN + "/**", serve_shell)
+
+    def chapter():
+        return next(frame for frame in page.frames if frame != page.main_frame)
+
+    async def chapter_eval(expression, arg=None):
+        try:
+            return await chapter().evaluate(expression, arg)
+        except Exception:  # noqa: BLE001  章節換頁中
+            return None
+
+    # A. 每欄一個定高區塊：擴充功能放進章節的容器不能讓閱讀器多量出一頁
+    await page.goto(KOBO_ORIGIN + "/read/blocks")
+    await page.wait_for_function("window.reader && window.reader.ready")
+
+    async def box_ready():
+        return await chapter_eval('!!document.getElementById("cocogo-box")')
+
+    has_box = await until(box_ready, timeout=6)
+    await page.evaluate("window.relayout()")
+    measured = await page.evaluate("window.reader.pages")
+    check(
+        "擴充功能放進章節的容器不佔版面，閱讀器量到的頁數不變",
+        has_box and measured == pages.BLOCK_PAGES,
+        f"container={has_box} pages={measured} expected={pages.BLOCK_PAGES}",
+    )
+
+    # B. 好幾頁長的一章：一頁一頁翻
+    await page.goto(KOBO_ORIGIN + "/read/text")
+    await page.wait_for_function("window.reader && window.reader.ready")
+    await asyncio.sleep(1.5)
+    reader_pages = await page.evaluate("window.reader.pages")
+    await send_action(worker, KOBO_ORIGIN, "toggle_translate")
+
+    async def settled():
+        state = await chapter_eval(PAGED_STATE, pages.PAGE_WIDTH)
+        return state if state and state["translated"] > 0 and state["busy"] == 0 else None
+
+    await until(settled, timeout=10)
+    await asyncio.sleep(1.5)  # 再等一下，確認沒有繼續往後翻
+    state = (await settled()) or (await chapter_eval(PAGED_STATE, pages.PAGE_WIDTH)) or {}
+    check(
+        "只翻目前這一頁附近的段落，不是整章一次送出",
+        0 < state.get("translated", 0) < state.get("total", 0),
+        {key: state.get(key) for key in ("translated", "total")},
+    )
+    check("擴充功能沒有捲動章節文件", state.get("scroll") == [0, 0, 0, 0], state.get("scroll"))
+    print(
+        f"  （資訊）閱讀器量到 {reader_pages} 頁；翻了 {state.get('translated')} 段之後內容需要 "
+        f"{state.get('neededPages')} 頁，閱讀器重新量之前，超出的部分翻不到"
+    )
+
+    next_id = state.get("nextId")
+    await page.evaluate("(n) => window.gotoPage(n)", state.get("nextPage") or 0)
+
+    async def next_translated():
+        return await chapter_eval('(id) => !!document.querySelector("#" + id + " cocogo-t")', next_id)
+
+    check("翻頁後，新出現的段落接著翻", bool(next_id) and await until(next_translated, timeout=10), next_id)
+    check("閱讀器頁面沒有 JS 錯誤", not env["errors"], env["errors"])
+    await env["context"].close()
+
+
 SCENARIOS = {
     "1": scenario_page_translation,
     "2": scenario_skipped_segment,
@@ -742,6 +835,7 @@ SCENARIOS = {
     "7": scenario_kobo_reader,
     "8": scenario_trans_only_while_pending,
     "9": scenario_stale_rules_cache,
+    "10": scenario_paged_layout,
 }
 
 

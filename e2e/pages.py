@@ -4,7 +4,8 @@
 外殼掛在 #root 底下；每一章是 .ReadingOrderView 裡的 div.ReadingItem，內含一個
 sandbox="allow-same-origin allow-scripts" 的 iframe；閱讀器先放進空的 iframe，
 等它載入完再把 src 指到章節內容的 Blob（blob: 網址），EPUB 內文的型別是 application/xhtml+xml。
-它不是真的 Kobo 閱讀器：章節內容是自己寫的，分頁、劃線這些閱讀器功能都沒有。
+它不是真的 Kobo 閱讀器：章節內容是自己寫的，劃線、閱讀位置這些閱讀器功能都沒有。
+分頁另外有一個最小的仿製版（paged_shell），只模擬多欄排版與量頁數。
 """
 
 import json
@@ -71,6 +72,7 @@ window.addChapter = function (n, kind, markup) {{
   var frame = document.createElement("iframe");
   frame.setAttribute("sandbox", "allow-same-origin allow-scripts");
   frame.setAttribute("allow", "autoplay; fullscreen 'none'");
+  frame.setAttribute("data-chapterURL", item.id);
   frame.scrolling = "no";
   frame.style.cssText = "width:600px;height:420px;border:0";
   if (kind === "{SRCDOC}") {{
@@ -87,6 +89,124 @@ window.addChapter = function (n, kind, markup) {{
 {chapters}.forEach(function (markup, index) {{
   window.addChapter(index + 1, "{XHTML}", markup);
 }});
+</script></body></html>"""
+
+
+# ---------------------------------------------------------------------------
+# 仿閱讀器的分頁排版
+# ---------------------------------------------------------------------------
+
+PAGE_WIDTH = 600
+PAGE_HEIGHT = 400
+PAGE_MARGIN = 20
+BLOCK_PAGES = 3
+
+LONG_SENTENCE = (
+    "The rain had not stopped for three days, and the river behind the old mill "
+    "was rising faster than anyone in the village could remember."
+)
+
+
+def _chapter_document(title, body):
+    return (
+        '<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta charset="utf-8"/>'
+        f"<title>{title}</title></head><body>{body}</body></html>"
+    )
+
+
+def block_chapter():
+    """每一欄剛好放一個定高區塊，最後一個區塊的下邊界加上外距超過欄高。
+
+    這樣排版不受字型影響：內文一定是 BLOCK_PAGES 欄；任何接在後面、還留在排版流裡的區塊
+    （就算高度是 0）都會被排到第 BLOCK_PAGES + 1 欄。
+    """
+    block = (
+        f'<div class="block" style="height:{PAGE_HEIGHT - 20}px;margin:0 0 30px;'
+        'break-inside:avoid;overflow:hidden">Fixed block {n}.</div>'
+    )
+    body = "".join(block.replace("{n}", str(n)) for n in range(1, BLOCK_PAGES + 1))
+    return _chapter_document("Blocks", body)
+
+
+def text_chapter(paragraphs=14):
+    """好幾頁長的一章，每段兩句、各包一個 koboSpan。"""
+    body = "<h2>Chapter 1</h2>" + "".join(
+        f'<p id="p{i}"><span class="koboSpan" id="kobo.{i}.1">Paragraph {i}. {LONG_SENTENCE} </span>'
+        f'<span class="koboSpan" id="kobo.{i}.2">{LONG_SENTENCE}</span></p>'
+        for i in range(1, paragraphs + 1)
+    )
+    return _chapter_document("Chapter 1", body)
+
+
+def paged_shell(chapter_markup):
+    """照閱讀器的做法排一章：多欄樣式、量頁數、把 .ReadingItem 的寬度定成「頁數 x 頁寬」。
+
+    樣式與量法是照 Kobo Reader v1.16.2 的程式重寫的最小版本：body 定高定寬加 column-width，
+    內容往右溢出成一欄一欄；頁數取「內容範圍的右邊界」與「範圍內每個方塊的右邊界」兩者較大的，
+    所以高度 0 的區塊也算數。章節 iframe 不能捲動（scrolling="no"），超出量到的寬度就看不到。
+    window.reader.pages 是量到的頁數，window.gotoPage(n) 翻頁，window.relayout() 重新量。
+    """
+    column = PAGE_WIDTH - 2 * PAGE_MARGIN
+    style = (
+        "html{margin:0 !important;padding:0 !important}"
+        "body *{box-sizing:border-box}"
+        f"body{{height:{PAGE_HEIGHT}px !important;width:{column}px !important;"
+        f"margin:0 {PAGE_MARGIN}px !important;padding:0 !important;"
+        f"column-width:{column}px !important;column-gap:{2 * PAGE_MARGIN}px !important;"
+        "column-fill:auto !important;word-wrap:break-word}"
+        f"html *{{max-width:{column}px !important}}"
+    )
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Kobo Reader</title>
+<style>body{{margin:0}}
+.ReadingOrderView{{position:relative;width:{PAGE_WIDTH}px;height:{PAGE_HEIGHT}px;overflow:hidden}}
+.ReadingItem{{position:absolute;top:0;left:0;height:{PAGE_HEIGHT}px}}
+.ReadingItem>iframe{{border:0;width:100%;height:100%}}</style></head><body>
+<div id="root"><div class="ReadingOrderView"></div></div><div id="splash-screen"></div>
+<script>
+window.reader = {{ pages: 0, page: 0, ready: false }};
+(function () {{
+  var item = document.createElement("div");
+  item.id = "chapter1.xhtml";
+  item.classList.add("ReadingItem");
+  document.querySelector(".ReadingOrderView").appendChild(item);
+  var frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-same-origin allow-scripts");
+  frame.setAttribute("data-chapterURL", item.id);
+  frame.scrolling = "no";
+
+  window.relayout = function () {{
+    var doc = frame.contentDocument, range = doc.createRange(), farthest = 0;
+    range.selectNodeContents(doc.body);
+    Array.prototype.forEach.call(range.getClientRects(), function (rect) {{
+      if (rect.right > farthest) farthest = rect.right;
+    }});
+    var pagesOf = function (right) {{ return Math.ceil(Math.round(right * 100) / 100 / {PAGE_WIDTH}); }};
+    window.reader.pages = Math.max(1, pagesOf(range.getBoundingClientRect().right), pagesOf(farthest));
+    item.style.width = window.reader.pages * {PAGE_WIDTH} + "px";
+  }};
+  window.gotoPage = function (n) {{
+    window.reader.page = n;
+    item.style.transform = "translateX(" + -n * {PAGE_WIDTH} + "px)";
+  }};
+
+  var blank = true;
+  frame.onload = function () {{
+    if (blank) {{
+      blank = false;
+      frame.src = URL.createObjectURL(new Blob([{json.dumps(chapter_markup)}], {{ type: "{XHTML}" }}));
+      return;
+    }}
+    frame.onload = null;
+    var doc = frame.contentDocument;
+    var sheet = doc.createElementNS("http://www.w3.org/1999/xhtml", "style");
+    sheet.id = "ur-style";
+    sheet.textContent = {json.dumps(style)};
+    doc.head.appendChild(sheet);
+    window.relayout();
+    window.reader.ready = true;
+  }};
+  item.appendChild(frame);
+}})();
 </script></body></html>"""
 
 
