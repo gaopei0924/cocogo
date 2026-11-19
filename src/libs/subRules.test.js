@@ -230,6 +230,41 @@ describe("withBuiltinRules", () => {
     expect(koboRules[0].selector).toBe("remote-kobo");
   });
 
+  test("清單裡已經有 *.kobo.com（舊版建置留下的快取）時，閱讀器規則插在它前面", () => {
+    // 11/01 的建置把當時的內建規則寫進快取初值，裡面只有 *.kobo.com。
+    // 之後一直沒同步成功就升級的話，快取還是這一份；閱讀器規則補在最後會被它搶先比對到
+    const cached = checkRules([
+      { pattern: "github.com", selector: "h1" },
+      { pattern: KOBO_RULE.pattern, selector: "cached-kobo" },
+      { pattern: "man7.org", ignoreSelector: "pre" },
+    ]);
+    const merged = withBuiltinRules(BASE_URL, cached);
+
+    expect(patternsOf(merged)).toEqual([
+      "github.com",
+      READER_PATTERN,
+      KOBO_RULE.pattern,
+      "man7.org",
+    ]);
+    // 已經在清單裡的那一條不換掉（同 pattern 以遠端為準）
+    expect(findKobo(merged).selector).toBe("cached-kobo");
+  });
+
+  test("清單裡只有閱讀器規則時，*.kobo.com 補在最後", () => {
+    const remote = checkRules([
+      { pattern: READER_PATTERN, selector: "remote-reader" },
+      { pattern: "github.com", selector: "h1" },
+    ]);
+    const merged = withBuiltinRules(BASE_URL, remote);
+
+    expect(patternsOf(merged)).toEqual([
+      READER_PATTERN,
+      "github.com",
+      KOBO_RULE.pattern,
+    ]);
+    expect(merged[0].selector).toBe("remote-reader");
+  });
+
   test("遠端是空陣列時，只補 Cocogo 自己的規則，不補上游規則的本機副本", () => {
     const merged = withBuiltinRules(BASE_URL, []);
     expect(patternsOf(merged)).toEqual(COCOGO_PATTERNS);
@@ -507,6 +542,26 @@ describe("matchRule 讀到補回的 Kobo 規則", () => {
       expect(ignored).not.toContain("header");
     }
   );
+
+  test("舊版建置留下的快取（只有 *.kobo.com）：閱讀器網址仍比對到閱讀器規則", async () => {
+    getSubRules.mockResolvedValue(
+      checkRules(
+        BUILTIN_RULES.filter(({ pattern }) => pattern !== READER_PATTERN)
+      )
+    );
+
+    const rule = await matchRule(READER_HREF, KOBO_SETTING);
+    const ignored = splitSelectors(rule.ignoreSelector);
+
+    expect(rule.pattern).toBe(READER_PATTERN);
+    expect(rule.autoScan).toBe("true");
+    expect(ignored).toContain("#root");
+    expect(ignored).not.toContain("header");
+    // 其他 Kobo 網域照舊比對到 *.kobo.com
+    expect((await matchRule(KOBO_HREF, KOBO_SETTING)).pattern).toBe(
+      KOBO_RULE.pattern
+    );
+  });
 
   test("ON 訂閱時閱讀器規則也會自動翻譯", async () => {
     getSubRules.mockResolvedValue(null);

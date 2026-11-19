@@ -288,6 +288,7 @@ const toRuleList = (rulesMap) =>
 // 遠端訂閱檔沒有的 Cocogo 規則，是三個預設訂閱源（REACT_APP_RULESURL / _ON / _OFF）的退路層：
 //   快取只存遠端下載的原始資料；讀取預設訂閱源時，libs/subRules.js 的 withBuiltinRules
 //   才把這裡的規則補在遠端規則後面，同 pattern 以遠端為準。使用者自己加的訂閱源不補。
+//   這裡的先後順序會被保留（比較專門的排前面），就算清單裡原本只有後面那一條也一樣。
 export const COCOGO_ONLY_RULES = toRuleList(COCOGO_ONLY_RULES_MAP);
 
 // 全部內建規則（上游規則 + Cocogo 規則）：安裝時寫進基本版訂閱的快取初值，
