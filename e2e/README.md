@@ -35,7 +35,7 @@ python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可�
 | 4 | 429 加 `Retry-After` 會等待後翻完；401 不重試轟炸 |
 | 5 | 輸入框翻譯（Alt+I）：密碼欄位不送，文字欄位與 `textarea` 會翻 |
 | 6 | 劃詞翻譯框是具名對話框、按 Esc 關閉；Popup 與英文介面的選項名稱 |
-| 7 | 仿 Kobo 閱讀器：外殼不翻、章節 iframe 會翻，翻頁新增的章節跟著頂層的開關與「僅顯示譯文」 |
+| 7 | 仿 Kobo 閱讀器：外殼不翻、章節 iframe 會翻（`blob:` 網址的 XHTML、HTML 與 `srcdoc` 三種），行內圖片、註腳上標、句子標記都正常，翻頁新增的章節跟著頂層的開關與「僅顯示譯文」 |
 | 8 | 譯文回來前切換「僅顯示譯文」，晚到的段落也跟著目前的顯示方式 |
 
 ## 檔案
@@ -46,6 +46,6 @@ python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可�
 
 ## 限制
 
-- 第 7 組的頁面是照 `src/config/rules.js` 註解裡的假設做的（外殼在 `#root` 底下、章節是 `srcdoc` iframe），只能驗證「假設成立時」的行為，**不能取代用真書在 Kobo 閱讀器上確認**。測試時 `readnow.kobo.com` 的請求都由測試頁回應，不會真的連過去。
+- 第 7 組的頁面是照 2026-11-19 讀到的 Kobo Reader v1.16.2 程式做的（查證紀錄在 `src/config/rules.js`）：外殼在 `#root` 底下，章節是 `.ReadingItem` 裡的沙盒 iframe，內容用 `blob:` 網址載入，型別是 `application/xhtml+xml`。章節內容是自己寫的，閱讀器的分頁、劃線、閱讀位置都沒有模擬，**不能取代用真書在 Kobo 閱讀器上確認**。測試時 `readnow.kobo.com` 的請求都由測試頁回應，不會真的連過去。
 - 瀏覽器的快捷鍵（Alt+Q、Alt+S）由 Chrome 自己處理，測試沒辦法按；改成從背景頁送出同一個指令。
 - 2026-11-19 以 Chrome for Testing 153（`--chrome`）跑過。不帶 `--chrome`、改用 Playwright 內建 Chromium 的那條路徑是照 Playwright 文件寫的，還沒有實際跑過。

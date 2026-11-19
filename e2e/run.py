@@ -473,11 +473,32 @@ async def scenario_input_and_tranbox(playwright, opts):
     await env["context"].close()
 
 
+# 一章的狀態：文件型別、譯文容器數，以及 XML 文件容易出錯的幾段
+CHAPTER_STATE = """() => {
+  const q = (selector) => document.querySelector(selector);
+  return {
+    href: location.href,
+    contentType: document.contentType,
+    lowerTagName: document.body.tagName === "body",
+    wrappers: document.querySelectorAll("cocogo-t").length,
+    busy: document.querySelectorAll("cocogo-t [aria-busy]").length,
+    retries: document.querySelectorAll(".cocogo-retry").length,
+    imageInTranslation: !!q("p.map cocogo-t img"),
+    supInTranslation: !!q("p.note cocogo-t sup"),
+    strayXmlns: document.querySelectorAll("cocogo-t [xmlns]").length,
+    markerCopies: document.querySelectorAll("cocogo-t .koboSpan").length,
+    sameIdCount: document.querySelectorAll('[id="kobo.2.1"]').length,
+    text: document.body.innerText,
+  };
+}"""
+
+
 async def scenario_kobo_reader(playwright, opts):
-    print("7. 仿 Kobo 閱讀器（外殼 #root 加 srcdoc 章節 iframe）")
+    print("7. 仿 Kobo 閱讀器（外殼 #root，章節是 blob: 網址的 XHTML iframe）")
     env = await start(playwright, opts, "ok", True)
     page, worker = env["page"], env["worker"]
     shell = pages.kobo_shell()
+    per_chapter = pages.WRAPPERS_PER_CHAPTER
 
     async def serve_shell(route):
         await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=shell)
@@ -487,55 +508,120 @@ async def scenario_kobo_reader(playwright, opts):
     await page.goto(KOBO_ORIGIN + "/read/book-1")
     await asyncio.sleep(1.5)
 
-    async def counts():
-        top = await page.main_frame.evaluate('document.querySelectorAll("cocogo-t").length')
-        chapters = []
-        for frame in page.frames:
-            if frame != page.main_frame:
-                chapters.append(await frame.evaluate('document.querySelectorAll("cocogo-t").length'))
-        return top, chapters
+    def chapter_frames():
+        return [frame for frame in page.frames if frame != page.main_frame]
 
-    async def expect(name, expected, timeout=10):
+    async def chapter_states():
+        """每一章的狀態；章節正在換頁（about:blank 換成 Blob）時讀不到，回傳 None。"""
+        try:
+            return [await frame.evaluate(CHAPTER_STATE) for frame in chapter_frames()]
+        except Exception:  # noqa: BLE001  換頁中 frame 的執行環境會被換掉
+            return None
+
+    async def counts():
+        states = await chapter_states()
+        if states is None:
+            return None
+        top = await page.main_frame.evaluate('document.querySelectorAll("cocogo-t").length')
+        return top, [state["wrappers"] for state in states]
+
+    async def expect(name, chapters, timeout=10):
+        expected = (0, chapters)
+
         async def probe():
             return (await counts()) == expected
 
         ok = await until(probe, timeout=timeout)
         check(name, ok, f"expected={expected} got={await counts()}")
 
-    async def add_chapter(number):
-        await page.evaluate("([n, html]) => window.addChapter(n, html)", [number, pages.chapter(number)])
+    async def settled_states(timeout=10):
+        """等每一章的譯文都寫完（沒有載入中的容器）再回傳狀態。"""
 
-    await expect("載入後不自動翻譯", (0, [0, 0]), timeout=2)
+        async def probe():
+            states = await chapter_states()
+            return states if states and all(state["busy"] == 0 for state in states) else None
+
+        return (await until(probe, timeout=timeout)) or (await chapter_states()) or []
+
+    async def add_chapter(number, kind):
+        await page.evaluate(
+            "([n, kind, markup]) => window.addChapter(n, kind, markup)",
+            [number, kind, pages.chapter(number)],
+        )
+
+    await expect("載入後不自動翻譯", [0, 0], timeout=4)
+    states = await chapter_states() or []
+    check(
+        "章節是 blob: 網址的 XML 文件（tagName 小寫）",
+        len(states) == 2
+        and all(
+            state["href"].startswith("blob:" + KOBO_ORIGIN)
+            and state["contentType"] == pages.XHTML
+            and state["lowerTagName"]
+            for state in states
+        ),
+        [(state["href"][:30], state["contentType"]) for state in states],
+    )
+
     await send_action(worker, KOBO_ORIGIN, "toggle_translate")
-    await expect("開啟後：外殼不翻，兩章內文（含 header 標題與 div 段落）都翻", (0, [3, 3]))
-    await add_chapter(3)
-    await expect("翻頁新增的第 3 章自動跟著翻", (0, [3, 3, 3]))
+    await expect("開啟後：外殼不翻，兩章內文（含 header 標題與 div 段落）都翻", [per_chapter] * 2)
+    first = ((await settled_states()) or [{}])[0]
+    check(
+        "XHTML 章節：帶行內圖片的段落有譯文，圖片留在譯文裡，沒有重試圖示",
+        first.get("imageInTranslation") and first.get("retries") == 0,
+        {key: first.get(key) for key in ("imageInTranslation", "retries")},
+    )
+    check(
+        "XHTML 章節：註腳編號的上標留在譯文裡，沒有多帶 xmlns 屬性",
+        first.get("supInTranslation") and first.get("strayXmlns") == 0,
+        {key: first.get(key) for key in ("supInTranslation", "strayXmlns")},
+    )
+    sent = [text for entry in mock("/__log") for text in (entry.get("texts") or [])]
+    plain = "It was the best of times in chapter 1, and the city was wide awake."
+    check(
+        "句子標記（span.koboSpan）不換成占位標籤，整段當一般文字送出",
+        plain in sent,
+        [text for text in sent if "best of times in chapter 1" in text],
+    )
+    check(
+        "譯文裡沒有句子標記的複本，文件裡的 id 不重複",
+        first.get("markerCopies") == 0 and first.get("sameIdCount") == 1,
+        {key: first.get(key) for key in ("markerCopies", "sameIdCount")},
+    )
+
+    await add_chapter(3, pages.XHTML)
+    await expect("翻頁新增的第 3 章自動跟著翻", [per_chapter] * 3)
     await send_action(worker, KOBO_ORIGIN, "toggle_translate")
-    await expect("關閉後所有章節還原", (0, [0, 0, 0]))
-    await add_chapter(4)
+    await expect("關閉後所有章節還原", [0] * 3)
+    await add_chapter(4, pages.HTML)
     await asyncio.sleep(2.5)  # 留時間給新章節啟動；它不該開始翻譯
-    await expect("關閉狀態下新增的第 4 章維持原文", (0, [0, 0, 0, 0]), timeout=1)
+    await expect("關閉狀態下新增的第 4 章（HTML 的 Blob）維持原文", [0] * 4, timeout=1)
     await send_action(worker, KOBO_ORIGIN, "toggle_translate")
-    await expect("再開啟：四章都翻", (0, [3, 3, 3, 3]))
+    await expect("再開啟：四章都翻", [per_chapter] * 4)
 
     await send_action(worker, KOBO_ORIGIN, "toggle_translate_only")
     await asyncio.sleep(1.5)
-    await add_chapter(5)
+    await add_chapter(5, pages.SRCDOC)
 
     async def only_translations():
-        bodies = [
-            await frame.evaluate("document.body.innerText")
-            for frame in page.frames
-            if frame != page.main_frame
-        ]
-        ok = len(bodies) == 5 and all(
+        states = await chapter_states()
+        if not states or len(states) != 5:
+            return None
+        bodies = [state["text"] for state in states]
+        ok = all(
             "譯：" in body and "It was the best" not in body.replace("譯：It was the best", "")
             for body in bodies
         )
         return bodies if ok else None
 
     bodies = await until(only_translations, timeout=10)
-    check("僅顯示譯文：新增的第 5 章也只顯示譯文", bool(bodies))
+    check("僅顯示譯文：新增的第 5 章（srcdoc）也只顯示譯文", bool(bodies))
+    states = await settled_states()
+    check(
+        "五章都沒有重試圖示",
+        len(states) == 5 and all(state["retries"] == 0 for state in states),
+        [state["retries"] for state in states],
+    )
     check("閱讀器頁面沒有 JS 錯誤", not env["errors"], env["errors"])
     await env["context"].close()
 

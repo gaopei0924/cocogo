@@ -3,7 +3,7 @@
  * @description 決定 frame 比對規則與黑名單時使用的網址。
  *
  * srcdoc / about:blank / blob: 的 frame 自己的網址比對不到任何網址規則
- * （例如 Kobo 閱讀器的章節 iframe 是 about:srcdoc），所以改用嵌入它的頁面網址：
+ * （例如 Kobo 閱讀器的章節 iframe 是 blob: 網址），所以改用嵌入它的頁面網址：
  * 書的內文才會套到 Kobo 規則與使用者存的個人規則，黑名單網站裡的 srcdoc / blank frame 也不再啟動。
  *
  * 這是刻意的行為：每個網站的規則（含個人規則的 injectJs / injectCss）
