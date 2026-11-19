@@ -1001,13 +1001,14 @@ describe("Apis form layout", () => {
       await openMoreActions(view.container);
       const copyItem = getMenuItem("copy_api");
       expect(copyItem.getAttribute("aria-disabled")).toBe("true");
-
-      await clickMenuItem("copy_api");
-      expect(view.copyApi).not.toHaveBeenCalled();
-      // 其他操作照常可用
+      // 其他操作照常可用。要在點擊之前看：點了任何一項選單就開始關閉，
+      // 關閉動畫一結束項目就不在頁面上了（機器忙的時候這個測試因此偶爾失敗）
       expect(getMenuItem("delete").getAttribute("aria-disabled")).not.toBe(
         "true"
       );
+
+      await clickMenuItem("copy_api");
+      expect(view.copyApi).not.toHaveBeenCalled();
 
       view.unmount();
     }
