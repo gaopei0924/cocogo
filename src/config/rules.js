@@ -253,8 +253,18 @@ const COCOGO_ONLY_RULES_MAP = {
   //   之前照第三方資料（castreader.com 的說明頁）寫成 srcdoc iframe，v1.16.2 載入章節的主程式裡沒有
   //   srcdoc。GitHub rudolfolah/kobo-reader-extension 用的 `.ReadingItem iframe[data-chapterurl]`
   //   則和程式對得上。
-  // ⚠️ 還沒用真書確認：章節文件實際的型別與內容；雙語對照把章節撐長之後，章節結尾翻不翻得到。
-  //   照上面的量法，重新排版之前翻不到（e2e 第 10 組在仿製的排版上重現得出來），真書上還沒試過。
+  // 再查證（2026-11-30，頁面標題變成「Kobo Reader v1.17.0」，一樣沒有登入、沒有開書）：
+  //   - 上面的結構沒變：章節 iframe 仍是 sandbox="allow-same-origin allow-scripts"，無障礙模式以外都設
+  //     scrolling="no"；多欄樣式是 body 定寬加 column-width，column-gap 是兩倍邊界，所以
+  //     column-width + column-gap 就是頁寬。量頁數取 body 內容範圍每個方塊的右邊界減掉 body 左緣。
+  //   - 頂層視窗的 resize 會重新排版，尺寸沒變也一樣：100ms 防抖後送出 app/windowResize，EPub 元件更新
+  //     size 狀態，副作用呼叫 updatePageSpread → forceSinglePageMode → bookView.relayout()，
+  //     200ms 後每個已載入的章節重設樣式、重新量頁數（已載入的不會重新載入），再跳回原本的閱讀位置。
+  //     垂直捲動模式例外：forceSinglePageMode 直接拒絕，尺寸沒變就不會重排。
+  //   所以譯文把章節撐長（或關掉翻譯讓它變短）之後，由章節 frame 對外殼送 resize 請它重排
+  //   （libs/hostRelayout.js，網站名單是下面的 HOST_RELAYOUT_ORIGINS）。
+  // ⚠️ 還沒用真書確認：章節文件實際的型別與內容；送 resize 之後真書的章節結尾翻不翻得到、畫面會不會閃、
+  //   閱讀位置與劃線有沒有跑掉。e2e 第 10 組在照程式重寫的仿製排版上確認得到。
   //   若章節文件裡也有 id="root" 的元素，內文會被整段忽略。
   "https://readnow.kobo.com/": {
     keepSelector: `code, cite, a:has(code)`,
@@ -303,3 +313,8 @@ export const COCOGO_ONLY_RULES = toRuleList(COCOGO_ONLY_RULES_MAP);
 // 建置時也輸出成 kiss-translator-rules.json（見 src/rules.js）。
 // 上游規則的 pattern 遠端都有，第一次同步後就以遠端為準，改這裡不會生效。
 export const BUILTIN_RULES = [...toRuleList(RULES_MAP), ...COCOGO_ONLY_RULES];
+
+// 章節 iframe 被譯文撐長（或縮短）之後，要請閱讀器重新排版的網站來源（見 libs/hostRelayout.js）。
+// 只列查證過「對頂層視窗送 resize 就會重新量頁數」的閱讀器（查證紀錄在上面的 Kobo 規則）。
+// 比對的是嵌入章節 iframe 的頁面來源，完全相同才算，不走規則的萬用字元比對。
+export const HOST_RELAYOUT_ORIGINS = ["https://readnow.kobo.com"];

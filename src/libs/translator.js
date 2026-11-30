@@ -44,6 +44,7 @@ import { isTrustedEvent } from "./trustedEvent";
 import { tryDetectLang } from "./detect";
 import { trustedTypesHelper } from "./trustedTypes";
 import { setElementHtml } from "./xmlDocument";
+import { createHostRelayout } from "./hostRelayout";
 import { injectJs, INJECTOR } from "../injectors";
 import { injectInternalCss } from "./injector";
 import { isExt } from "./client";
@@ -400,6 +401,8 @@ export class Translator {
   #io; // IntersectionObserver
   #mo; // MutationObserver
   #dmm; // DebounceMouseMover
+  // Kobo 等閱讀器的章節 iframe：譯文讓頁數對不上時請閱讀器重排（見 libs/hostRelayout.js），其他頁面是 null
+  #hostRelayout = null;
 
   #rescanQueue = new Set(); // “脏容器”队列
   #isQueueProcessing = false; // 队列处理状态标志
@@ -468,13 +471,18 @@ export class Translator {
     }
   }
 
-  // 包装执行 DOM 修改的回调函数，并在前后自动完成视口滚动稳定保护
-  #withViewportAnchor(callback) {
+  // 包装执行 DOM 修改的回调函数，并在前后自动完成视口滚动稳定保护。
+  // 寫入或移除譯文都經過這裡，所以也在這裡通知章節 iframe 的版面監看（見 libs/hostRelayout.js）；
+  // temporary 是懸停時暫時顯示原文這類馬上會還原的變動，不請閱讀器重排
+  #withViewportAnchor(callback, { temporary = false } = {}) {
     const anchor = this.#captureViewportAnchor();
     try {
       return callback();
     } finally {
       this.#restoreViewportAnchor(anchor);
+      if (!temporary) {
+        this.#hostRelayout?.schedule();
+      }
     }
   }
 
@@ -876,6 +884,10 @@ export class Translator {
     this.#io = this.#createIntersectionObserver();
     this.#mo = this.#createMutationObserver();
     this.#dmm = this.#createDebounceMouseMover();
+    // 還在載入中的譯文（aria-busy）先不量，等這一頁的譯文都回來再請閱讀器重排
+    this.#hostRelayout = createHostRelayout({
+      busySelector: `${this.#translationTagName} [aria-busy="true"]`,
+    });
 
     this.#windowMessageHandler = this.#handleWindowMessage.bind(this);
     this.#debouncedFindShadowRoot = debounce(
@@ -3361,15 +3373,18 @@ overflow-wrap: anywhere !important;`;
 
   #showOriginalTemporarily(wrapper, data) {
     const { nodes } = data;
-    this.#withViewportAnchor(() => {
-      this.#restoreOriginal(wrapper, nodes);
-      const inner = wrapper.querySelector(
-        `:scope > .${Translator.KISS_CLASS.inner}`
-      );
-      if (inner) inner.style.display = "none";
-      const br = wrapper.querySelector(":scope > br");
-      if (br) br.hidden = true;
-    });
+    this.#withViewportAnchor(
+      () => {
+        this.#restoreOriginal(wrapper, nodes);
+        const inner = wrapper.querySelector(
+          `:scope > .${Translator.KISS_CLASS.inner}`
+        );
+        if (inner) inner.style.display = "none";
+        const br = wrapper.querySelector(":scope > br");
+        if (br) br.hidden = true;
+      },
+      { temporary: true }
+    );
     this.#transOnlyRevertTarget = wrapper;
   }
 
@@ -3377,13 +3392,16 @@ overflow-wrap: anywhere !important;`;
     const data = this.#translationNodes.get(wrapper);
     if (!data) return;
     const { nodes } = data;
-    this.#withViewportAnchor(() => {
-      this.#removeNodes(nodes, wrapper);
-      const inner = wrapper.querySelector(
-        `:scope > .${Translator.KISS_CLASS.inner}`
-      );
-      if (inner) inner.style.display = "";
-    });
+    this.#withViewportAnchor(
+      () => {
+        this.#removeNodes(nodes, wrapper);
+        const inner = wrapper.querySelector(
+          `:scope > .${Translator.KISS_CLASS.inner}`
+        );
+        if (inner) inner.style.display = "";
+      },
+      { temporary: true }
+    );
     this.#transOnlyRevertTarget = null;
   }
 
@@ -3580,6 +3598,8 @@ overflow-wrap: anywhere !important;`;
     this.#disableMouseHover();
     this.#disableTransOnlyRevert();
     this.#removeInjector();
+    // 停止後不再回頭請閱讀器重排（restart 會建新的 Translator，由它自己的監看接手）
+    this.#hostRelayout?.stop();
     this.#isInitialized = false;
   }
 
