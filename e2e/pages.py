@@ -64,6 +64,9 @@ def kobo_shell():
 <div class="ReadingOrderView"></div>
 </div><div id="splash-screen"></div>
 <script>
+// 這裡的章節不是多欄分頁，擴充功能不該請外殼重排（見 src/libs/hostRelayout.js）
+window.resizeEvents = 0;
+window.addEventListener("resize", function () {{ window.resizeEvents += 1; }});
 window.addChapter = function (n, kind, markup) {{
   var item = document.createElement("div");
   item.id = "chapter" + n + ".xhtml";
@@ -138,13 +141,18 @@ def text_chapter(paragraphs=14):
     return _chapter_document("Chapter 1", body)
 
 
-def paged_shell(chapter_markup):
+def paged_shell(chapter_markup, relayout_on_resize=True):
     """照閱讀器的做法排一章：多欄樣式、量頁數、把 .ReadingItem 的寬度定成「頁數 x 頁寬」。
 
-    樣式與量法是照 Kobo Reader v1.16.2 的程式重寫的最小版本：body 定高定寬加 column-width，
-    內容往右溢出成一欄一欄；頁數取「內容範圍的右邊界」與「範圍內每個方塊的右邊界」兩者較大的，
-    所以高度 0 的區塊也算數。章節 iframe 不能捲動（scrolling="no"），超出量到的寬度就看不到。
+    樣式與量法是照 Kobo Reader v1.16.2 的程式重寫的最小版本（2026-11-30 對過 v1.17.0，沒有變）：
+    body 定高定寬加 column-width，內容往右溢出成一欄一欄；頁數取範圍內每個方塊的右邊界減掉
+    body 左緣，所以高度 0 的區塊也算數。章節 iframe 不能捲動（scrolling="no"），超出量到的寬度就看不到。
     window.reader.pages 是量到的頁數，window.gotoPage(n) 翻頁，window.relayout() 重新量。
+
+    relayout_on_resize 照 v1.17.0：頂層視窗的 resize（尺寸沒變也算）經 100ms 防抖、再 200ms 防抖後
+    重新量頁數，停在原本那一頁。設成 False 就是不理會 resize 的閱讀器。
+    window.reader.resizeEvents 是收到幾次 resize，relayouts 是因此重排幾次，
+    pendingRelayout 是還有沒有排好、還沒執行的重排。
     """
     column = PAGE_WIDTH - 2 * PAGE_MARGIN
     style = (
@@ -163,7 +171,7 @@ def paged_shell(chapter_markup):
 .ReadingItem>iframe{{border:0;width:100%;height:100%}}</style></head><body>
 <div id="root"><div class="ReadingOrderView"></div></div><div id="splash-screen"></div>
 <script>
-window.reader = {{ pages: 0, page: 0, ready: false }};
+window.reader = {{ pages: 0, page: 0, ready: false, resizeEvents: 0, relayouts: 0, pendingRelayout: false }};
 (function () {{
   var item = document.createElement("div");
   item.id = "chapter1.xhtml";
@@ -175,19 +183,38 @@ window.reader = {{ pages: 0, page: 0, ready: false }};
   frame.scrolling = "no";
 
   window.relayout = function () {{
-    var doc = frame.contentDocument, range = doc.createRange(), farthest = 0;
+    var doc = frame.contentDocument, range = doc.createRange();
     range.selectNodeContents(doc.body);
+    var left = doc.body.getBoundingClientRect().left, farthest = left;
     Array.prototype.forEach.call(range.getClientRects(), function (rect) {{
       if (rect.right > farthest) farthest = rect.right;
     }});
-    var pagesOf = function (right) {{ return Math.ceil(Math.round(right * 100) / 100 / {PAGE_WIDTH}); }};
-    window.reader.pages = Math.max(1, pagesOf(range.getBoundingClientRect().right), pagesOf(farthest));
+    var extent = Math.round((farthest - left) * 100) / 100;
+    window.reader.pages = Math.max(1, Math.ceil(extent / {PAGE_WIDTH}));
     item.style.width = window.reader.pages * {PAGE_WIDTH} + "px";
   }};
   window.gotoPage = function (n) {{
     window.reader.page = n;
     item.style.transform = "translateX(" + -n * {PAGE_WIDTH} + "px)";
   }};
+
+  // v1.17.0：resize → 100ms 防抖（app/windowResize）→ relayout() → 200ms 防抖 → 重新量、回到原本的位置
+  var resizeTimer = null, relayoutTimer = null;
+  window.addEventListener("resize", function () {{
+    window.reader.resizeEvents += 1;
+    if (!{json.dumps(relayout_on_resize)} || !window.reader.ready) return;
+    window.reader.pendingRelayout = true;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {{
+      clearTimeout(relayoutTimer);
+      relayoutTimer = setTimeout(function () {{
+        window.relayout();
+        window.gotoPage(window.reader.page);
+        window.reader.relayouts += 1;
+        window.reader.pendingRelayout = false;
+      }}, 200);
+    }}, 100);
+  }});
 
   var blank = true;
   frame.onload = function () {{
