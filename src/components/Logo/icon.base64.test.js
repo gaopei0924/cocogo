@@ -1,6 +1,6 @@
 import { FAVICON_BASE64 } from "./icon.base64";
 import { buildBrandMarkSvg } from "./brandMarkSvg";
-import { BRAND_MARK } from "../../libs/svg";
+import { BRAND_MARK, brandMarkViewBox } from "../../libs/svg";
 
 const SVG_PREFIX = "data:image/svg+xml;base64,";
 
@@ -23,23 +23,42 @@ describe("buildBrandMarkSvg", () => {
   const parse = (svg) =>
     new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
 
-  test("draws the BRAND_MARK geometry in the active brand colour", () => {
+  test("draws the parrot (head, face, eye, beak) in the active colours", () => {
     const svg = parse(buildBrandMarkSvg());
-    const [background, lineTop, lineBottom] = [...svg.querySelectorAll("rect")];
+    const [head, face, beak] = [...svg.querySelectorAll("path")];
+    const eye = svg.querySelector("circle");
 
-    expect(svg.getAttribute("viewBox")).toBe(BRAND_MARK.viewBox);
-    expect(background.getAttribute("fill")).toBe(BRAND_MARK.colorActive);
-    expect(background.getAttribute("rx")).toBe(String(BRAND_MARK.background.rx));
-    expect(lineTop.getAttribute("width")).toBe(String(BRAND_MARK.lineTop.width));
-    expect(lineBottom.getAttribute("fill-opacity")).toBe(
-      String(BRAND_MARK.lineBottomOpacity)
+    expect(svg.getAttribute("viewBox")).toBe(brandMarkViewBox(0.96));
+    expect(head.getAttribute("d")).toBe(BRAND_MARK.head);
+    expect(head.getAttribute("fill")).toBe(BRAND_MARK.colors.active.head);
+    expect(face.getAttribute("fill")).toBe(BRAND_MARK.colors.active.face);
+    expect(beak.getAttribute("d")).toBe(BRAND_MARK.beak);
+    expect(beak.getAttribute("fill")).toBe(BRAND_MARK.colors.active.beak);
+    expect(eye.getAttribute("r")).toBe(String(BRAND_MARK.eye.r));
+    expect(eye.getAttribute("fill")).toBe(BRAND_MARK.colors.active.eye);
+  });
+
+  test("paints the beak last so it sits on top of the face", () => {
+    const svg = parse(buildBrandMarkSvg());
+    const order = [...svg.children].map((el) =>
+      el.tagName === "circle" ? "eye" : el.getAttribute("d")
     );
+    expect(order).toEqual([
+      BRAND_MARK.head,
+      BRAND_MARK.face,
+      "eye",
+      BRAND_MARK.beak,
+    ]);
   });
 
   test("can draw the idle (grey) variant", () => {
     const svg = parse(buildBrandMarkSvg({ active: false }));
-    expect(svg.querySelector("rect").getAttribute("fill")).toBe(
-      BRAND_MARK.colorIdle
+    expect(svg.querySelector("path").getAttribute("fill")).toBe(
+      BRAND_MARK.colors.idle.head
     );
+  });
+
+  test("is plain ASCII so btoa can encode it", () => {
+    expect(/^[\x20-\x7e]*$/.test(buildBrandMarkSvg())).toBe(true);
   });
 });

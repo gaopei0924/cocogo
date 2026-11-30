@@ -2,6 +2,13 @@
 
 Cocogo 是 [KISS Translator](https://github.com/fishjar/kiss-translator)（作者 Gabe，GPL-3.0）的修改版。最上方是 Cocogo 自己的修改，由新到舊排列；每次修改都在最上方新增一個 `## ` 段落（release workflow 啟用後，會拿第一個 `## ` 段落當 GitHub Release 的說明）。下方保留上游原專案的變更紀錄，內容未經改動。
 
+## Cocogo 上架準備（進行中）
+
+分支 `feat/webstore-release`（從 `fix/kobo-relayout` 分出來），準備上架 Chrome 線上應用程式商店。版本號仍是 2.0.28。
+
+- 新標誌：鸚鵡頭。2026-11-30 用 Higgsfield 產生四個方向、八張候選，選定 GPT Image 2.6 畫的這一張（候選稿在專案根目錄的 `上架資料/logo-候選-20261130/`）。青藍的頭與頭頂羽毛、白色臉、深色眼睛、橘色的嘴，頭和嘴圍成 Cocogo 的「C」。工具列圖示沒在翻譯時是灰色鸚鵡、翻譯中是彩色；擴充功能頁與商店用的 128 圖示照商店規格，鸚鵡只佔中央 96x96、四周留 16px 透明；設定頁的分頁圖示、Popup、劃詞翻譯框、YouTube 字幕按鈕也一起換。網頁上選字後出現的翻譯按鈕改成白色圓底上的鸚鵡，在深色、淺色網頁上都看得清楚。
+- 標誌的路徑只有一份（`src/config/brandMark.json`），介面裡的標誌與工具列 PNG 都從它產生。`gen-icons.mjs` 改用新的零依賴向量光柵器（`src/scripts/iconRaster.js`，支援標誌用到的 SVG 路徑），`node src/scripts/gen-icons.mjs public` 直接更新 `public/` 裡的圖示；Jest 會檢查 `public/` 的圖示和標誌一致，改了標誌忘了重新產生會失敗。
+
 ## Cocogo 2026-11-30 Kobo 章節結尾
 
 分支 `fix/kobo-relayout`（從 `fix/kobo-followups` 分出來），版本號仍是 2.0.28。

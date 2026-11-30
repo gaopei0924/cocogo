@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { isMobile } from "../../libs/mobile";
-import { BRAND_MARK } from "../../libs/svg";
+import { brandMarkShapes, brandMarkViewBox } from "../../libs/svg";
 import { newI18n } from "../../config/i18n";
 import { isTrustedEvent } from "../../libs/trustedEvent";
 
@@ -12,10 +12,21 @@ const LABEL_KEY = "translate_selected_text";
 // 按鈕的可讀名稱；缺字時由 newI18n 依序退回繁中、英文。直接讀字典，不經過設定 Hook（這顆按鈕不在 SettingProvider 裡）
 const getLabel = (uiLang) => newI18n(uiLang)(LABEL_KEY);
 
-// 圓角比例跟品牌標記一致，鍵盤焦點環才會貼著圖示外形
-const BTN_RADIUS = Math.round(
-  (BRAND_MARK.background.rx / BRAND_MARK.background.width) * BTN_SIZE
-);
+// 按鈕是圓形：白底加淡灰外框，品牌標記（鸚鵡）放在中間。鸚鵡的臉是白的，
+// 直接放在白色網頁上會像破了一個洞；圓底讓它在任何網頁底色上都看得清楚，也看得出是按鈕。
+// 圓角取一半，鍵盤焦點環才會貼著圓形
+const BTN_RADIUS = Math.round(BTN_SIZE / 2);
+// 鸚鵡佔按鈕邊長的七成，四周留給圓底
+const MARK_VIEWBOX = brandMarkViewBox(0.7);
+const [VIEW_X, VIEW_Y, VIEW_SIDE] = MARK_VIEWBOX.split(" ").map(Number);
+const BADGE = Object.freeze({
+  cx: VIEW_X + VIEW_SIDE / 2,
+  cy: VIEW_Y + VIEW_SIDE / 2,
+  // 外框約 1px（24px 按鈕），畫在圓的內側才不會被 viewBox 切掉
+  strokeWidth: VIEW_SIDE / 24,
+  r: VIEW_SIDE / 2 - VIEW_SIDE / 48,
+});
+const MARK_SHAPES = brandMarkShapes(true);
 
 const ACTIVATION_KEYS = Object.freeze(["Enter", " "]);
 // 懸停觸發模式下，指標要在按鈕上停留這麼久才翻譯（毫秒）。
@@ -176,19 +187,23 @@ export default function TranBtn({
         xmlns="http://www.w3.org/2000/svg"
         width={String(BTN_SIZE)}
         height={String(BTN_SIZE)}
-        viewBox={BRAND_MARK.viewBox}
+        viewBox={MARK_VIEWBOX}
         version="1.1"
         aria-hidden="true"
         focusable="false"
         style={{ display: "block", width: BTN_SIZE, height: BTN_SIZE }}
       >
-        <rect {...BRAND_MARK.background} fill={BRAND_MARK.colorActive} />
-        <rect {...BRAND_MARK.lineTop} fill={BRAND_MARK.lineColor} />
-        <rect
-          {...BRAND_MARK.lineBottom}
-          fill={BRAND_MARK.lineColor}
-          fillOpacity={BRAND_MARK.lineBottomOpacity}
+        <circle
+          cx={BADGE.cx}
+          cy={BADGE.cy}
+          r={BADGE.r}
+          fill="#FFFFFF"
+          stroke="#CBD5E1"
+          strokeWidth={BADGE.strokeWidth}
         />
+        {MARK_SHAPES.map(({ tag: Shape, attrs }) => (
+          <Shape key={attrs.d || "eye"} {...attrs} />
+        ))}
       </svg>
     </div>
   );

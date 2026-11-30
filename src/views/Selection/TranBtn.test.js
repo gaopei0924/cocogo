@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import TranBtn from "./TranBtn";
+import { BRAND_MARK } from "../../libs/svg";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -83,6 +84,24 @@ describe("劃詞翻譯按鈕", () => {
     // 用行內樣式鎖住尺寸，避免宿主網頁的 svg { width: … } 撐大或壓扁
     expect(svg.style.width).toBe("24px");
     expect(svg.style.height).toBe("24px");
+    act(() => root.unmount());
+  });
+
+  test("圖示是白色圓底上的彩色鸚鵡，焦點環跟著圓形", () => {
+    const { button, root } = renderBtn();
+    const svg = button.querySelector("svg");
+    const [badge, eye] = [...svg.querySelectorAll("circle")];
+    const paths = [...svg.querySelectorAll("path")];
+    // 白色圓底最先畫，在鸚鵡下面
+    expect(svg.firstElementChild).toBe(badge);
+    expect(badge.getAttribute("fill")).toBe("#FFFFFF");
+    expect(paths.map((path) => path.getAttribute("fill"))).toEqual([
+      BRAND_MARK.colors.active.head,
+      BRAND_MARK.colors.active.face,
+      BRAND_MARK.colors.active.beak,
+    ]);
+    expect(eye.getAttribute("fill")).toBe(BRAND_MARK.colors.active.eye);
+    expect(button.style.borderRadius).toBe("12px");
     act(() => root.unmount());
   });
 

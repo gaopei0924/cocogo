@@ -1,6 +1,7 @@
 /**
  * 各种 UI 动画和图标的 SVG 静态模板
  */
+import BRAND_MARK_DATA from "../config/brandMark.json";
 
 // 内部辅助函数：在特定的 XML 命名空间中创建 SVG 元素并设置属性
 function createSVGElement(tag, attributes) {
@@ -131,46 +132,72 @@ export function createRetrySVG() {
 }
 
 /**
- * Cocogo 品牌标记的几何定义 —— **单一事实来源**。
+ * Cocogo 品牌標記（鸚鵡頭）的幾何與配色 —— **單一事實來源**。
  *
- * 造型：圆角方块 + 两条横线（上长下短）= 原文一行、译文一行。
- * 比例与 public/images/logo*.png 完全一致（产生器见 src/scripts/gen-icons.mjs）。
+ * 造型：2026-11-30 用 Higgsfield（GPT Image 2.6，SVG 輸出）產生的鸚鵡頭：
+ * 青藍的頭與頭頂羽毛、白色臉、深色眼睛、橘色的嘴；頭和嘴圍成 Cocogo 的「C」。
+ * 候選稿與原始 SVG 在專案根目錄的 上架資料/logo-候選-20261130/。
+ * 路徑放在 config/brandMark.json，工具列 PNG 的產生器（scripts/gen-icons.mjs）讀同一份；
+ * 座標是原圖的 1024 方格，鸚鵡佔 bounds 那一塊。
  *
- * ⚠️ 任何需要绘制品牌标记的地方都必须引用此处，不要再复制一份路径资料。
- *    上游原本在 libs/svg.js 与 views/Selection/TranBtn.js 各硬编码了一份，
- *    导致换品牌时漏改其中一份。
+ * - colors.active：翻譯中（品牌青藍 #0891B2，與 hooks/Theme.js 同色票）
+ * - colors.idle：停用中（石板灰，嘴巴用中灰，免得和白臉糊成一塊）
+ *
+ * ⚠️ 任何需要繪製品牌標記的地方都必須引用此處，不要再複製一份路徑資料。
+ *    上游原本在 libs/svg.js 與 views/Selection/TranBtn.js 各硬編碼了一份，
+ *    導致換品牌時漏改其中一份。
  */
-export const BRAND_MARK = {
-  viewBox: "0 0 32 32",
-  // 背景圆角方块（色彩依启用状态切换）
-  background: { x: 0, y: 0, width: 32, height: 32, rx: 8.26 },
-  // 上线（原文）：较长、全不透明
-  lineTop: { x: 7.03, y: 10.2, width: 18.64, height: 3.8, rx: 1.9 },
-  // 下线（译文）：较短、略降透明度，让译文在视觉上次于原文
-  lineBottom: { x: 7.03, y: 18.29, width: 12.66, height: 3.8, rx: 1.9 },
-  lineBottomOpacity: 0.78,
-  // 与 hooks/Theme.js 及 PNG 图标同一组色票
-  colorActive: "#0891B2", // 翻译启用中：品牌青蓝
-  colorIdle: "#64748B", // 停用中：石板灰
-  lineColor: "#FFFFFF",
-};
+export const BRAND_MARK = BRAND_MARK_DATA;
+
+/**
+ * 以鸚鵡為中心的正方形 viewBox，讓鸚鵡較長的一邊佔邊長的 fill 比例。
+ * @param {number} [fill] 0～1，1 是貼齊邊緣
+ * @returns {string}
+ */
+export function brandMarkViewBox(fill = 1) {
+  const { x, y, width, height } = BRAND_MARK.bounds;
+  const side = Math.max(width, height) / fill;
+  return [x + width / 2 - side / 2, y + height / 2 - side / 2, side, side]
+    .map((n) => String(Math.round(n * 100) / 100))
+    .join(" ");
+}
+
+/**
+ * 鸚鵡的四個形狀，依繪製順序（後面的蓋在前面）：頭、臉、眼睛、嘴。
+ * @param {boolean} [active] 翻譯中用彩色，停用用灰色
+ * @returns {Array<{tag: "path"|"circle", attrs: Object<string, string>}>}
+ */
+export function brandMarkShapes(active = true) {
+  const colors = active ? BRAND_MARK.colors.active : BRAND_MARK.colors.idle;
+  const { cx, cy, r } = BRAND_MARK.eye;
+  return [
+    { tag: "path", attrs: { d: BRAND_MARK.head, fill: colors.head } },
+    { tag: "path", attrs: { d: BRAND_MARK.face, fill: colors.face } },
+    {
+      tag: "circle",
+      attrs: { cx: String(cx), cy: String(cy), r: String(r), fill: colors.eye },
+    },
+    { tag: "path", attrs: { d: BRAND_MARK.beak, fill: colors.beak } },
+  ];
+}
 
 /**
  * 动态创建 Cocogo 品牌标记 SVG 元素节点。
  *
  * 几何一律取自 BRAND_MARK，不在此处写死数值。
+ * 預設 viewBox 讓鸚鵡佔八成，四周留白（YouTube 字幕按鈕裡和其他播放器按鈕的大小一致）。
  *
  * @param {Object} [options]
  * @param {string} [options.width] - 宽度
  * @param {string} [options.height] - 高度
  * @param {string} [options.viewBox] - viewBox
- * @param {boolean} [options.isSelected] - 翻译是否启用（启用为品牌青蓝，停用为石板灰）
+ * @param {boolean} [options.isSelected] - 翻译是否启用（启用为彩色，停用为灰色）
  * @returns {SVGElement}
  */
 export function createLogoSVG({
   width = "24",
   height = "24",
-  viewBox = "-5 -5 40 40",
+  viewBox = brandMarkViewBox(0.8),
   isSelected = false,
 } = {}) {
   const svg = createSVGElement("svg", {
@@ -181,28 +208,9 @@ export function createLogoSVG({
     version: "1.1",
   });
 
-  const rect = (spec, extra) =>
-    createSVGElement("rect", {
-      x: String(spec.x),
-      y: String(spec.y),
-      width: String(spec.width),
-      height: String(spec.height),
-      rx: String(spec.rx),
-      ...extra,
-    });
-
-  svg.appendChild(
-    rect(BRAND_MARK.background, {
-      fill: isSelected ? BRAND_MARK.colorActive : BRAND_MARK.colorIdle,
-    })
-  );
-  svg.appendChild(rect(BRAND_MARK.lineTop, { fill: BRAND_MARK.lineColor }));
-  svg.appendChild(
-    rect(BRAND_MARK.lineBottom, {
-      fill: BRAND_MARK.lineColor,
-      "fill-opacity": String(BRAND_MARK.lineBottomOpacity),
-    })
-  );
+  brandMarkShapes(isSelected).forEach(({ tag, attrs }) => {
+    svg.appendChild(createSVGElement(tag, attrs));
+  });
 
   return svg;
 }
