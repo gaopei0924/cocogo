@@ -5,7 +5,7 @@
   "version": "2.1.0",
   "default_locale": "en",
   "author": "Cocogo",
-  "homepage_url": "https://github.com/gaopei0924/cocogo-rules",
+  "homepage_url": "https://github.com/gaopei0924/cocogo",
   "browser_specific_settings": {
     "gecko": {
       "id": "cocogo@cocogo.app"

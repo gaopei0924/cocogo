@@ -24,6 +24,7 @@ Cocogo 是 [KISS Translator](https://github.com/fishjar/kiss-translator)（作�
 - 新增 `e2e/store_screenshots.py`：載入實際建置、用模擬翻譯服務，產生商店用的 1280×800 截圖與 440×280 小型宣傳圖（示範內容是公版書與自己寫的文章，掛在 `.example` 網域）。
 - 資安加強：拿掉「停用 CSP 名單」（會移除網站自己的 CSP 安全標頭；原本是讓規則注入 JS，規則程式碼已不執行），舊版留下的網路規則每次啟動與更新時清掉，匯入檔帶的名單直接丟掉。網頁讀得到的兩個檔案（`injector-shadowroot.js`、`injector-subtitle.js`）改用 `use_dynamic_url`，網站不能再拿固定的擴充功能網址偵測有沒有裝 Cocogo。Bing 字典查詢不再附 bing.com 的 Cookie（查過的字不會跟你的 Microsoft 帳號連在一起），單字也改成編碼後才放進網址。網頁內的 Cocogo 面板請背景頁開設定頁時，只能開固定的分頁。
 - 體驗改善：Popup 與 Cocogo 面板在「尚未設定金鑰」的提示旁多一個「填入金鑰」按鈕，直接打開設定頁的 API 設定。選字翻譯框的高度預設跟著內容（新安裝），短句不再配一大片空白。Popup、Cocogo 面板與翻譯框的語言選單，選好的值只顯示短名稱（「繁體中文」），不會被截成「繁體中文 - Tr…」。英文介面用字：Basic Settings、API Settings、Rule Settings、Style Settings、Sync Settings、Settings、Translation Service、Plain Text Translation。
+- 主程式庫 `gaopei0924/cocogo` 上架時轉為公開：首頁連結（manifest 的 `homepage_url`、設定頁與 Popup 標題的連結、「關於」頁讀不到說明時的連結）改指主程式庫；API 設定頁「自訂服務」的範例說明改連主程式庫的 `custom-api_v2.md`（原本連到 cocogo-rules，那裡沒有這個檔案，點了是 404）。
 
 ## Cocogo 2026-11-30 Kobo 章節結尾
 

@@ -1664,7 +1664,7 @@ export default function Apis() {
           <br />
           {i18n("about_api_3")}
           <Link
-            href="https://github.com/gaopei0924/cocogo-rules/blob/main/custom-api_v2.md"
+            href="https://github.com/gaopei0924/cocogo/blob/dev/custom-api_v2.md"
             target="_blank"
           >
             {i18n("goto_custom_api_example")}
