@@ -280,9 +280,39 @@ export const DEFAULT_SETTING = {
   rootMargin: 500, // 滚动翻译机制触发时，段落距离屏幕视口边界的触发高度 (px)
   customStyles: DEFAULT_CUSTOM_STYLES, // 用于个性化译文表现的自定义 CSS 样式规则列表
   // 選用的服務（OpenAI、Claude、DeepL…）還沒填金鑰時，是否改用免金鑰的 Google 翻譯。
-  // 預設開啟讓新安裝開箱就能翻；輸入框翻譯一律不備援，見 libs/inputTranslate.js
+  // 預設開啟讓新安裝開箱就能翻；輸入框翻譯一律不備援，見 libs/inputTranslate.js。
+  // 實際生效還要使用者同意使用第三方服務（thirdPartyConsent，見 isKeyFallbackActive）
   fallbackOnMissingKey: true,
+  // 是否同意使用「使用者沒有選的第三方服務」：Google 翻譯備援、Bing／有道／漢典字典、
+  // 有道／百度輸入建議、字幕查字。還沒決定（"unset"）前一律暫停，設定頁會先問一次。
+  thirdPartyConsent: "unset",
 };
+
+// thirdPartyConsent 的三種值
+export const THIRD_PARTY_CONSENT_UNSET = "unset";
+export const THIRD_PARTY_CONSENT_GRANTED = "granted";
+export const THIRD_PARTY_CONSENT_DENIED = "denied";
+
+/**
+ * 使用者是否同意使用他沒有選的第三方服務（Google 翻譯備援、字典、輸入建議、字幕查字）。
+ * Chrome 線上應用程式商店要求：把使用者的資料送給他沒有選的對象之前，要先清楚告知並取得同意，
+ * 只寫在商店頁不算數。所以只有明確同意（"granted"）才算，沒有這個欄位的舊設定也還沒同意。
+ *
+ * @param {{thirdPartyConsent?: string}|null|undefined} setting 全域設定
+ * @returns {boolean}
+ */
+export const hasThirdPartyConsent = (setting) =>
+  setting?.thirdPartyConsent === THIRD_PARTY_CONSENT_GRANTED;
+
+/**
+ * 還沒問過使用者（設定頁要跳出說明、Popup 要提示）。同意或拒絕過都不算。
+ *
+ * @param {{thirdPartyConsent?: string}|null|undefined} setting 全域設定
+ * @returns {boolean}
+ */
+export const isThirdPartyConsentPending = (setting) =>
+  setting?.thirdPartyConsent !== THIRD_PARTY_CONSENT_GRANTED &&
+  setting?.thirdPartyConsent !== THIRD_PARTY_CONSENT_DENIED;
 
 /**
  * 是否允許「沒有金鑰時改用 Google 翻譯」。
@@ -294,3 +324,13 @@ export const DEFAULT_SETTING = {
  */
 export const isKeyFallbackEnabled = (setting) =>
   setting?.fallbackOnMissingKey !== false;
+
+/**
+ * 這一次翻譯真的會改用 Google 嗎：開關打開，而且使用者同意使用第三方服務。
+ * 送翻譯的地方都用這個；設定頁的開關本身顯示的是使用者的選擇（isKeyFallbackEnabled）。
+ *
+ * @param {{fallbackOnMissingKey?: boolean, thirdPartyConsent?: string}|null|undefined} setting 全域設定
+ * @returns {boolean}
+ */
+export const isKeyFallbackActive = (setting) =>
+  isKeyFallbackEnabled(setting) && hasThirdPartyConsent(setting);

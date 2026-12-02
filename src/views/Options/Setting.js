@@ -40,6 +40,7 @@ import { tryClearCaches } from "../../libs/cache";
 import SettingBackup from "./SettingBackup";
 import NetworkListField, { cspListHelperText } from "./NetworkListField";
 import KeyFallbackSwitch from "./KeyFallbackSwitch";
+import ThirdPartyConsentSwitch from "./ThirdPartyConsentSwitch";
 import ValidationInput from "../../hooks/ValidationInput";
 
 /**
@@ -407,7 +408,10 @@ export default function Settings() {
           </Grid>
         </Box>
 
-        {/* 沒填 API 金鑰時是否改用 Google 翻譯（關閉後文字不會改送 Google） */}
+        {/* 是否使用第三方服務（Google 翻譯備援、字典、輸入建議、字幕查字）；第一次打開設定頁時會先問 */}
+        <ThirdPartyConsentSwitch />
+
+        {/* 沒填 API 金鑰時是否改用 Google 翻譯（關閉後文字不會改送 Google；還要同意使用第三方服務才會生效） */}
         <KeyFallbackSwitch />
 
         {/* 翻译跳过语言：遇到选中的目标语言时跳过自动网页翻译 */}

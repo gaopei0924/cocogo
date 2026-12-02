@@ -3,7 +3,7 @@
     "message": "Cocogo"
   },
   "app_description": {
-    "message": "Bilingual reading, line by line: original above, translation below — so you can finally finish a book in its original language."
+    "message": "Read web pages and e-books line by line: original above, translation below. Also translates selected text and YouTube™ subtitles."
   },
   "translate_selection": {
     "message": "Translate \"%s\""
@@ -12,21 +12,21 @@
     "message": "Toggle Translation"
   },
   "toggle_translate_only": {
-    "message": "Show translation only"
+    "message": "Show Translation Only"
   },
   "toggle_style": {
     "message": "Toggle Styles"
   },
   "open_options": {
-    "message": "Open Setting"
+    "message": "Open Settings"
   },
   "open_tranbox": {
-    "message": "Open Popup Box"
+    "message": "Open Translation Box"
   },
   "open_separate_window": {
-    "message": "Open Independent Window"
+    "message": "Open Translation Box in New Window"
   },
   "toggle_tranbox": {
-    "message": "Toggle Translation Box"
+    "message": "Toggle Selection Translation"
   }
 }

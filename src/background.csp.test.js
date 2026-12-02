@@ -61,6 +61,8 @@ jest.mock("./libs/cache", () => ({
   tryClearCaches: jest.fn(),
   getHttpCache: jest.fn(),
   putHttpCache: jest.fn(),
+  // 啟動與更新時清掉過期快取（libs/cache.js）
+  pruneExpiredHttpCache: jest.fn(() => Promise.resolve(0)),
 }));
 jest.mock("./libs/msg", () => ({
   sendTabMsg: jest.fn(),

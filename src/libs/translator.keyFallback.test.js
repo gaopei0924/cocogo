@@ -2,7 +2,8 @@
  * Translator 送給 apiTranslate 的 fallbackOnMissingKey 必須跟著基本設定的開關。
  *
  * 背景：選用的服務沒填金鑰時，apiTranslate 預設改用免金鑰的 Google 翻譯。使用者關掉開關後，
- * 整頁、懸停翻譯與規則腳本的 KT.apiTranslate 都不能再把文字送給 Google。
+ * 整頁與懸停翻譯都不能再把文字送給 Google。規則腳本（injectJs 的 KT.apiTranslate、
+ * transStartHook）2026-12 起已不會執行（Sval 已移除），這裡只確認它們確實沒有作用。
  */
 jest.mock("../apis", () => ({ apiTranslate: jest.fn() }));
 jest.mock("./msg", () => ({ sendBgMsg: jest.fn() }));
@@ -41,6 +42,8 @@ const createTranslator = (rule = {}, setting = {}) =>
       rootMargin: 0,
       mouseHoverSetting: {},
       customStyles: [],
+      // 這裡測的是開關本身，預設已同意使用第三方服務；沒同意的情況另外測
+      thirdPartyConsent: "granted",
       transApis: [
         { ...DEFAULT_API_LIST.find((api) => api.apiType === "OpenAI") },
       ],
@@ -92,6 +95,25 @@ describe("Translator key fallback switch", () => {
     expect(args.fallbackOnMissingKey).toBe(expected);
   });
 
+  test.each([
+    ["not decided yet", "unset"],
+    ["declined", "denied"],
+  ])(
+    "never falls back to Google when third-party consent is %s",
+    async (_, consent) => {
+      document.body.innerHTML = '<main id="root"><p>Consent page</p></main>';
+
+      createTranslator(
+        {},
+        { fallbackOnMissingKey: true, thirdPartyConsent: consent }
+      );
+      await flushAsync();
+
+      const args = callFor(({ text }) => text.includes("Consent page"));
+      expect(args.fallbackOnMissingKey).toBe(false);
+    }
+  );
+
   test("a transStartHook cannot turn the fallback back on", async () => {
     document.body.innerHTML = '<main id="root"><p>Hook page</p></main>';
 
@@ -107,7 +129,7 @@ describe("Translator key fallback switch", () => {
     expect(args.fallbackOnMissingKey).toBe(false);
   });
 
-  test("KT.apiTranslate cannot turn the fallback back on", async () => {
+  test("a rule script cannot send anything at all (injectJs no longer runs)", async () => {
     document.body.innerHTML = '<main id="root"><p>Hello</p></main>';
 
     const translator = createTranslator(
@@ -121,21 +143,6 @@ describe("Translator key fallback switch", () => {
     translator.enable();
     await flushAsync();
 
-    const args = callFor(({ text }) => text === "script probe");
-    expect(args.fallbackOnMissingKey).toBe(false);
-  });
-
-  test("KT.apiTranslate falls back by default", async () => {
-    document.body.innerHTML = '<main id="root"><p>Hello</p></main>';
-
-    const translator = createTranslator({
-      transOpen: "false",
-      injectJs: "KT.apiTranslate({ text: 'script default' });",
-    });
-    translator.enable();
-    await flushAsync();
-
-    const args = callFor(({ text }) => text === "script default");
-    expect(args.fallbackOnMissingKey).toBe(true);
+    expect(callFor(({ text }) => text === "script probe")).toBeUndefined();
   });
 });

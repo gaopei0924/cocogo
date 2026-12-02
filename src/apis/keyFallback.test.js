@@ -140,13 +140,27 @@ describe("needsKeyFallback", () => {
     ).toBe(true);
   });
 
-  test.each([
-    ["a custom header", { customHeader: '{"x-api-key":"abc"}' }],
-    ["a request hook", { reqHook: "async (args) => args.req" }],
-  ])("respects %s that may carry credentials", (_, update) => {
+  test("respects a custom header that may carry credentials", () => {
     expect(
-      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: "", ...update }))
+      needsKeyFallback(
+        builtin(OPT_TRANS_OPENAI, {
+          key: "",
+          customHeader: '{"x-api-key":"abc"}',
+        })
+      )
     ).toBe(false);
+  });
+
+  // 請求 hook 2026-12 起不再執行（Sval 已移除），留在舊設定裡也帶不上金鑰
+  test("a request hook left in an old setting no longer counts as credentials", () => {
+    expect(
+      needsKeyFallback(
+        builtin(OPT_TRANS_OPENAI, {
+          key: "",
+          reqHook: "async (args) => args.req",
+        })
+      )
+    ).toBe(true);
   });
 
   test("ignores a missing setting", () => {

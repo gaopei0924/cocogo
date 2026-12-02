@@ -57,9 +57,6 @@ importers:
       react-scripts:
         specifier: 5.0.1
         version: 5.0.1(@babel/plugin-syntax-flow@7.27.1(@babel/core@7.28.5))(@babel/plugin-transform-react-jsx@7.27.1(@babel/core@7.28.5))(@types/babel__core@7.20.5)(eslint@8.57.1)(react@18.3.1)(type-fest@0.21.3)(typescript@4.9.5)
-      sval:
-        specifier: ^0.5.2
-        version: 0.5.9
       webdav:
         specifier: ^5.11.0
         version: 5.11.0
@@ -5708,9 +5705,6 @@ packages:
   supports-preserve-symlinks-flag@1.0.0:
     resolution: {integrity: sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w==}
     engines: {node: '>= 0.4'}
-
-  sval@0.5.9:
-    resolution: {integrity: sha512-YU8nBIiPcjzcQFS2jQHmVUdTMB3g7RRgm/Whaza2dE/zTqQc6r/aM2wlEadOdHjkHf5QbS41iIqU+53XRDMpwQ==}
 
   svg-parser@2.0.4:
     resolution: {integrity: sha512-e4hG1hRwoOdRb37cIMSgzNsxyzKfayW6VOflrwvR+/bzrkyxY/31WkbgnQpgtrNp1SdpJvpUAGTa/ZoiPNDuRQ==}
@@ -13100,10 +13094,6 @@ snapshots:
       supports-color: 7.2.0
 
   supports-preserve-symlinks-flag@1.0.0: {}
-
-  sval@0.5.9:
-    dependencies:
-      acorn: 8.15.0
 
   svg-parser@2.0.4: {}
 

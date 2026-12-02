@@ -19,6 +19,10 @@ jest.mock("../../config", () => ({
   OPT_TRANS_GOOGLE: "Google",
   OPT_TRANS_GOOGLE_2: "Google2",
   isKeyFallbackEnabled: (setting) => setting?.fallbackOnMissingKey !== false,
+  // 真的 isKeyFallbackActive：開關打開而且同意使用第三方服務（見 config/setting.js）
+  isKeyFallbackActive: (setting) =>
+    setting?.fallbackOnMissingKey !== false &&
+    setting?.thirdPartyConsent === "granted",
   // apis/keyFallback.js 用真的判斷：OpenAI 需要金鑰，沒填就會改用 Google 2
   DEFAULT_API_LIST: [],
   DEFAULT_API_SETTING: {
@@ -166,11 +170,14 @@ function renderTranCont(props = {}) {
   return { container, root };
 }
 
+// 這些測試沿用「使用者已同意使用第三方服務」，Google 備援照開關決定；沒同意的情況另外測
+const CONSENTED = { thirdPartyConsent: "granted" };
+
 describe("TranCont", () => {
   beforeEach(() => {
     apiTranslate.mockReset();
     document.body.innerHTML = "";
-    mockSetting = {};
+    mockSetting = { ...CONSENTED };
   });
 
   test("renders streaming chunks before the final translation", async () => {
@@ -278,9 +285,7 @@ describe("TranCont", () => {
     });
     await flushEffects();
 
-    expect(getResultText(container)).toBe(
-      "First\n\nSecond\nThird"
-    );
+    expect(getResultText(container)).toBe("First\n\nSecond\nThird");
 
     act(() => {
       root.unmount();
@@ -292,9 +297,7 @@ describe("TranCont", () => {
 
     const first = renderTranCont({ text: "First\n\nSecond" });
     await flushEffects();
-    expect(getResultText(first.container)).toBe(
-      "First\n\nSecond"
-    );
+    expect(getResultText(first.container)).toBe("First\n\nSecond");
     act(() => {
       first.root.unmount();
     });
@@ -302,9 +305,7 @@ describe("TranCont", () => {
     apiTranslate.mockResolvedValueOnce({ trText: "Use \\n in code" });
     const second = renderTranCont({ text: "Use a newline escape in code" });
     await flushEffects();
-    expect(getResultText(second.container)).toBe(
-      "Use \\n in code"
-    );
+    expect(getResultText(second.container)).toBe("Use \\n in code");
     act(() => {
       second.root.unmount();
     });
@@ -582,20 +583,23 @@ describe("TranCont", () => {
   test.each([
     ["一般模式", false],
     ["精簡模式", true],
-  ])("%s的譯文區塊帶有標記，劃詞流程才能略過在譯文裡的選字", async (_, simpleStyle) => {
-    apiTranslate.mockResolvedValueOnce({ trText: "譯文" });
+  ])(
+    "%s的譯文區塊帶有標記，劃詞流程才能略過在譯文裡的選字",
+    async (_, simpleStyle) => {
+      apiTranslate.mockResolvedValueOnce({ trText: "譯文" });
 
-    const { container, root } = renderTranCont({ simpleStyle });
-    await flushEffects();
+      const { container, root } = renderTranCont({ simpleStyle });
+      await flushEffects();
 
-    expect(getResultBlock(container).hasAttribute(TRANBOX_RESULT_ATTR)).toBe(
-      true
-    );
+      expect(getResultBlock(container).hasAttribute(TRANBOX_RESULT_ATTR)).toBe(
+        true
+      );
 
-    act(() => {
-      root.unmount();
-    });
-  });
+      act(() => {
+        root.unmount();
+      });
+    }
+  );
 
   /**
    * 模擬串流先送出部分譯文、接著連線中斷的情況。
@@ -683,7 +687,7 @@ describe("TranCont key fallback", () => {
   beforeEach(() => {
     apiTranslate.mockReset();
     document.body.innerHTML = "";
-    mockSetting = {};
+    mockSetting = { ...CONSENTED };
   });
 
   test("names Google while the text is on its way there", async () => {
@@ -788,7 +792,7 @@ describe("TranCont key fallback", () => {
     await flushEffects();
     expect(container.textContent).toContain(GOOGLE_LABEL);
 
-    mockSetting = { fallbackOnMissingKey: false };
+    mockSetting = { ...CONSENTED, fallbackOnMissingKey: false };
     apiTranslate.mockRejectedValueOnce(new Error("401 missing key"));
     rerender(root, keylessApiSetting);
     await flushEffects();
@@ -823,9 +827,16 @@ describe("TranCont key fallback", () => {
   });
 
   test.each([
-    ["an old setting without the switch", {}, true],
-    ["the switch on", { fallbackOnMissingKey: true }, true],
-    ["the switch off", { fallbackOnMissingKey: false }, false],
+    ["an old setting without the switch", { ...CONSENTED }, true],
+    ["the switch on", { ...CONSENTED, fallbackOnMissingKey: true }, true],
+    ["the switch off", { ...CONSENTED, fallbackOnMissingKey: false }, false],
+    // 還沒同意（或拒絕）使用第三方服務：開關開著也不改用 Google
+    ["the switch on but no consent yet", { fallbackOnMissingKey: true }, false],
+    [
+      "the switch on but consent declined",
+      { fallbackOnMissingKey: true, thirdPartyConsent: "denied" },
+      false,
+    ],
   ])(
     "passes the user's choice to apiTranslate with %s",
     async (_, setting, expected) => {

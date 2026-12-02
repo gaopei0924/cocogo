@@ -32,6 +32,7 @@ import {
   SYNC_FILE_PREFIX,
   findPromptBySlug,
   resolveApiPromptList,
+  hasThirdPartyConsent,
 } from "../../config";
 
 function resolveAiDictApiSetting({
@@ -90,11 +91,14 @@ function FavAccordion({
   const { enDict, enSug, aiDictApiSlug, aiDictPromptSlug, fromLang, toLang } =
     tranboxSetting || DEFAULT_TRANBOX_SETTING;
   const i18n = useI18n();
+  // Bing／有道字典、漢典與輸入建議是第三方服務：使用者同意後才查（見 config/setting.js）
+  const { setting } = useSetting();
+  const allowLookups = hasThirdPartyConsent(setting);
   const [dictTab, setDictTab] = useState("default");
   const isWord = useMemo(() => isValidWord(word), [word]);
   const isChineseChar = useMemo(() => isSingleChineseChar(word), [word]);
   const defaultDictAvailable =
-    (isWord && OPT_DICT_MAP.has(enDict)) || isChineseChar;
+    allowLookups && ((isWord && OPT_DICT_MAP.has(enDict)) || isChineseChar);
   const aiDictApiSetting = useMemo(
     () =>
       resolveAiDictApiSetting({
@@ -216,7 +220,7 @@ function FavAccordion({
                 )}
               </Box>
             )}
-            <SugCont text={word} enSug={enSug} />
+            {allowLookups && <SugCont text={word} enSug={enSug} />}
           </Stack>
         )}
       </AccordionDetails>

@@ -30,6 +30,8 @@ jest.mock("react-router-dom", () => ({
 
 jest.mock("./Navigator", () => () => null);
 jest.mock("./Header", () => () => null);
+// 第三方服務的說明視窗另外在 ThirdPartyConsent.test.js 測
+jest.mock("./ThirdPartyConsentDialog", () => () => null);
 
 const VERSION_URL = "https://example.com/cocogo/version.txt";
 const RELEASES_URL = "https://example.com/cocogo/releases";

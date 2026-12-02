@@ -39,7 +39,9 @@ import { getDocInfo } from "../libs/docInfo";
 import {
   adaptFallbackParams,
   adaptFallbackResult,
+  createMissingApiKeyError,
   markKeyFallbackResult,
+  needsKeyFallback,
   resolveKeyFallbackSetting,
 } from "./keyFallback";
 import { TEXT_FORMAT_TEXT, TEXT_FORMATS } from "./textFormat";
@@ -784,6 +786,11 @@ export const apiTranslate = async ({
   }
 
   const { apiSetting = DEFAULT_API_SETTING } = params;
+  // 🔒 需要金鑰卻沒填、又不准改用 Google：送出前就停下，文字不離開電腦
+  //    （以前會照樣送到選用的服務、再被拒絕，見 createMissingApiKeyError）
+  if (!fallbackOnMissingKey && needsKeyFallback(apiSetting)) {
+    throw createMissingApiKeyError(apiSetting);
+  }
   const fallbackSetting = fallbackOnMissingKey
     ? resolveKeyFallbackSetting(apiSetting)
     : apiSetting;

@@ -770,21 +770,23 @@ describe("apiTranslate without an API key", () => {
   });
 
   // 設定頁的「測試」按鈕要測的是使用者選的服務本身，不能被備援掩蓋
-  test("can opt out so an API test reports the missing key", async () => {
-    addTask.mockResolvedValueOnce(["譯文", ""]);
-
-    await apiTranslate({
+  // 關掉改用 Google 的開關時，沒有金鑰就在送出前停下，文字不送到任何地方（2026-12；
+  // 以前會照樣送到選用的服務、再被拒絕）。設定頁的測試按鈕也因此直接顯示「沒有金鑰」
+  test("refuses to send anything when opted out and the key is missing", async () => {
+    const error = await apiTranslate({
       text: "hello",
       fromLang: "en",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi(),
       useCache: false,
       fallbackOnMissingKey: false,
-    });
+    }).catch((err) => err);
 
-    const [queueKey] = getBatchQueue.mock.calls[0];
-    expect(queueKey.startsWith("openai_keyless_")).toBe(true);
-    expect(addTask.mock.calls[0][1].apiSetting.apiType).toBe(OPT_TRANS_OPENAI);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe("MissingApiKeyError");
+    expect(error.apiName).toBeTruthy();
+    expect(getBatchQueue).not.toHaveBeenCalled();
+    expect(addTask).not.toHaveBeenCalled();
   });
 
   // 整頁翻譯送的是已序列化的 HTML，不能再跳脫一次，也不能把譯文的實體解碼，
@@ -907,17 +909,18 @@ describe("apiTranslate without an API key", () => {
       apiSetting: keylessOpenAi({ key: "sk-test" }),
       useCache: false,
     });
-    const optedOut = await apiTranslate({
+    addTask.mockResolvedValueOnce(["譯文", ""]);
+    const optedOutWithKey = await apiTranslate({
       text: "hello",
       fromLang: "en",
       toLang: "zh-TW",
-      apiSetting: keylessOpenAi(),
+      apiSetting: keylessOpenAi({ key: "sk-test" }),
       useCache: false,
       fallbackOnMissingKey: false,
     });
 
     expect(withKey).not.toHaveProperty("keyFallback");
-    expect(optedOut).not.toHaveProperty("keyFallback");
+    expect(optedOutWithKey).not.toHaveProperty("keyFallback");
   });
 
   test("keeps using a service that has a key", async () => {

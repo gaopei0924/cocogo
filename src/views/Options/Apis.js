@@ -53,7 +53,6 @@ import { FILL_COLUMN_SX, FILL_ITEM_SX } from "./fillViewport";
 import {
   OPT_TRANS_DEEPLX,
   // OPT_TRANS_OLLAMA,
-  OPT_TRANS_CUSTOMIZE,
   OPT_TRANS_EPHONEAI,
   OPT_TRANS_BUILTINAI,
   OPT_TRANS_GOOGLE,
@@ -151,6 +150,9 @@ const API_ICON_FILES = {
 const UNAVAILABLE_NOTICE_KEYS = {
   [OPT_TRANS_TENCENT]: "engine_unavailable_tencent",
   [OPT_TRANS_OPENCODEGO]: "engine_unavailable_opencodego",
+  [OPT_TRANS_MICROSOFT]: "engine_unavailable_microsoft",
+  [OPT_TRANS_DEEPLFREE]: "engine_unavailable_unofficial",
+  [OPT_TRANS_GOOGLE]: "engine_unavailable_unofficial",
 };
 
 const isUnavailableApi = (apiType) => API_SPE_TYPES.unavailable.has(apiType);
@@ -489,8 +491,6 @@ const ApiFields = forwardRef(function ApiFields(
     fetchLimit = DEFAULT_FETCH_LIMIT,
     fetchInterval = DEFAULT_FETCH_INTERVAL,
     httpTimeout = DEFAULT_HTTP_TIMEOUT,
-    reqHook = "",
-    resHook = "",
     temperature = 0,
     maxTokens = 20480,
     apiName = "",
@@ -631,44 +631,8 @@ const ApiFields = forwardRef(function ApiFields(
   const isAiApi = API_SPE_TYPES.ai.has(apiType);
   const hasUrlAndKey =
     !API_SPE_TYPES.machine.has(apiType) && apiType !== OPT_TRANS_BUILTINAI;
-  const hasHookFields =
-    apiType !== OPT_TRANS_CUSTOMIZE && apiType !== OPT_TRANS_BUILTINAI;
-
-  const renderHookField = (name, labelKey, helperKey, value) => (
-    <CodeField
-      size="small"
-      label={i18n(labelKey)}
-      name={name}
-      value={value}
-      onChange={handleChange}
-      maxRows={10}
-      FormHelperTextProps={{
-        component: "div",
-      }}
-      helperText={
-        <Box component="pre" sx={{ overflowX: "auto" }}>
-          {i18n(helperKey)}
-        </Box>
-      }
-    />
-  );
-
-  const renderHookFields = () => (
-    <>
-      {renderHookField(
-        "reqHook",
-        "api_request_hook",
-        "request_hook_helper",
-        reqHook
-      )}
-      {renderHookField(
-        "resHook",
-        "api_response_hook",
-        "response_hook_helper",
-        resHook
-      )}
-    </>
-  );
+  // 請求／回應 Hook（reqHook、resHook）的欄位已拿掉：Sval 移除後不再執行（見 apis/trans.js）。
+  // 舊設定裡的值留在 formValues 裡，儲存時原樣保留
 
   return (
     <Stack spacing={2}>
@@ -756,9 +720,6 @@ const ApiFields = forwardRef(function ApiFields(
             />
           </>
         )}
-
-        {/* 自訂接口靠 Hook 組請求，屬於必要的連線設定 */}
-        {apiType === OPT_TRANS_CUSTOMIZE && renderHookFields()}
       </ApiFormSection>
 
       {(isAiApi || thinkingParam) && (
@@ -1263,8 +1224,6 @@ const ApiFields = forwardRef(function ApiFields(
             />
           </>
         )}
-
-        {hasHookFields && renderHookFields()}
       </ApiFormAccordion>
 
       <ApiActionBar

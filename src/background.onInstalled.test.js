@@ -78,6 +78,8 @@ jest.mock("./libs/cache", () => ({
   tryClearCaches: jest.fn(),
   getHttpCache: jest.fn(),
   putHttpCache: jest.fn(),
+  // 啟動與更新時清掉過期快取（libs/cache.js）
+  pruneExpiredHttpCache: jest.fn(() => Promise.resolve(0)),
 }));
 jest.mock("./libs/msg", () => ({
   sendTabMsg: jest.fn(),
@@ -126,6 +128,16 @@ describe("background onInstalled", () => {
 
     expect(runDataMigration).toHaveBeenCalledTimes(1);
     expect(markApiKeyNoticePending).not.toHaveBeenCalled();
+  });
+
+  // 舊版寫的快取沒有寫入時間，更新後馬上清掉（libs/cache.js 的 7 天期限）
+  test("an update clears cache entries that are expired or have no timestamp", async () => {
+    const { pruneExpiredHttpCache } = require("./libs/cache");
+    pruneExpiredHttpCache.mockClear();
+
+    await mockListeners.onInstalled({ reason: "update" });
+
+    expect(pruneExpiredHttpCache).toHaveBeenCalledTimes(1);
   });
 
   test("a fresh install opens the options page once, after the notice is queued", async () => {

@@ -26,15 +26,39 @@ describe("runSubtitle key fallback switch", () => {
     YouTubeInitializer.mockReset();
   });
 
+  const consented = { thirdPartyConsent: "granted" };
+
   test.each([
-    ["an old setting without the switch", {}, true],
-    ["the switch on", { fallbackOnMissingKey: true }, true],
-    ["the switch off", { fallbackOnMissingKey: false }, false],
+    ["an old setting without the switch", { ...consented }, true],
+    ["the switch on", { ...consented, fallbackOnMissingKey: true }, true],
+    ["the switch off", { ...consented, fallbackOnMissingKey: false }, false],
+    // 還沒同意使用第三方服務：開關開著也不改用 Google
+    ["the switch on without consent", { fallbackOnMissingKey: true }, false],
   ])("passes %s to the subtitle provider", (_, update, expected) => {
     run({ ...baseSetting, ...update });
 
     expect(YouTubeInitializer).toHaveBeenCalledTimes(1);
     expect(YouTubeInitializer.mock.calls[0][0].fallbackOnMissingKey).toBe(
+      expected
+    );
+  });
+});
+
+// 滑鼠停在字幕單字上會向 Bing 字典查詢：同意使用第三方服務才開
+describe("runSubtitle hover lookups", () => {
+  beforeEach(() => {
+    YouTubeInitializer.mockReset();
+  });
+
+  test.each([
+    ["consent granted", "granted", true],
+    ["consent declined", "denied", false],
+    ["not decided yet", "unset", false],
+    ["an old setting without the field", undefined, false],
+  ])("allows third-party lookups only with %s", (_, consent, expected) => {
+    run({ ...baseSetting, thirdPartyConsent: consent });
+
+    expect(YouTubeInitializer.mock.calls[0][0].allowThirdPartyLookups).toBe(
       expected
     );
   });

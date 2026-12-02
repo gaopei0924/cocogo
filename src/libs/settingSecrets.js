@@ -9,7 +9,8 @@
  * 使用者明確要求時才輸出明文。
  *
  * 匯入的設定檔來源不可信（可能是別人傳來的），處理分兩步（見 prepareSettingImport）：
- * 1. Hook：reqHook / resHook 是會被 Sval 執行的程式碼，能讀到請求標頭裡的金鑰、改寫請求網址。
+ * 1. Hook：reqHook / resHook 以前會被 Sval 執行，能讀到請求標頭裡的金鑰、改寫請求網址。
+ *    2026-12 拿掉 Sval 後已不會執行，這裡仍照樣處理（多一層保險）。
  *    與使用者目前的 Hook、內建預設都不同的，一律換回使用者自己的值（比照匯入規則剝除腳本）。
  * 2. 金鑰：不含金鑰的檔案匯入後，只有「連線去向」與目前完全相同的接口（類型、請求網址、
  *    模型列表網址、Hook 都一樣）才補回使用者目前的金鑰。否則別人的檔案只要沿用公開的
@@ -44,7 +45,7 @@ const isPlainObject = (value) =>
 
 const isFilled = (value) => typeof value === "string" && value.trim() !== "";
 
-// 會被 Sval 執行、能接觸到請求內容與執行環境的接口欄位
+// 接口的 Hook 欄位（以前會被 Sval 執行，2026-12 起不再執行，匯入時仍照樣處理）
 const API_HOOK_KEYS = Object.freeze(["reqHook", "resHook"]);
 
 const textOf = (value) => (typeof value === "string" ? value.trim() : "");

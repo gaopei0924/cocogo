@@ -17,6 +17,7 @@ import {
   OPT_TRANS_OLLAMA,
 } from "../config";
 import { fromGoogle2Text, toGoogle2Text } from "../libs/google2Text";
+import { MISSING_API_KEY_ERROR } from "../libs/httpError";
 import { kissLog } from "../libs/log";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "./textFormat";
 
@@ -64,9 +65,9 @@ const usesBuiltinUrl = ({ apiType, url }) => {
   return !trimmed || trimmed === BUILTIN_URLS.get(apiType);
 };
 
-// 自訂 header 或請求 hook 可能自行帶上驗證資訊，不替換
-const hasCustomAuth = ({ customHeader, reqHook }) =>
-  Boolean(trimText(customHeader) || trimText(reqHook));
+// 自訂 header 可能自行帶上驗證資訊，不替換。
+// 請求 hook（reqHook）不再執行（Sval 已移除，見 apis/trans.js），留在舊設定裡也不算
+const hasCustomAuth = ({ customHeader }) => Boolean(trimText(customHeader));
 
 /**
  * 判斷這個服務設定是否因缺少金鑰而需要改用預設服務。
@@ -181,6 +182,22 @@ export const adaptFallbackResult = (
  */
 export const apiDisplayName = ({ apiName, apiSlug }) =>
   trimText(apiName) || apiSlug;
+
+/**
+ * 選用的服務需要金鑰卻沒填、又不准改用 Google 時丟的錯誤。在送出前就丟，文字不會離開電腦。
+ * 以前會照樣把文字送到選用的服務（不帶金鑰），再被對方拒絕；
+ * Chrome 線上應用程式商店要求不能把使用者資料送給沒有說明過的對象，這種白送一趟的也不行。
+ *
+ * @param {{apiName?: *, apiSlug: string}} apiSetting 翻譯服務設定
+ * @returns {Error} name 是 MISSING_API_KEY_ERROR，apiName 是介面上顯示的服務名稱
+ */
+export const createMissingApiKeyError = (apiSetting) => {
+  const apiName = apiDisplayName(apiSetting);
+  return Object.assign(new Error(`"${apiName}" has no API key`), {
+    name: MISSING_API_KEY_ERROR,
+    apiName,
+  });
+};
 
 const describeFallback = (apiSetting, fallbackSetting) => ({
   fromApiSlug: apiSetting.apiSlug,

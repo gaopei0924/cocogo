@@ -101,17 +101,19 @@ export const OPT_ALL_TRANS_TYPES = [
   OPT_TRANS_CUSTOMIZE,
 ];
 
-// 微軟偵測依賴已失效的 token 路由、騰訊 Transmart 憑證已過期，兩者都已從選項移除
-export const OPT_LANGDETECTOR_ALL = [
-  OPT_TRANS_BUILTINAI,
-  OPT_TRANS_GOOGLE,
-  OPT_TRANS_BAIDU,
-];
+// 微軟偵測依賴已失效的 token 路由、騰訊 Transmart 憑證已過期，兩者都已從選項移除。
+// Google 線上偵測（舊版介面，文字放在網址的 q= 參數）2026-12 也拿掉：Chrome 線上應用程式商店
+// 要求不能把使用者資料放在網址參數裡
+export const OPT_LANGDETECTOR_ALL = [OPT_TRANS_BUILTINAI, OPT_TRANS_BAIDU];
 
 export const OPT_LANGDETECTOR_MAP = new Set(OPT_LANGDETECTOR_ALL);
 
-// 已停用的偵測服務：舊設定若存了這些值，讀取時改用 Google 偵測（不改寫已儲存的設定）
-const RETIRED_LANGDETECTORS = new Set([OPT_TRANS_MICROSOFT, OPT_TRANS_TENCENT]);
+// 已停用的偵測服務：舊設定若存了這些值，讀取時改成只用瀏覽器內建的偵測（"-"，不改寫已儲存的設定）
+const RETIRED_LANGDETECTORS = new Set([
+  OPT_TRANS_MICROSOFT,
+  OPT_TRANS_TENCENT,
+  OPT_TRANS_GOOGLE,
+]);
 
 /**
  * 讀取時正規化語言偵測服務設定。
@@ -123,9 +125,7 @@ export const normalizeLangDetector = (langDetector) => {
   if (!langDetector) {
     return "-";
   }
-  return RETIRED_LANGDETECTORS.has(langDetector)
-    ? OPT_TRANS_GOOGLE
-    : langDetector;
+  return RETIRED_LANGDETECTORS.has(langDetector) ? "-" : langDetector;
 };
 
 // 翻译引擎特殊集合：按能力将翻译引擎分类
@@ -243,7 +243,16 @@ export const API_SPE_TYPES = {
   // - 騰訊 Transmart：憑證 2026-10-11 過期遭瀏覽器擋下，而且 zh-TW 會被轉成簡體
   // - OpenCodeGo：請求缺 x-opencode-session header，一律回 400；Go 方案是給
   //   coding agent 用的，拿來翻譯有違反使用條款的疑慮
-  unavailable: new Set([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO]),
+  // - 微軟（Edge 翻譯）：取 token 的路徑已回 404，翻譯一定失敗
+  // - DeepL 免費介面、Google 舊版介面：非官方端點（前者冒充 DeepL 的 iOS App，後者把文字放在
+  //   網址參數），2026-12 為了上架 Chrome 線上應用程式商店停用。Google 翻譯備援用的 Google 2 不在此列
+  unavailable: new Set([
+    OPT_TRANS_TENCENT,
+    OPT_TRANS_OPENCODEGO,
+    OPT_TRANS_MICROSOFT,
+    OPT_TRANS_DEEPLFREE,
+    OPT_TRANS_GOOGLE,
+  ]),
   // 暗黑模式下图标反色
   darkIcon: new Set([
     OPT_TRANS_SILICONFLOW,
@@ -817,18 +826,6 @@ Group the input word-level JSON array into readable, well-paced bilingual subtit
 Input: [{"id":0,"text":"Hello"},{"id":1,"text":"world!"},{"id":2,"text":"Good","p":2},{"id":3,"text":"morning."}]
 Output: [{"s":0,"e":1,"o":"Hello world!","t":"你好，世界！"},{"s":2,"e":3,"o":"Good morning.","t":"早上好。"}]`;
 
-const defaultRequestHook = `async (args, { url, body, headers, userMsg, method } = {}) => {
-  console.log("request hook args:", { args, url, body, headers, userMsg, method });
-  // return { url, body, headers, userMsg, method };
-};`;
-
-const defaultResponseHook = `async ({ res, ...args }) => {
-  console.log("reaponse hook args:", { res, args });
-  // const translations = [["你好", "zh"]];
-  // const modelMsg = "";
-  // return { translations, modelMsg };
-};`;
-
 // 模型列表網址的資料版本。舊版內建值是空字串的服務，升級時以它標記「已升級過」
 const MODEL_LIST_URL_REV = 1;
 
@@ -859,8 +856,8 @@ const defaultApi = {
   aiTerms: "", // AI智能专业术语 （todo: 备用）
   customHeader: "",
   customBody: "",
-  reqHook: "", // request 钩子函数
-  resHook: "", // response 钩子函数
+  reqHook: "", // 舊版的 request 鉤子：不再執行（Sval 已移除），保留欄位讓舊設定的形狀不變
+  resHook: "", // 舊版的 response 鉤子：不再執行（Sval 已移除）
   fetchLimit: DEFAULT_FETCH_LIMIT, // 最大请求数量
   fetchInterval: DEFAULT_FETCH_INTERVAL, // 请求间隔时间
   httpTimeout: DEFAULT_HTTP_TIMEOUT, // 请求超时时间
@@ -975,6 +972,7 @@ const defaultApiOpts = {
   [OPT_TRANS_GOOGLE]: {
     ...defaultApi,
     url: "https://translate.googleapis.com/translate_a/single",
+    ...unavailableApiOpts,
   },
   [OPT_TRANS_GOOGLE_2]: {
     ...defaultApi,
@@ -987,6 +985,7 @@ const defaultApiOpts = {
   [OPT_TRANS_MICROSOFT]: {
     ...defaultApi,
     useBatchFetch: true,
+    ...unavailableApiOpts,
   },
   [OPT_TRANS_AZUREAI]: {
     ...defaultApi,
@@ -1012,6 +1011,7 @@ const defaultApiOpts = {
   [OPT_TRANS_DEEPLFREE]: {
     ...defaultApi,
     fetchLimit: 1,
+    ...unavailableApiOpts,
   },
   [OPT_TRANS_DEEPSEEK]: {
     ...defaultApi,
@@ -1118,10 +1118,10 @@ const defaultApiOpts = {
     model: "openai/gpt-6-luna",
     ...defaultAiApiOpts,
   },
+  // 自訂服務用固定的 JSON 格式（送 {text, from, to}／{texts, from, to}，收 {text, src}），
+  // 原本內建的 reqHook／resHook 範本已移除：Sval 拿掉後不再執行（見 apis/trans.js）
   [OPT_TRANS_CUSTOMIZE]: {
     ...defaultApi,
-    reqHook: defaultRequestHook,
-    resHook: defaultResponseHook,
   },
 };
 

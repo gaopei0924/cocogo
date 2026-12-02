@@ -48,7 +48,12 @@ import {
 } from "./libs/storage";
 import { trySyncSettingAndRules, trySyncRules, syncData } from "./libs/sync";
 import { fetchHandle, fetchStreamNative } from "./libs/fetch";
-import { tryClearCaches, getHttpCache, putHttpCache } from "./libs/cache";
+import {
+  tryClearCaches,
+  getHttpCache,
+  putHttpCache,
+  pruneExpiredHttpCache,
+} from "./libs/cache";
 import { sendTabMsg } from "./libs/msg";
 import { trySyncAllSubRules } from "./libs/subRules";
 import { saveRule } from "./libs/rules";
@@ -538,6 +543,8 @@ browser.runtime.onInstalled.addListener(async (details) => {
   }
   if (details?.reason === "update") {
     await runDataMigration();
+    // 舊版寫的快取沒有寫入時間，一律當成過期清掉（見 libs/cache.js）
+    pruneExpiredHttpCache();
   }
 
   // 在 Thunderbird 场景下注册特定的邮件脚本
@@ -574,6 +581,9 @@ browser.runtime.onStartup.addListener(async () => {
 
   if (clearCache) {
     tryClearCaches();
+  } else {
+    // 快取放滿 7 天就清掉（設定頁寫的「預設快取 7 天」；讀到過期的也會當場刪，見 libs/cache.js）
+    pruneExpiredHttpCache();
   }
 
   if (process.env.REACT_APP_CLIENT === CLIENT_THUNDERBIRD) {

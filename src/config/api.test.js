@@ -19,6 +19,9 @@ import {
   OPT_TRANS_SILICONFLOW,
   OPT_TRANS_TENCENT,
   THINKING_PARAM_MAP,
+  OPT_TRANS_MICROSOFT,
+  OPT_TRANS_DEEPLFREE,
+  OPT_TRANS_GOOGLE,
 } from "./api";
 
 const defaultOf = (apiType) =>
@@ -252,8 +255,18 @@ describe("THINKING_PARAM_MAP", () => {
   });
 });
 
+// 2026-12 起微軟（Edge 翻譯，取 token 的路徑已 404）、DeepL 免費介面與 Google 舊版介面（非官方端點）
+// 也列為無法使用：上架 Chrome 線上應用程式商店。Google 翻譯備援用的 Google 2 不受影響
+const UNAVAILABLE = [
+  OPT_TRANS_TENCENT,
+  OPT_TRANS_OPENCODEGO,
+  OPT_TRANS_MICROSOFT,
+  OPT_TRANS_DEEPLFREE,
+  OPT_TRANS_GOOGLE,
+];
+
 describe("unavailable engines", () => {
-  test.each([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO])(
+  test.each(UNAVAILABLE)(
     "%s is marked unavailable and cannot be added",
     (apiType) => {
       expect(API_SPE_TYPES.unavailable.has(apiType)).toBe(true);
@@ -263,10 +276,7 @@ describe("unavailable engines", () => {
 
   test("every other engine can still be added, in the original order", () => {
     expect(OPT_ADDABLE_TRANS_TYPES).toEqual(
-      OPT_ALL_TRANS_TYPES.filter(
-        (apiType) =>
-          apiType !== OPT_TRANS_TENCENT && apiType !== OPT_TRANS_OPENCODEGO
-      )
+      OPT_ALL_TRANS_TYPES.filter((apiType) => !UNAVAILABLE.includes(apiType))
     );
   });
 
@@ -277,7 +287,7 @@ describe("unavailable engines", () => {
     );
   });
 
-  test.each([OPT_TRANS_TENCENT, OPT_TRANS_OPENCODEGO])(
+  test.each(UNAVAILABLE)(
     "a new install starts with %s disabled at the bottom",
     (apiType) => {
       expect(defaultOf(apiType)).toEqual(

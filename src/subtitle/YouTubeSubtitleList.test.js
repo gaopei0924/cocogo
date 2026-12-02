@@ -102,14 +102,13 @@ describe("YouTubeSubtitleList", () => {
     manager.initialize([subtitle], [], 75);
 
     const buttons = Array.from(document.querySelectorAll("button"));
-    expect(buttons.map((button) => button.textContent)).toEqual(
-      expect.arrayContaining([
-        "Bilingual subtitles [75%]",
-        "Vocabulary",
-        "Download subtitles (VTT)",
-        "Download source data (JSON)",
-      ])
+    const labels = buttons.map((button) => button.textContent);
+    expect(labels).toEqual(
+      expect.arrayContaining(["Bilingual subtitles [75%]", "Vocabulary"])
     );
+    // 2026-12 拿掉字幕下載（Chrome 線上應用程式商店可能視為協助下載受著作權保護的內容）
+    expect(labels).not.toContain("Download subtitles (VTT)");
+    expect(labels).not.toContain("Download source data (JSON)");
     expect(buttons.find((button) => button.textContent === "×").title).toBe(
       "Close panel"
     );
@@ -395,9 +394,10 @@ describe("YouTubeSubtitleList", () => {
   test("分頁按鈕不再用 outline:none 蓋掉鍵盤焦點環", async () => {
     const videoEl = createVideoElement();
     const i18n = (key) =>
-      ({ bilingual_subtitles: "Bilingual subtitles", vocabulary_book: "Vocabulary" })[
-        key
-      ] || "";
+      ({
+        bilingual_subtitles: "Bilingual subtitles",
+        vocabulary_book: "Vocabulary",
+      })[key] || "";
     const manager = new YouTubeSubtitleList(videoEl, i18n);
 
     manager.initialize([subtitle], [], 100);
@@ -438,7 +438,9 @@ describe("YouTubeSubtitleList", () => {
       .filter((name) => name.startsWith("--kt-"))
       .map((name) => container.style.getPropertyValue(name))
       .join(" ");
-    expect(vars).not.toMatch(/1e88e5|90caf9|30,\s*136,\s*229|144,\s*202,\s*249/i);
+    expect(vars).not.toMatch(
+      /1e88e5|90caf9|30,\s*136,\s*229|144,\s*202,\s*249/i
+    );
 
     manager.destroy();
   });
@@ -454,9 +456,9 @@ describe("YouTubeSubtitleList", () => {
 
     manager.vocabulary = [{ word: "hello", timestamp: 0 }];
     expect(
-      Array.from(manager._createExportContainer().querySelectorAll("button")).map(
-        (button) => button.textContent
-      )
+      Array.from(
+        manager._createExportContainer().querySelectorAll("button")
+      ).map((button) => button.textContent)
     ).toEqual(["Export JSON", "Export CSV", "Export TXT", "Export MD"]);
 
     await Promise.resolve();

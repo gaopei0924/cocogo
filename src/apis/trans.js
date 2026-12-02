@@ -33,8 +33,6 @@ import {
   INPUT_PLACE_KEY,
   INPUT_PLACE_MODEL,
   DEFAULT_USER_AGENT,
-  defaultSystemPrompt,
-  defaultSubtitlePrompt,
   defaultNobatchPrompt,
   defaultNobatchUserPrompt,
   defaultDictUserPrompt,
@@ -44,18 +42,14 @@ import {
   INPUT_PLACE_TO_LANG,
   INPUT_PLACE_FROM_LANG,
   INPUT_PLACE_GLOSSARY,
-  defaultSystemPromptXml,
-  defaultSystemPromptLines,
   INPUT_PLACE_SUMMARY,
   INPUT_PLACE_CONTEXT,
   THINKING_PARAM_MAP,
 } from "../config";
 import { genDeeplFree } from "./deepl";
 import { genBaidu } from "./baidu";
-import { interpreter } from "../libs/interpreter";
 import {
   parseJsonObj,
-  extractJson,
   stripMarkdownCodeBlock,
   parseAITerms,
 } from "../libs/utils";
@@ -367,52 +361,6 @@ const getAIResDecoder = (textFormat) =>
 const decodePlainLine = (line, decodeText) =>
   decodeText(line.replace(/<br\s*\/?>/gi, "\n").trim());
 
-/**
- * 强健的大模型翻译结果解析器 (AI Response Robust Parser)。
- * 完美解决大模型在翻译时常混杂的 Markdown、未闭合 JSON、XML、数字列表及无规换行文本的纠错与规避问题。
- * 這個函式也交給使用者的 resHook 使用（見 custom-api_v2.md），回傳格式與預設的解碼行為不能改。
- * @param {string} raw 大模型返回的原始字符串内容
- * @param {boolean} useBatchFetch 是否为批量翻译模式
- * @param {string} [textFormat="text"] 原文格式；"html" 時保留佔位標籤與實體、不解碼。
- *   上游版本的第 3 個參數是 batchProtocol、textFormat 排第 4；本專案沒有 batchProtocol，
- *   所以 textFormat 接在 useBatchFetch 後面
- * @returns {Array<[string, string]>} 解析后的双元组列表 [译文, 源语言检测结果]
- */
-const parseAIRes = (
-  raw,
-  useBatchFetch = true,
-  textFormat = TEXT_FORMAT_TEXT
-) => {
-  if (!raw) {
-    return [];
-  }
-
-  // 纯覆盖单段模式，直接包装返回
-  if (!useBatchFetch) {
-    return [[raw]];
-  }
-
-  const decodeText = getAIResDecoder(textFormat);
-
-  // 剥离 Markdown 常用的 ```json...``` 代码块包裹
-  let content = stripMarkdownCodeBlock(raw).trim();
-
-  // JSON/XML/LINE 三种聚合格式统一交给共享字符串解析器处理。
-  // 这里不再直接使用 DOMParser 解析 XML，避免浏览器 Trusted Types / DOMPurify
-  // 清洗自定义标签后导致非流式路径拿不到 <t> 译文。
-  const structuredSegments = parseCompleteTranslationSegments(content, {
-    decodeText,
-  });
-  if (structuredSegments.length > 0) {
-    return structuredSegments.map((segment) => segment.translation);
-  }
-
-  // 兜底策略：纯文本按行切割解析
-  return content
-    .split("\n")
-    .map((line) => [decodePlainLine(line, decodeText), ""]);
-};
-
 // 看起來像 JSON 片段的一行：單獨的 { 或 [、以 {" [{ [" 開頭、只剩收尾括號，
 // 或帶有譯文 JSON 的欄位名（"translations": 、"text": 、"id": 等）
 const JSON_FRAGMENT_LINE =
@@ -445,7 +393,7 @@ const shiftOneBasedSegments = (segments, total) => {
  * 批次 AI 回覆的內部解析：保留模型回的段落 id，讓譯文依 id 對到段落，而不是依陣列位置。
  * 模型漏掉或合併某一段時，依位置對應會讓後面的段落拿到下一段的譯文，錯的譯文還會寫進快取；
  * 依 id 對應時只有漏掉的那段沒有譯文，翻譯器會顯示一般的重試按鈕。
- * parseAIRes 交給 resHook 使用，要維持 [譯文, 語言] 的舊格式，所以另外寫這個函式。
+ * （原本另有一個只回 [譯文, 語言] 的 parseAIRes 給 resHook 用，2026-12 拿掉 Sval 時一起移除。）
  *
  * 解析不出結構化格式時的純文字兜底：
  * 1. 任何一行看起來像 JSON 片段就放棄：JSON 被截斷而解析失敗時（前面可能還有一句開場白），
@@ -1344,7 +1292,9 @@ const genInit = ({
  * @param {*}
  * @returns
  */
-export const genTransReq = async ({ reqHook, ...args }) => {
+// 服務設定裡的 reqHook／resHook 不再執行：Chrome 線上應用程式商店不允許執行套件以外的程式碼，
+// Sval 直譯器已移除（2026-12）。舊設定裡留著的值一律忽略，每種服務都用內建的請求與解析方式。
+export const genTransReq = async ({ reqHook: _ignoredReqHook, ...args }) => {
   const {
     apiType,
     apiSlug,
@@ -1449,39 +1399,6 @@ export const genTransReq = async ({ reqHook, ...args }) => {
     Object.assign(body, parseJsonObj(customBody));
   }
 
-  // 执行 request hook
-  if (reqHook?.trim() && !events) {
-    try {
-      const req = {
-        url,
-        body,
-        headers,
-        userMsg,
-        method,
-      };
-      interpreter.run(`exports.reqHook = ${reqHook}`);
-      const hookResult = await interpreter.exports.reqHook(
-        {
-          ...args,
-          defaultSystemPrompt,
-          defaultSystemPromptXml,
-          defaultSystemPromptLines,
-          defaultSubtitlePrompt,
-          defaultNobatchPrompt,
-          defaultNobatchUserPrompt,
-          req,
-        },
-        req
-      );
-      if (hookResult && hookResult.url) {
-        return genInit(hookResult);
-      }
-    } catch (err) {
-      kissLog("run req hook", err);
-      throw new Error(`Request hook error: ${err.message}`);
-    }
-  }
-
   return genInit({ url, body, headers, userMsg, method });
 };
 
@@ -1511,37 +1428,7 @@ export const parseTransRes = async (
     textFormat = TEXT_FORMAT_TEXT,
   }
 ) => {
-  // 执行 response hook
-  if (resHook?.trim()) {
-    try {
-      interpreter.run(`exports.resHook = ${resHook}`);
-      const hookResult = await interpreter.exports.resHook({
-        apiType,
-        userMsg,
-        res,
-        texts,
-        from,
-        to,
-        fromLang,
-        toLang,
-        langMap,
-        extractJson,
-        parseAIRes,
-      });
-      if (hookResult && Array.isArray(hookResult.translations)) {
-        if (history && userMsg && hookResult.modelMsg) {
-          history.add(userMsg, hookResult.modelMsg);
-        }
-        return hookResult.translations;
-      } else if (Array.isArray(hookResult)) {
-        return hookResult;
-      }
-    } catch (err) {
-      kissLog("run res hook", err);
-      throw new Error(`Response hook error: ${err.message}`);
-    }
-  }
-
+  // resHook 不再執行（見 genTransReq 上方的說明）
   let modelMsg = "";
 
   // todo: 根据结果抛出实际异常信息

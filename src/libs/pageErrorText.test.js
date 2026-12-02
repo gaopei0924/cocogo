@@ -12,6 +12,7 @@ import {
 } from "./pageErrorText";
 import { MODEL_UNAVAILABLE_ERROR, REDACTED } from "./httpError";
 import { newI18n } from "../config";
+import { createMissingApiKeyError } from "../apis/keyFallback";
 
 const GEMINI_KEY = "AIzaSyD-FAKE-PAGE-KEY-0123456789abc";
 const OPENAI_KEY = "sk-proj-FAKEPAGEKEY0123456789";
@@ -113,6 +114,33 @@ describe("formatPageErrorText", () => {
     const error = modelUnavailable();
 
     expect(formatPageErrorText(error, { uiLang: "zh_TW" })).toBe(error.message);
+  });
+
+  // 沒有金鑰、又不准改用 Google 時，送出前就停下（apis/keyFallback.js 的 createMissingApiKeyError）
+  test("tells the reader where to add the missing key, in their language", () => {
+    const error = createMissingApiKeyError({
+      apiSlug: "OpenAI",
+      apiName: "我的 OpenAI",
+    });
+
+    const zh = formatPageErrorText(error, { uiLang: "zh_TW" });
+    expect(zh).toBe(
+      "「我的 OpenAI」還沒設定 API 金鑰，文字沒有送出。請到設定頁填入金鑰；或在「基本設定」同時打開「使用第三方服務」與「沒有 API 金鑰時改用 Google 翻譯」。"
+    );
+    expect(zh).not.toMatch(/MissingApiKeyError|has no API key/);
+    const i18n = newI18n("zh_TW");
+    expect(i18n("third_party_consent_switch")).toMatch(/^使用第三方服務/);
+    expect(zh).toContain(`「${i18n("key_fallback_switch")}」`);
+    expect(formatPageErrorText(error, { uiLang: "en" })).toMatch(
+      /^"我的 OpenAI" has no API key, so nothing was sent\./
+    );
+  });
+
+  test("names the service by its slug when it has no name", () => {
+    const error = createMissingApiKeyError({ apiSlug: "Claude", apiName: "" });
+    expect(formatPageErrorText(error, { uiLang: "zh_TW" })).toMatch(
+      /^「Claude」還沒設定 API 金鑰/
+    );
   });
 
   test("shows a short one-line message for a non-HTTP error", () => {

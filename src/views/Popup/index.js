@@ -14,6 +14,7 @@ import { kissLog } from "../../libs/log";
 import PopupCont from "./PopupCont";
 import PopupFooter from "./PopupFooter";
 import { PopupLoading, PopupUnavailable } from "./PopupStates";
+import ThirdPartyConsentNotice from "./ThirdPartyConsentNotice";
 import {
   POPUP_STATUS,
   canCheckFileAccess,
@@ -333,6 +334,8 @@ export default function Popup() {
         trantabActive={showTrantab}
       />
       <Divider />
+      {/* 還沒決定要不要使用第三方服務時提示一次（Google 備援與字典暫停中） */}
+      <ThirdPartyConsentNotice onOpenSetting={handleOpenSetting} />
       {/* 内容区域 (可垂直滚动) */}
       <Box sx={{ overflowY: "auto", maxHeight: 500 }}>{renderContent()}</Box>
     </Box>

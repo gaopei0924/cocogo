@@ -136,24 +136,5 @@ describe("Translator textFormat", () => {
     expect(args.textFormat).toBe(TEXT_FORMAT_TEXT);
   });
 
-  test("KT.apiTranslate treats script text as html unless told otherwise", async () => {
-    document.body.innerHTML = '<main id="root"><p>Hello</p></main>';
-
-    const translator = createTranslator({
-      transOpen: "false",
-      injectJs: [
-        "KT.apiTranslate({ text: 'script default' });",
-        "KT.apiTranslate({ text: 'script plain', textFormat: 'text' });",
-      ].join("\n"),
-    });
-    translator.enable();
-    await flushAsync();
-
-    expect(callFor(({ text }) => text === "script default").textFormat).toBe(
-      TEXT_FORMAT_HTML
-    );
-    expect(callFor(({ text }) => text === "script plain").textFormat).toBe(
-      TEXT_FORMAT_TEXT
-    );
-  });
+  // 規則腳本的 KT.apiTranslate 隨 Sval 一起移除（2026-12），沒有「腳本送出的文字」要判斷格式了
 });

@@ -23,12 +23,12 @@ does not affect or alter Cocogo's own GPL-3.0 license (see `LICENSE` and
 `NOTICE` at the project root).
 
 --------------------------------------------------------------------------------
-Generated: 2026-10-30
+Generated: 2026-12-01
 Source of data: `pnpm licenses list --prod --json`, plus the prebuilt
   bundles listed in PART 3
 Regenerate with: `pnpm licenses:gen` (src/scripts/gen-third-party-licenses.mjs)
 Distinct license identifiers: 18
-Packages listed: 1239
+Packages listed: 1238
 Bundled fonts (non-npm): 1 — see PART 4 / 隨附字型見 PART 4
 --------------------------------------------------------------------------------
 
@@ -48,7 +48,7 @@ package's prebuilt file; they are listed separately in PART 3.
 SUMMARY / 授權彙總
 ================================================================================
 
-   1056  MIT
+   1055  MIT
      46  ISC
      41  CC0-1.0
      29  BSD-3-Clause
@@ -67,7 +67,7 @@ SUMMARY / 授權彙總
       1  CC-BY-4.0
       1  Python-2.0
 
-   1239  TOTAL
+   1238  TOTAL
 
 
 ================================================================================
@@ -76,7 +76,7 @@ PART 1 — PACKAGES BY LICENSE / 依授權分組之套件清單
 
 
 ================================================================================
-LICENSE: MIT   (1056 packages)
+LICENSE: MIT   (1055 packages)
 ================================================================================
 
 * @alloc/quick-lru@5.2.0
@@ -4722,11 +4722,6 @@ LICENSE: MIT   (1056 packages)
     Author:    Jordan Harband
     Homepage:  https://github.com/inspect-js/node-supports-preserve-symlinks-flag#readme
     Copyright (c) 2022 Inspect JS
-
-* sval@0.5.9
-    Author:    baakqiu
-    Homepage:  https://github.com/Siubaak/sval#readme
-    Copyright (c) 2018 Siubaak
 
 * svg-parser@2.0.4
     Author:    Rich Harris

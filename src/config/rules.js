@@ -98,8 +98,10 @@ export const DEFAULT_RULE = {
   // skipLangs: [], // 不翻译的语言 (移回setting)
   // fixerSelector: "", // 修复函数选择器 (暂时作废)
   // fixerFunc: GLOBAL_KEY, // 修复函数 (暂时作废)
-  transStartHook: "", // 翻译事务启动时的 Hook 脚本 (通过 eval/Sval 执行)
-  transEndHook: "", // 翻译事务完成后的 Hook 脚本
+  // 舊版的翻譯開始／結束 Hook 腳本：2026-12 拿掉 Sval 後不再執行，設定頁也不再顯示；
+  // 保留欄位讓舊規則的形狀不變（遠端、匯入、執行期更新仍照樣剝除，見 libs/ruleSecurity.js）
+  transStartHook: "",
+  transEndHook: "",
   // transRemoveHook: "", // 钩子函数 (暂时作废)
   autoScan: GLOBAL_KEY, // 是否启用智能文本节点扫描 (扫描未匹配选择器的裸文本)
   hasRichText: GLOBAL_KEY, // 是否启用富文本(包含嵌套 HTML 标签)翻译而非仅纯文本
