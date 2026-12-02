@@ -1,218 +1,43 @@
-# KISS Translator シンプル翻訳
+# Cocogo
 
-[English](README.en.md) | [中文](README.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
+[繁體中文](README.md) | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-シンプルでオープンソースの [バイリンガル対照翻訳拡張機能＆ユーザースクリプト](https://github.com/fishjar/kiss-translator)です。
+Cocogo は、外国語のウェブページを原文と訳文が 1 行ずつ並ぶ対訳表示にする Chrome 拡張機能です。既定の翻訳先は繁体字中国語（台湾）です。
 
-[kiss-translator.webm](https://github.com/fishjar/kiss-translator/assets/1157624/f7ba8a5c-e4a8-4d5a-823a-5c5c67a0a47f)
+Cocogo は Gabe 氏の [KISS Translator](https://github.com/fishjar/kiss-translator) をもとに改変したもので、GPL-3.0 で公開しています。gaopei0924 が独自に保守しており、KISS Translator の公式版ではありません。
 
-## 特徴
+## 主な機能
 
-- [x] シンプルさを維持
-- [x] オープンソース
-- [x] 主要なブラウザに対応
-  - [x] Chrome/Edge
-  - [x] Firefox
-  - [x] Kiwi (Android)
-  - [x] Orion (iOS)
-  - [x] Safari
-  - [x] Thunderbird
-- [x] 複数の翻訳サービスをサポート
-  - [x] Google/Microsoft
-  - [x] Tencent/Volcengine
-  - [x] OpenAI/Gemini/Claude/Ollama/DeepSeek/OpenRouter
-  - [x] DeepL/DeepLX
-  - [x] AzureAI/CloudflareAI
-  - [x] Chromeブラウザ内蔵AI翻訳(BuiltinAI)
-- [x] 一般的な翻訳シナリオをカバー
-  - [x] Webページのバイリンガル対照翻訳
-  - [x] 入力ボックス翻訳
-    - ショートカットキーで入力ボックス内のテキストを即座に他言語に翻訳
-  - [x] テキスト選択翻訳
-    - [x] 任意のページで翻訳ボックスを開き、複数の翻訳サービスで比較翻訳が可能
-    - [x] 英語辞書翻訳
-    - [x] 単語のブックマーク
-  - [x] マウスオーバー翻訳
-  - [x] YouTube 字幕翻訳
-    - 任意の翻訳サービスを使用してビデオ字幕を翻訳し、バイリンガル表示をサポート
-    - 基本的な字幕結合・改行アルゴリズムを内蔵し、翻訳品質を向上
-    - AIによる改行機能をサポートし、翻訳品質をさらに向上
-    - 字幕スタイルのカスタマイズ
-- [x] 多様な翻訳効果をサポート
-  - [x] テキスト自動認識と手動ルールの2つのモードをサポート
-    - テキスト自動認識モードにより、ほとんどのWebサイトでルールを記述しなくても完全な翻訳が可能
-    - 手動ルールモードで、特定のWebサイトに合わせた最適な最適化が可能
-  - [x] 翻訳テキストスタイルのカスタマイズ
-  - [x] リッチテキストの翻訳と表示をサポートし、原文のリンクやその他のテキストスタイルを可能な限り保持
-  - [x] 翻訳文のみの表示（原文を非表示）をサポート
-- [x] 翻訳APIの高度な機能
-  - [x] カスタムAPIにより、理論上あらゆる翻訳インターフェースをサポート
-  - [x] 翻訳テキストの統合バッチ送信
-  - [x] ストリーミング伝送をサポートし、翻訳結果をリアルタイムで表示
-  - [x] AIコンテキスト（会話メモリ）機能をサポートし、翻訳品質を向上
-  - [x] カスタムAI用語集
-  - [x] すべてのインターフェースがフックやカスタムパラメータなどの高度な機能をサポート
-- [x] クライアント間のデータ同期
-  - [x] KISS-Worker（cloudflare/docker）
-  - [x] WebDAV
-- [x] カスタム翻訳ルール
-  - [x] ルールの購読/ルール共有
-  - [x] カスタム専門用語
-- [x] カスタムショートカットキー
-  - `Alt+Q` 翻訳をオン
-  - `Alt+C` スタイル切り替え
-  - `Alt+K` 設定ポップアップを開く
-  - `Alt+S` 翻訳ポップアップを開く/選択テキストを翻訳
-  - `Alt+O` 設定ページを開く
-  - `Alt+I` 入力ボックス翻訳
+- ページ全体の対訳表示（Alt+Q、ツールバー、右クリックメニュー、ページ上のフローティングボタン）
+- 選択したテキストの翻訳（翻訳ボックス、Alt+S）
+- マウスホバー翻訳（左 Ctrl キーを押しながら段落にポインタを合わせる）
+- 入力欄の翻訳（Alt+I。パスワード欄は送信しません）
+- YouTube™ の対訳字幕
+- サイトごとのルール、訳文スタイル、単語帳、ショートカット、同期（任意）
 
-## インストール
+## プライバシー
 
-> 注：以下の理由により、ブラウザ拡張機能の使用を優先することをお勧めします
->
-> - ブラウザ拡張機能の方が機能が完全です（ローカル言語認識、右クリックメニューなど）
-> - ユーザースクリプトはより多くの問題（クロスドメイン問題、スクリプトの競合など）に遭遇する可能性があります
+- 開発者はデータを一切収集しません。分析や広告のプログラムもありません。
+- 翻訳するテキストは、ブラウザから選んだ翻訳サービスへ直接送られます。API キーはブラウザ内にだけ保存されます。
+- API キーが未設定のときは、テキストを送信しません。
+- 選んでいない第三者サービスを使う機能（キーがないときの Google 翻訳、オンライン辞書など）は、初めて設定画面を開いたときに説明し、同意するまでオフのままです。
 
-- [x] ブラウザ拡張機能
-  - [x] Chrome [インストール](https://chrome.google.com/webstore/detail/kiss-translator/bdiifdefkgmcblbcghdlonllpjhhjgof?hl=ja)
-    - [x] Kiwi (Android)
-    - [x] Orion (iOS)
-  - [x] Edge [インストール](https://microsoftedge.microsoft.com/addons/detail/%E7%AE%80%E7%BA%A6%E7%BF%BB%E8%AF%91/jemckldkclkinpjighnoilpbldbdmmlh?hl=ja)
-  - [x] Firefox [インストール](https://addons.mozilla.org/ja/firefox/addon/kiss-translator/)
-  - [ ] Safari
-    - [ ] Safari (Mac)
-    - [ ] Safari (iOS) 
-  - [x] Thunderbird [ダウンロード](https://github.com/fishjar/kiss-translator/releases)
-- [x] ユーザースクリプト
-  - [x] Chrome/Edge/Firefox ([Tampermonkey](https://www.tampermonkey.net/)/[Violentmonkey](https://violentmonkey.github.io/)) [インストールリンク](https://fishjar.github.io/kiss-translator/kiss-translator.user.js)
-    - [Greasy Fork](https://greasyfork.org/zh-CN/scripts/472840-kiss-translator)
-  - [x] iOS Safari ([Userscripts Safari](https://github.com/quoid/userscripts)) [インストールリンク](https://fishjar.github.io/kiss-translator/kiss-translator-ios-safari.user.js)
+詳しくは[プライバシーポリシー](https://gaopei0924.github.io/cocogo-rules/privacy.html)をご覧ください。
 
-## 関連プロジェクト
-
-- データ同期サービス: [https://github.com/fishjar/kiss-worker](https://github.com/fishjar/kiss-worker)
-  - 本プロジェクトのデータ同期サービスとして使用できます。
-  - 個人のプライベートなルールリストの共有にも使用できます。
-  - セルフホスト、セルフマネジメント、データはプライベート。
-- コミュニティ購読ルール: [https://github.com/fishjar/kiss-rules](https://github.com/fishjar/kiss-rules)
-  - コミュニティによってメンテナンスされた、最新かつ最も完全な購読ルールリストを提供します。
-  - ルール関連の問題についての助けを求める。
-
-## よくある質問（FAQ）
-
-### ショートカットキーの設定方法
-
-拡張機能の管理ページで設定します。例： 
-
-- chrome [chrome://extensions/shortcuts](chrome://extensions/shortcuts)
-- firefox [about:addons](about:addons)
-
-### ルール設定の優先順位は？
-
-個人ルール > 購読ルール > グローバルルール
-
-グローバルルールの優先順位は最も低いですが、フォールバックルールとして非常に重要です。
-
-### API（Ollamaなど）のテストに失敗する
-
-APIテストの失敗には、一般的に以下の原因が考えられます：
-
-- アドレスが間違っている：
-  - 例えば `Ollama` にはネイティブAPIアドレスと `Openai` 互換のアドレスがありますが、本プラグインは現在、`Openai` 互換アドレスをサポートしており、`Ollama` ネイティブAPIアドレスはサポートしていません
-- 一部のAIモデルが統合翻訳をサポートしていない：
-  - この場合、統合翻訳を無効にするか、カスタムAPIを使用して対応できます。
-  - または、カスタムAPIを使用して対応します。詳細は[カスタムAPIサンプルドキュメント](https://github.com/fishjar/kiss-translator/blob/master/custom-api_v2.md)を参照してください
-- 一部のAIモデルでパラメータが一致しない：
-  - 例えば `Gemini` のネイティブAPIはパラメータの不一致が大きく、一部のバージョンのモデルが特定のパラメータをサポートしていないためエラーが返されることがあります。
-  - この場合、`Hook` を使用してリクエスト `body` を変更するか、`Gemini2` (`Openai` 互換アドレス) に切り替えることができます
-- サーバーのクロスドメイン制限によりアクセスが拒否され、403エラーが返される：
-  - 例えば `Ollama` を起動する際に、環境変数 `OLLAMA_ORIGINS=*` を追加する必要があります。参考：https://github.com/fishjar/kiss-translator/issues/174
-
-### 入力したAPIがユーザースクリプトで使用できない
-
-ユーザースクリプトは、リクエストを送信するためにドメインのホワイトリストを追加する必要があります。
-
-### カスタムAPIのhook関数の設定方法
-
-カスタムAPI機能は非常に強力で柔軟性があり、理論的にはどんな翻訳APIにも接続できます。
-
-サンプル参照： [custom-api_v2.md](https://github.com/fishjar/kiss-translator/blob/master/custom-api_v2.md)
-
-### ユーザースクリプトの設定ページに直接アクセスする方法
-
-設定ページアドレス： https://fishjar.github.io/kiss-translator/options.html
-
-## 今後の計画 
-
- 本プロジェクトは余暇に開発しており、厳密なタイムスケジュールはありません。コミュニティの共同構築を歓迎します。以下は初期段階の機能の方向性です：
-
-- [x] **テキストの統合送信**：リクエスト戦略を最適化し、翻訳APIの呼び出し回数を減らし、パフォーマンスを向上させます。
-- [x] **リッチテキスト翻訳の強化**：より複雑なページ構造やリッチテキストコンテンツの正確な翻訳をサポートします。
-- [x] **カスタム/AI APIの強化**：ストリーミング伝送、コンテキストメモリ、複数ラウンドの対話など、高度なAI機能をサポートします。
-- [x] **英語辞書のフォールバックメカニズム**：翻訳サービスが利用できない場合、他の辞書に切り替えるか、ローカル辞書での検索にフォールバックします。
-- [x] **YouTube字幕サポートの最適化**：ストリーミング字幕の結合と翻訳体験を改善し、途切れを減らします。
-- [ ] **ルール共同構築メカニズムのアップグレード**：より柔軟なルールの共有、バージョン管理、コミュニティレビュープロセスを導入します。
- 
- 特定の方向に興味がある場合は、[Issues](https://github.com/fishjar/kiss-translator/issues) で議論したり、PRを送信したりすることを歓迎します！
-
-## 開発ガイド
+## ビルド
 
 ```sh
-git clone [https://github.com/fishjar/kiss-translator.git](https://github.com/fishjar/kiss-translator.git)
-cd kiss-translator
-git checkout dev # PRを送信する場合はdevブランチにプッシュすることをお勧めします
+git clone https://github.com/gaopei0924/cocogo.git
+cd cocogo
 pnpm install
-pnpm build
+pnpm build:chrome   # build/chrome に出力
 ```
 
-## コミュニケーション
+## ライセンス
 
-- [Telegram グループ](https://t.me/+RRCu_4oNwrM2NmFl)に参加
+GPL-3.0（[LICENSE](LICENSE)）。元の著作権表示と変更点は [NOTICE](NOTICE) をご覧ください。
 
-## 寄付
+## 連絡先
 
-![appreciate](https://github.com/fishjar/kiss-translator/assets/1157624/ebaecabe-2934-4172-8085-af236f5ee399)
-
-## スポンサー
-
-<p align="center">
-<a href="https://platform.ephone.ai/" target="_blank">
-<img src="https://platform.ephone.ai/logo-e.png" width="96" /><br />
-<b>ePhone AI</b><br />
-開発者向けのAIモデルAPI中継・集約プラットフォーム。OpenAI、Claude、Gemini、DeepSeek、GLMなど、複数の大規模モデルをサポートしています。
-</a>
-</p>
-
-## ライセンス / License
-
-本プロジェクト（Cocogo）は **GNU General Public License v3.0（GPL-3.0-only）** の下で公開されています。ライセンス全文は [`LICENSE`](LICENSE) をご覧ください。
-
-**KISS Translator の派生物です**
-
-Cocogo は [KISS Translator](https://github.com/fishjar/kiss-translator)（原作者：**Gabe \<yugang2002@gmail.com\>**）の改変版（派生物）です。
-
-```
-Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
-Copyright (C) 2026 Cocogo（改変部分のみ）
-```
-
-Cocogo はオリジナルの著作物ではありません。元の設計および実装の大部分は原作者および KISS Translator の貢献者によるものであり、ここに深く感謝いたします。改変の開始日は **2026-07-30** です。改変内容の一覧、著作権表示および無保証条項は [`NOTICE`](NOTICE) に記載しています。
-
-**ソースコードの入手方法**
-
-- 本作品のソースコード：`<SOURCE_REPO_URL>`
-- 上流オリジナルのソースコード：<https://github.com/fishjar/kiss-translator>
-
-GPL-3.0 の要求に従い、本作品のバイナリを受け取った方は、上記の場所から完全かつ対応するソースコードを入手できます。
-
-**無保証について**
-
-本プログラムは「現状のまま（AS IS）」提供され、**いかなる保証も伴いません**。商品性および特定目的への適合性についての暗黙の保証も含まれません。品質および性能に関する一切のリスクは利用者が負うものとします。詳細は [`LICENSE`](LICENSE) の第 15、16、17 条をご覧ください。
-
-**サードパーティのライセンス**
-
-本プロジェクトが利用する第三者の依存パッケージには、それぞれ独自のライセンス（MIT、Apache-2.0、BSD、ISC など）が適用されます。一覧とライセンス全文は [`public/THIRD-PARTY-LICENSES.txt`](public/THIRD-PARTY-LICENSES.txt) に収録しています。
-
-**商標について**
-
-GPL-3.0 は商標権を一切許諾しません。「KISS Translator」は上流プロジェクトの名称であり、本プロジェクトが当該名称に言及するのは出典と帰属を示すためのみです。原作者による Cocogo への推奨、後援、提携関係を示すものではありません。
+- [GitHub Issues](https://github.com/gaopei0924/cocogo/issues)
+- support@wowgaopei.com

@@ -4,7 +4,7 @@ Cocogo 是 [KISS Translator](https://github.com/fishjar/kiss-translator)（作�
 
 ## Cocogo 上架準備（進行中）
 
-分支 `feat/webstore-release`（從 `fix/kobo-relayout` 分出來），準備上架 Chrome 線上應用程式商店。版本號仍是 2.0.28。
+分支 `feat/webstore-release`（從 `fix/kobo-relayout` 分出來），準備上架 Chrome 線上應用程式商店。版本號 2.1.0（2026-12-02 從 2.0.28 往上加）。
 
 - 新標誌：鸚鵡頭。2026-11-30 用 Higgsfield 產生四個方向、八張候選，選定 GPT Image 2.6 畫的這一張（候選稿在專案根目錄的 `上架資料/logo-候選-20261130/`）。青藍的頭與頭頂羽毛、白色臉、深色眼睛、橘色的嘴，頭和嘴圍成 Cocogo 的「C」。工具列圖示沒在翻譯時是灰色鸚鵡、翻譯中是彩色；擴充功能頁與商店用的 128 圖示照商店規格，鸚鵡只佔中央 96x96、四周留 16px 透明；設定頁的分頁圖示、Popup、劃詞翻譯框、YouTube 字幕按鈕也一起換。網頁上選字後出現的翻譯按鈕改成白色圓底上的鸚鵡，在深色、淺色網頁上都看得清楚。
 - 標誌的路徑只有一份（`src/config/brandMark.json`），介面裡的標誌與工具列 PNG 都從它產生。`gen-icons.mjs` 改用新的零依賴向量光柵器（`src/scripts/iconRaster.js`，支援標誌用到的 SVG 路徑），`node src/scripts/gen-icons.mjs public` 直接更新 `public/` 裡的圖示；Jest 會檢查 `public/` 的圖示和標誌一致，改了標誌忘了重新產生會失敗。
@@ -16,6 +16,14 @@ Cocogo 是 [KISS Translator](https://github.com/fishjar/kiss-translator)（作�
 - 拿掉 YouTube 字幕下載：字幕清單的「下載字幕 (VTT)」「下載原始字幕」與字幕選單的下載按鈕都移除，字幕選單在字幕準備好時改成顯示「字幕已就緒」。生詞本的匯出照舊。
 - 原生 Gemini 讀取模型清單時，金鑰改放在 `x-goog-api-key` 標頭，不再放進網址的 `?key=`（翻譯請求本來就用標頭）。
 - 商店會顯示的字串：en、de、es、fr 的摘要（`app_description`）改成提到網頁、選取文字與 YouTube™ 字幕，不只講讀書；en 的右鍵選單與快捷鍵名稱改成 Open Settings、Open Translation Box、Open Translation Box in New Window、Toggle Selection Translation、Show Translation Only。de、es、fr 的譯文還沒請母語人士確認。
+- 改用 Google 翻譯時的標示擴及更多地方：Popup 與網頁內的 Cocogo 面板在「翻譯服務」下方標示「Google 翻譯（OpenAI 尚未設定金鑰）」（整頁與懸停翻譯用的就是這個服務），YouTube 字幕選單也會標示。沒有金鑰又不能改用 Google 時，同樣位置會標示「尚未設定金鑰，不會送出翻譯」，Popup 的翻譯服務欄位變成紅色。網頁上的譯文本身不另外標示。
+- AI 詞典、AI 斷句與影片上下文增強選的 AI 服務沒有金鑰時，也在送出前停下；這些功能不能改用 Google，錯誤訊息只請你填金鑰。`apiTranslate` 沒有明確允許時預設不改用 Google，之後新增的呼叫端忘了傳參數也不會繞過同意。
+- 有道詞典的英音、美音改用瀏覽器內建的語音，不再連網。以前查詢結果一出現，就把單字放在網址裡送到百度朗讀、先下載音檔，而百度不在第三方服務的說明裡。
+- 清掉用不到的程式與文字：沒有呼叫端、把文字放在網址參數裡的 Google 線上語言偵測與百度朗讀函式；設定頁不再顯示的 Hook 說明、規則鉤子說明與自訂服務的 Hook 範例（約 350 行）。`custom-api.md`、`custom-api_v2.md` 開頭註明 Cocogo 不執行 Hook。
+- README（繁中、英、日、韓）改寫成 Cocogo 的說明：功能、隱私重點、從原始碼建置、和 KISS Translator 的差異、授權與聯絡方式。
+- 新增 `e2e/store_screenshots.py`：載入實際建置、用模擬翻譯服務，產生商店用的 1280×800 截圖與 440×280 小型宣傳圖（示範內容是公版書與自己寫的文章，掛在 `.example` 網域）。
+- 資安加強：拿掉「停用 CSP 名單」（會移除網站自己的 CSP 安全標頭；原本是讓規則注入 JS，規則程式碼已不執行），舊版留下的網路規則每次啟動與更新時清掉，匯入檔帶的名單直接丟掉。網頁讀得到的兩個檔案（`injector-shadowroot.js`、`injector-subtitle.js`）改用 `use_dynamic_url`，網站不能再拿固定的擴充功能網址偵測有沒有裝 Cocogo。Bing 字典查詢不再附 bing.com 的 Cookie（查過的字不會跟你的 Microsoft 帳號連在一起），單字也改成編碼後才放進網址。網頁內的 Cocogo 面板請背景頁開設定頁時，只能開固定的分頁。
+- 體驗改善：Popup 與 Cocogo 面板在「尚未設定金鑰」的提示旁多一個「填入金鑰」按鈕，直接打開設定頁的 API 設定。選字翻譯框的高度預設跟著內容（新安裝），短句不再配一大片空白。Popup、Cocogo 面板與翻譯框的語言選單，選好的值只顯示短名稱（「繁體中文」），不會被截成「繁體中文 - Tr…」。英文介面用字：Basic Settings、API Settings、Rule Settings、Style Settings、Sync Settings、Settings、Translation Service、Plain Text Translation。
 
 ## Cocogo 2026-11-30 Kobo 章節結尾
 

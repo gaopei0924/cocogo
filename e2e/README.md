@@ -17,7 +17,7 @@
 在 repo 根目錄：
 
 ```bash
-python3 e2e/run.py                                   # 全部 10 組，約 2 分鐘
+python3 e2e/run.py                                   # 全部 11 組，約 2 分鐘
 python3 e2e/run.py --only 7,8                        # 只跑指定的組別
 python3 e2e/run.py --headed                          # 顯示瀏覽器視窗
 python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可設 COCOGO_E2E_CHROME）
@@ -39,6 +39,7 @@ python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可�
 | 8 | 譯文回來前切換「僅顯示譯文」，晚到的段落也跟著目前的顯示方式 |
 | 9 | 規則快取還是舊版建置留下的內建清單（有 `*.kobo.com`、沒有閱讀器規則）時，閱讀器網址仍套用閱讀器規則 |
 | 10 | 仿閱讀器的分頁排版（多欄、量頁數、章節 iframe 不能捲動、`resize` 會重新量頁數）：擴充功能放進章節的容器不讓頁數多一頁；譯文只翻目前這一頁附近、不捲動章節文件；譯文把章節撐長後擴充功能請閱讀器重新量，一路翻到最後一頁每一段都翻得到；關掉翻譯後縮回原本的頁數；閱讀器不理會 `resize` 時最多請三次就停（這一段要等約 20 秒） |
+| 11 | Shadow DOM 與網站偵測：全域規則打開「掃描全部節點」後，注入頁面的腳本有執行，之後才建立的 Shadow DOM 裡的段落也翻到；網頁用固定的擴充功能網址（`chrome-extension://<ID>/injector-shadowroot.js`）讀不到 Cocogo 的檔案（manifest 的 `use_dynamic_url`） |
 
 ## 升級測試
 
@@ -52,10 +53,23 @@ python3 e2e/upgrade.py --old /tmp/cocogo-old --chrome /usr/bin/google-chrome
 
 新舊建置會輪流複製到同一個暫存資料夾（未封裝擴充功能的 ID 由路徑決定），不會動到 `--old`、`--new` 指到的資料夾。
 
+## 商店截圖
+
+`store_screenshots.py` 把建置好的擴充功能載入瀏覽器，翻譯服務換成本機的模擬服務（譯文是腳本裡事先寫好的繁體中文），在示範頁上實際操作後截圖。示範頁是《傲慢與偏見》第一章開頭（公版書）與一篇自己寫的英文短文，掛在 `.example` 網域（保留給範例用，不是真的網站），由 Playwright 直接回應。另外要裝 Pillow（`pip install pillow`）。
+
+```bash
+pnpm build:chrome
+python3 e2e/store_screenshots.py --chrome <Chrome for Testing> --out <資料夾>/zh_TW
+python3 e2e/store_screenshots.py --chrome <Chrome for Testing> --out <資料夾>/en --ui-lang en
+```
+
+輸出 `01-ebook.png`、`02-panel.png`、`03-selection.png`、`04-privacy.png`（1280×800）與 `promo-440x280.png`（中英文共用），都是不帶透明度的 PNG。設定頁的標題列會顯示建置識別，上架用的截圖要用提交後重新建置的版本截。
+
 ## 檔案
 
 - `run.py`：啟動瀏覽器、套用測試設定、逐組檢查
 - `upgrade.py`：升級測試，沿用 `run.py` 的工具
+- `store_screenshots.py`：商店截圖（1280×800）與小型宣傳圖（440×280），見下方「商店截圖」
 - `mock_ai.py`：OpenAI 相容的模擬翻譯服務，譯文是「譯：」加原文，可以切換成漏段、額度用完、限流、回得慢等模式
 - `pages.py`：測試頁（一般文章、仿 Kobo 閱讀器）
 
