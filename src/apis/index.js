@@ -220,38 +220,6 @@ export const apiFetchText = (url) =>
   fetchData(url, undefined, { expect: "text" });
 
 /**
- * 谷歌语言识别 API。
- * @param {string} text 待识别的原文文本
- * @returns {Promise<string>} 识别出的 ISO 语言简写代码 (e.g. "en")
- */
-export const apiGoogleLangdetect = async (text) => {
-  const params = {
-    client: "gtx",
-    dt: "t",
-    dj: 1,
-    ie: "UTF-8",
-    sl: "auto",
-    tl: "zh-CN",
-    q: text,
-  };
-  const input = `https://translate.googleapis.com/translate_a/single?${queryString.stringify(params)}`;
-  const init = {
-    headers: {
-      "Content-type": "application/json",
-    },
-  };
-  // 语言识别通常调用频繁，此处开启 useCache: true 节省请求开销
-  const res = await fetchData(input, init, { useCache: true });
-
-  if (res?.src) {
-    await putHttpCachePolyfill(input, init, res);
-    return res.src;
-  }
-
-  return "";
-};
-
-/**
  * 微软 Edge 在线词典检索（Bing 词典 HTML 爬取解析）。
  * 支持对划词选中的单词进行拼音、音标（英/美）、词意、时态及双语例句等多维度的解析。
  * @param {string} text 待检索查询的单词
@@ -268,10 +236,13 @@ export const apiMicrosoftDict = async (text) => {
   }
 
   const host = "https://www.bing.com";
-  const url = `${host}/dict/search?q=${text}&FORM=BDVSP6&cc=cn`;
+  // 單字要編碼：沒編碼時 & 或 # 會把網址切斷、多出別的查詢參數
+  const url = `${host}/dict/search?q=${encodeURIComponent(text)}&FORM=BDVSP6&cc=cn`;
+  // 🔒 不附 bing.com 的 Cookie（2026-12）：附上的話，查過的字可能跟你的 Microsoft 帳號連在一起。
+  //    以前註解說附 Cookie 是為了避免人機驗證；2026-12-02 不附 Cookie 連查三次都正常拿到詞條
   const str = await fetchData(
     url,
-    { credentials: "include" }, // 携带 credentials 以免遭到网站人机拦截限制
+    { credentials: "omit" },
     { useCache: false }
   );
   if (!str) {
@@ -500,18 +471,6 @@ export const apiYoudaoDict = async (text) => {
   }
 
   return null;
-};
-
-/**
- * 百度文本转语音 (TTS) API，可用于单词发音朗读。
- * @param {string} text 朗读文本
- * @param {string} lan 语言代号，默认 "uk" (英音)
- * @param {number} spd 语速 (1-9)，默认 3
- * @returns {Promise<ArrayBuffer>} TTS 音频字节流
- */
-export const apiBaiduTTS = (text, lan = "uk", spd = 3) => {
-  const input = `https://fanyi.baidu.com/gettts?${queryString.stringify({ lan, text, spd })}`;
-  return fetchData(input);
 };
 
 /**
@@ -756,6 +715,18 @@ const translateWithApi = async ({
 };
 
 /**
+ * AI 詞典、AI 斷句、上下文增強送出前的金鑰檢查：需要金鑰卻沒填就丟 MISSING_API_KEY_ERROR，
+ * 文字不會離開電腦（翻譯本身的檢查在 apiTranslate，那裡還能改用 Google）。
+ *
+ * @param {Object} apiSetting 這次要用的服務設定
+ */
+const assertApiKeyBeforeSend = (apiSetting) => {
+  if (needsKeyFallback(apiSetting)) {
+    throw createMissingApiKeyError(apiSetting, { canFallback: false });
+  }
+};
+
+/**
  * 全局统一翻译分发控制网关。
  * 承载了翻译缓存命中判断、并发批量队列合并、流式文本输出处理等最核心的工程化细节。
  * @param {Object} params
@@ -769,15 +740,17 @@ const translateWithApi = async ({
  * @param {boolean} params.useCache 是否应用本地请求缓存 (默认 true)
  * @param {boolean} params.usePool 是否应用限制连接池 (默认 true)
  * @param {AbortSignal} params.signal AbortController 传导的取消控制信号
- * @param {boolean} params.fallbackOnMissingKey 選用的服務缺少 API 金鑰時改用免金鑰的預設服務
- *   （預設 true；呼叫端應傳入 isKeyFallbackEnabled(setting)，設定頁的測試按鈕與輸入框翻譯一律關閉）
+ * @param {boolean} params.fallbackOnMissingKey 選用的服務缺少 API 金鑰時改用免金鑰的預設服務（Google 2）。
+ *   預設 false：沒有明確允許就不改送 Google。呼叫端傳 isKeyFallbackActive(setting)（開關打開、而且
+ *   同意使用第三方服務）；設定頁的測試按鈕與輸入框翻譯一律傳 false
  * @param {string} params.textFormat text 的格式：純文字 "text"（預設）或整頁翻譯序列化後的 "html"，
  *   決定改用備援服務時要不要跳脫 HTML，以及 AI 譯文要不要解碼實體（html 不解碼，保留佔位標籤）
  * @returns {Promise<Object>} 最终解析出的翻译响应数据 (trText, srLang, srCode, isSame)；
  *   改用備援服務時另有 keyFallback: { fromApiSlug, fromApiName, apiSlug, apiName }（見 markKeyFallbackResult）
  */
 export const apiTranslate = async ({
-  fallbackOnMissingKey = true,
+  // 🔒 預設不改送 Google：之後新增的呼叫端忘了傳，也不會繞過使用者的同意
+  fallbackOnMissingKey = false,
   textFormat = TEXT_FORMAT_TEXT,
   ...params
 }) => {
@@ -892,6 +865,8 @@ export const apiDict = async ({
   if (signal?.aborted) {
     throw new DOMException("The operation was aborted.", "AbortError");
   }
+  // 🔒 選的 AI 服務沒填金鑰：送出前就停下（AI 詞典不能改用 Google）
+  assertApiKeyBeforeSend(apiSetting);
 
   const markdown = await handleDict({
     text,
@@ -953,6 +928,9 @@ export const apiSubtitle = async ({
     return cache;
   }
 
+  // 🔒 AI 斷句的服務沒填金鑰：送出前就停下，呼叫端會改用一般斷句
+  assertApiKeyBeforeSend(apiSetting);
+
   // 2. 发起含有剧本前后文语义的字幕翻译请求
   const subtitles = await handleSubtitle({
     events,
@@ -992,6 +970,9 @@ export const apiSummarizeContext = async ({
   if (cache) {
     return cache;
   }
+
+  // 🔒 上下文增強的服務沒填金鑰：送出前就停下，字幕照常翻譯、只是沒有影片摘要
+  assertApiKeyBeforeSend(apiSetting);
 
   // 2. 调用大模型/特定接口生成视频提炼大纲
   const summary = await handleSummarize({

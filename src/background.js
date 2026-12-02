@@ -64,7 +64,6 @@ import { sha256 } from "./libs/utils";
 import { DEFAULT_UI_LANG, mapBrowserLangToUiLang } from "./libs/uiLanguage";
 import {
   MAX_NETWORK_RULE_ENTRIES,
-  buildCspRules,
   buildOriginRules,
 } from "./libs/networkRules";
 import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
@@ -418,8 +417,8 @@ const shortenEntry = (entry) =>
 
 /**
  * 記錄名單中沒有套用的項目（格式不符、超過數量上限），使用者才查得到規則為什麼沒生效。
- * @param {string} listName 設定欄位名稱（csplist / orilist）
- * @param {{invalid: string[], overflow: string[]}} result buildCspRules 等的結果
+ * @param {string} listName 設定欄位名稱（orilist）
+ * @param {{invalid: string[], overflow: string[]}} result buildOriginRules 的結果
  */
 function logSkippedEntries(listName, { invalid, overflow }) {
   if (invalid.length > 0) {
@@ -437,35 +436,27 @@ function logSkippedEntries(listName, { invalid, overflow }) {
 }
 
 /**
- * 依「停用 CSP 名單」「停用 Origin 名單」重建 declarativeNetRequest 動態規則。
+ * 依「停用 Origin 名單」重建 declarativeNetRequest 動態規則，並清掉舊版「停用 CSP 名單」留下的規則。
  *
- * 🔒 名單會被轉成瀏覽器層級的網路規則（移除 CSP 回應標頭、改寫 XHR 的 Origin），
- *    而 urlFilter 沒有錨點時是子字串比對。每個項目都要先通過 libs/networkRules.js 的驗證，
- *    轉成只比對該網站的條件；格式不符的項目略過並記錄。
+ * 🔒 「停用 CSP 名單」2026-12 拿掉：移除網站的 CSP 回應標頭等於拿掉網站自己防範惡意程式碼的保護，
+ *    原本是為了讓網站規則注入 JS，而規則的程式碼已經不會執行。設定裡留著的名單一律不套用，
+ *    舊版依名單加上的規則每次都清掉（安裝、更新、啟動與設定頁變更都會跑到這裡）。
+ * 🔒 Origin 名單會被轉成瀏覽器層級的網路規則（改寫 XHR 的 Origin），而 urlFilter 沒有錨點時是子字串比對。
+ *    每個項目都要先通過 libs/networkRules.js 的驗證，轉成只比對該網站的條件；格式不符的項目略過並記錄。
  *
- * @param {Object} params
- * @param {Array<string>|string} [params.csplist] 需移除 CSP 回應標頭的網址名單；undefined 表示不變
+ * @param {Object} [params]
  * @param {Array<string>|string} [params.orilist] 需改寫 Origin 請求標頭的網址名單；undefined 表示不變
+ *   （舊版還會傳 csplist，一律忽略）
  */
-async function updateCspRules({ csplist, orilist } = {}) {
+async function updateCspRules({ orilist } = {}) {
   try {
     const oldRules = await browser.declarativeNetRequest.getDynamicRules();
     const rulesToAdd = [];
-    const idsToRemove = [];
-
-    if (csplist !== undefined) {
-      idsToRemove.push(
-        ...oldRules
-          .filter(
-            (rule) =>
-              rule.id >= CSP_RULE_START_ID && rule.id < ORI_RULE_START_ID
-          )
-          .map((rule) => rule.id)
-      );
-      const result = buildCspRules(csplist, CSP_RULE_START_ID);
-      logSkippedEntries("csplist", result);
-      rulesToAdd.push(...result.rules);
-    }
+    const idsToRemove = oldRules
+      .filter(
+        (rule) => rule.id >= CSP_RULE_START_ID && rule.id < ORI_RULE_START_ID
+      )
+      .map((rule) => rule.id);
 
     if (orilist !== undefined) {
       idsToRemove.push(
@@ -479,7 +470,7 @@ async function updateCspRules({ csplist, orilist } = {}) {
     }
 
     // REVIEW: 部分不支援 MV3 動態規則的舊瀏覽器（如舊版 Firefox）會丟錯，
-    // 由 catch 記錄即可，基本功能不受影響，只是無法移除 CSP 限制。
+    // 由 catch 記錄即可，基本功能不受影響。
     if (idsToRemove.length > 0 || rulesToAdd.length > 0) {
       await browser.declarativeNetRequest.updateDynamicRules({
         removeRuleIds: idsToRemove,
@@ -552,11 +543,11 @@ browser.runtime.onInstalled.addListener(async (details) => {
     registerMsgDisplayScript();
   }
 
-  const { contextMenuType, csplist, orilist, subrulesList } =
+  const { contextMenuType, orilist, subrulesList } =
     await getSettingWithDefault();
 
   addContextMenus(contextMenuType);
-  updateCspRules({ csplist, orilist });
+  updateCspRules({ orilist });
   trySyncAllSubRules({ subrulesList });
 });
 
@@ -565,14 +556,8 @@ browser.runtime.onInstalled.addListener(async (details) => {
  * 此时从本地恢复日志级别、清空不需要的翻译长缓存、重建右键菜单，并与云端同步设置、本地规则与订阅规则。
  */
 browser.runtime.onStartup.addListener(async () => {
-  const {
-    clearCache,
-    contextMenuType,
-    subrulesList,
-    csplist,
-    orilist,
-    logLevel,
-  } = await getSettingWithDefault();
+  const { clearCache, contextMenuType, subrulesList, orilist, logLevel } =
+    await getSettingWithDefault();
 
   logger.setLevel(logLevel);
 
@@ -593,7 +578,7 @@ browser.runtime.onStartup.addListener(async () => {
   // REVIEW: 针对“Firefox 重启后菜单消失”的系统 Bug，此处在启动时必须重新添加一次 addContextMenus
   addContextMenus(contextMenuType);
 
-  updateCspRules({ csplist, orilist });
+  updateCspRules({ orilist });
   trySyncSettingAndRules();
   trySyncAllSubRules({ subrulesList });
 });
@@ -782,6 +767,24 @@ const queryTopFrameStateForSender = async (sender) => {
 };
 
 // 后台消息指令与对应处理器映射表
+// 設定頁可以直接打開的分頁（hash 路由）。🔒 只接受這份清單裡的路徑：
+// 網頁內的 Cocogo 面板也會送這個訊息，不能讓它開任意網址
+const OPTIONS_PAGE_PATHS = Object.freeze(["/apis"]);
+
+/**
+ * 打開設定頁；指定了清單裡的分頁（例如 API 設定）就直接開那一頁。
+ * @param {{path?: string}} [args]
+ */
+function openOptionsPage(args) {
+  const path = args?.path;
+  if (OPTIONS_PAGE_PATHS.includes(path)) {
+    return browser.tabs.create({
+      url: browser.runtime.getURL(`options.html#${path}`),
+    });
+  }
+  return browser.runtime.openOptionsPage();
+}
+
 const messageHandlers = {
   [MSG_FETCH]: (args) => fetchHandle(args), // 跨域请求代理
   [MSG_GET_HTTPCACHE]: (args) => getHttpCache(args), // 读取翻译 HTTP 缓存
@@ -791,7 +794,7 @@ const messageHandlers = {
   [MSG_PUT_HTTPCACHE]: (args, sender) =>
     sender?.tab?.incognito ? false : putHttpCache(args),
   [MSG_SHA256]: ({ text = "", salt = "" } = {}) => sha256(text, salt), // 代算缓存签名
-  [MSG_OPEN_OPTIONS]: () => browser.runtime.openOptionsPage(), // 打开设置选项页
+  [MSG_OPEN_OPTIONS]: (args) => openOptionsPage(args), // 打开设置选项页（可指定 API 設定等分頁）
   [MSG_SAVE_RULE]: (args) => saveRule(args, trySyncRules), // 写入/保存规则，並由背景頁直接同步
   [MSG_SYNC_RULES]: () => trySyncRules(), // 代前台同步個人規則
   [MSG_SYNC_DATA]: (args) => syncDataForPage(args), // 代設定頁同步單一設定檔

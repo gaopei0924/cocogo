@@ -45,7 +45,6 @@ export const DEFAULT_BLACKLIST = [
   "https://translate.google.com",
   "https://www.deepl.com/translator",
 ].filter(Boolean);
-export const DEFAULT_CSPLIST = []; // 默认禁用 CSP 安全策略的网址列表
 export const DEFAULT_ORILIST = ["https://dict.youdao.com"]; // 默认在跨域请求中需要重写 Origin 请求头的域名
 
 // --- 配置同步设置 ---
@@ -135,7 +134,9 @@ export const DEFAULT_TRANBOX_SETTING = {
   hideClickAway: false, // 鼠标点击页面空白处时，是否关闭翻译框
   simpleStyle: false, // 是否启用极简无边框设计风格
   followSelection: false, // 翻译结果框位置是否贴紧选中文本中心
-  autoHeight: false, // 翻译结果框高度是否自适应其文本内容长度
+  // 翻譯框高度跟著內容（2026-12 起新安裝預設開啟）：關閉時框固定約 800x600，短句翻譯下面整片空白。
+  // 已經存過設定的安裝維持原本的值
+  autoHeight: true,
   triggerMode: OPT_TRANBOX_TRIGGER_CLICK, // 划词触发翻译的行为模式
   btnPositionMode: OPT_TRANBOX_BTN_POSITION_FIXED, // 划词后弹出按钮的定位模式
   tranboxInteractMode: "-", // 翻译框内交互模式（"-"表示禁用）
@@ -266,7 +267,8 @@ export const DEFAULT_SETTING = {
   // touchTranslate: 2, // 触屏翻译 {5:单指双击，6:单指三击，7:双指双击} (作废)
   touchModes: [2], // 触屏移动端翻译触发行为配置 (数组，支持多选，如单指双击/三击)
   blacklist: DEFAULT_BLACKLIST.join(",\n"), // 禁用整页双语翻译的网址/黑名单列表
-  csplist: DEFAULT_CSPLIST.join(",\n"), // 强制禁用内容安全策略(CSP)以允许向翻译 API 发送请求的网址列表
+  // 「停用 CSP 名單」csplist 2026-12 拿掉：移除網站的 CSP 回應標頭會拿掉網站自己的安全防護。
+  // 舊設定裡留著的值不套用（背景頁每次都清掉舊規則），匯入時也丟掉
   orilist: DEFAULT_ORILIST.join(",\n"), // 需要改写或删除 Cross-Origin HTTP 请求头的网址列表
   // disableLangs: [], // 不翻译的语言(移至rule，作废)
   skipLangs: [], // 忽略翻译的语种代码列表 (即如果网页检测到是这些语言，则不触发自动整页翻译)

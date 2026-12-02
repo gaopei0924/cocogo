@@ -6,6 +6,8 @@ import { BRAND_COLOR } from "../config/brand";
 // 選單疊在影片上方的深色底，強調色一律取自品牌色票（取代殘留的舊 KISS 藍）
 const SWITCH_TRACK_ON = alpha(BRAND_COLOR, 0.8);
 const OPTION_SELECTED_BG = alpha(BRAND_COLOR, 0.3);
+// 不會送出翻譯的提示：深色半透明底上看得清楚的淺紅
+const KEY_NOTICE_ERROR_COLOR = "#ffb4ab";
 
 /**
  * Label 组件 - 单行文本溢出省略包装标签
@@ -219,6 +221,8 @@ function Select({ label, name, value, options, onChange, disabled }) {
  * @param {number} [props.progressed=0] - 字幕处理/下载进度百分比数值 (0 - 100)
  * @param {Function} props.updateSetting - 更新全局/字幕配置项的回调函数
  * @param {Array<object>} props.transApis - 系统当前配置的翻译 API 列表
+ * @param {{text: string, isError: boolean}|null} [props.keyNotice] - 字幕翻譯的服務沒有金鑰時的標示：
+ *   改用 Google 翻譯（isError false）或不送出（isError true），文字由 YouTubeCaptionProvider 產生
  */
 export function Menus({
   i18n,
@@ -226,6 +230,7 @@ export function Menus({
   progressed = 0,
   updateSetting,
   transApis,
+  keyNotice = null,
 }) {
   // 当快捷菜单的任何子选项发生更改时，统一向上层派发更新事件
   const handleChange = useCallback(
@@ -342,6 +347,22 @@ export function Menus({
         value={skipAd}
         label={i18n("is_skip_ad")}
       />
+      {/* 字幕翻譯的服務沒有金鑰：標出實際改用 Google 翻譯，或文字不會送出。可能比選單寬，允許換行 */}
+      {keyNotice && (
+        <div
+          role="note"
+          style={{
+            padding: "4px 8px",
+            lineHeight: "20px",
+            fontSize: 14,
+            opacity: 0.9,
+            // 一般情況沿用選單的白字；不會送出時才改成淺紅
+            ...(keyNotice.isError && { color: KEY_NOTICE_ERROR_COLOR }),
+          }}
+        >
+          {keyNotice.text}
+        </div>
+      )}
       {/* 字幕處理進度。原本這行是「下載字幕」按鈕：Chrome 線上應用程式商店可能把下載字幕
           視為協助下載受著作權保護的內容，2026-12 起只顯示進度、不提供下載 */}
       <div role="status" style={{ padding: "0px 8px", opacity: 0.8 }}>

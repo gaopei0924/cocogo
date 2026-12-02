@@ -8,6 +8,8 @@ import Button from "@mui/material/Button";
 import Grid from "@mui/material/Grid";
 import Snackbar from "@mui/material/Snackbar";
 import MuiAlert from "@mui/material/Alert";
+import Typography from "@mui/material/Typography";
+import Link from "@mui/material/Link";
 import { sendBgMsg, sendTabMsg, getCurTab } from "../../libs/msg";
 import { isExt } from "../../libs/client";
 import { useI18n, withShortcutHint } from "../../hooks/I18n";
@@ -22,13 +24,19 @@ import {
   MSG_TRANSINPUT_TOGGLE,
   OPT_LANGS_FROM_REVERSED as OPT_LANGS_FROM,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
+  isKeyFallbackActive,
 } from "../../config";
 import { saveRule } from "../../libs/rules";
+import {
+  KEY_STATUS_MISSING,
+  describeMissingKey,
+  formatMissingKeyLabel,
+} from "../../apis/keyFallback";
 import { tryClearCaches } from "../../libs/cache";
 import { kissLog } from "../../libs/log";
 import { ignoreSelectAutofill } from "../../libs/trustedEvent";
 import { getDomainOptions, truncateMiddle } from "../../libs/url";
-import { localizeLangOptions } from "../../libs/langOptions";
+import { localizeLangOptions, shortLangName } from "../../libs/langOptions";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
 import { useSetting } from "../../hooks/Setting";
 import PopupFooter from "./PopupFooter";
@@ -92,6 +100,7 @@ function HintedSwitch({ label, hint, ...switchProps }) {
  * @param {Function} props.setRule - 更新当前网页规则状态的 React setter
  * @param {Function} props.setSetting - 更新全局设置状态的 React setter
  * @param {Function} props.handleOpenSetting - 打开配置中心页面的回调函数
+ * @param {Function} [props.handleOpenApiSetting] - 打開設定頁的 API 設定（沒有金鑰時「填入金鑰」按鈕用）
  * @param {Function} [props.processActions] - 自定义动作处理器（若在非标准扩展环境，如 Shadow DOM 内部运行）
  * @param {boolean} [props.isContent=false] - 标识是否直接运行在页面 Content Script 上（如油猴脚本环境）
  */
@@ -101,6 +110,7 @@ export default function PopupCont({
   setRule,
   setSetting,
   handleOpenSetting,
+  handleOpenApiSetting,
   processActions,
   isContent = false,
 }) {
@@ -372,8 +382,26 @@ export default function PopupCont({
     [setting?.transApis]
   );
 
+  // 選用的服務還沒填金鑰時標出實際的處理：改用 Google 翻譯，或不送出。
+  // 用分頁裡翻譯器的設定（setting），懸停翻譯也用同一個服務；判斷與 apiTranslate 相同
+  const ruleApiSlug = rule?.apiSlug;
+  const keyStatus = useMemo(
+    () =>
+      describeMissingKey(
+        (setting?.transApis || []).find((api) => api.apiSlug === ruleApiSlug),
+        isKeyFallbackActive(setting)
+      ),
+    [setting, ruleApiSlug]
+  );
+  const keyStatusLabel = formatMissingKeyLabel(i18n, keyStatus);
+  const keyStatusId = useId();
+
   // 原文語言選項：「auto」顯示成介面語言的「自動偵測」（約 40 項，每次重算即可，i18n 每次渲染都是新函式）
   const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
+  // 面板只有 360px 寬，選好的語言只顯示名稱前半段（「繁體中文 - Traditional Chinese」→「繁體中文」），
+  // 完整名稱會被截成「繁體中文 - Tr…」；下拉清單裡仍是完整名稱
+  const renderLangValue = (options) => (value) =>
+    shortLangName(options.find(([lang]) => lang === value)?.[1] ?? value);
 
   // 快捷提取各种交互开关的当前启用状态
   const tranboxEnabled = setting?.tranboxSetting?.transOpen;
@@ -523,7 +551,10 @@ export default function PopupCont({
       <Stack direction="row" spacing={2}>
         <TextField
           select
-          SelectProps={{ MenuProps: { disablePortal: true } }}
+          SelectProps={{
+            MenuProps: { disablePortal: true },
+            renderValue: renderLangValue(fromLangOptions),
+          }}
           size="small"
           value={fromLang}
           name="fromLang"
@@ -540,7 +571,10 @@ export default function PopupCont({
 
         <TextField
           select
-          SelectProps={{ MenuProps: { disablePortal: true } }}
+          SelectProps={{
+            MenuProps: { disablePortal: true },
+            renderValue: renderLangValue(OPT_LANGS_TO),
+          }}
           size="small"
           value={toLang}
           name="toLang"
@@ -556,45 +590,81 @@ export default function PopupCont({
         </TextField>
       </Stack>
 
-      {/* 翻译引擎服务商与译文排版样式选择 */}
-      <Stack direction="row" spacing={2}>
-        <TextField
-          select
-          SelectProps={{ MenuProps: { disablePortal: true } }}
-          size="small"
-          value={apiSlug}
-          name="apiSlug"
-          label={i18n("translate_service")}
-          onChange={handleSelectChange}
-          fullWidth
-        >
-          {optApis.map(({ key, name }) => (
-            <MenuItem key={key} value={key}>
-              {name}
-            </MenuItem>
-          ))}
-        </TextField>
+      {/* 翻译引擎服务商与译文排版样式选择；服務沒有金鑰時，下面整列寬標出實際的處理 */}
+      <Stack spacing={0.5}>
+        <Stack direction="row" spacing={2}>
+          <TextField
+            select
+            SelectProps={{
+              MenuProps: { disablePortal: true },
+              SelectDisplayProps: keyStatusLabel
+                ? { "aria-describedby": keyStatusId }
+                : undefined,
+            }}
+            size="small"
+            value={apiSlug}
+            name="apiSlug"
+            label={i18n("translate_service")}
+            onChange={handleSelectChange}
+            error={keyStatus?.status === KEY_STATUS_MISSING}
+            fullWidth
+          >
+            {optApis.map(({ key, name }) => (
+              <MenuItem key={key} value={key}>
+                {name}
+              </MenuItem>
+            ))}
+          </TextField>
 
-        <TextField
-          select
-          SelectProps={{ MenuProps: { disablePortal: true } }}
-          size="small"
-          value={textStyle}
-          name="textStyle"
-          label={withShortcutHint(
-            i18n("text_style_alt"),
-            commands["toggleStyle"],
-            uiLang
-          )}
-          onChange={handleSelectChange}
-          fullWidth
-        >
-          {allTextStyles.map((item) => (
-            <MenuItem key={item.styleSlug} value={item.styleSlug}>
-              {item.styleName}
-            </MenuItem>
-          ))}
-        </TextField>
+          <TextField
+            select
+            SelectProps={{ MenuProps: { disablePortal: true } }}
+            size="small"
+            value={textStyle}
+            name="textStyle"
+            label={withShortcutHint(
+              i18n("text_style_alt"),
+              commands["toggleStyle"],
+              uiLang
+            )}
+            onChange={handleSelectChange}
+            fullWidth
+          >
+            {allTextStyles.map((item) => (
+              <MenuItem key={item.styleSlug} value={item.styleSlug}>
+                {item.styleName}
+              </MenuItem>
+            ))}
+          </TextField>
+        </Stack>
+        {keyStatusLabel && (
+          <Typography
+            id={keyStatusId}
+            variant="caption"
+            color={
+              keyStatus.status === KEY_STATUS_MISSING
+                ? "error"
+                : "text.secondary"
+            }
+            sx={{ px: 1.75 }}
+          >
+            {keyStatusLabel}
+            {handleOpenApiSetting && (
+              <>
+                {" "}
+                <Link
+                  component="button"
+                  type="button"
+                  variant="caption"
+                  onClick={handleOpenApiSetting}
+                  sx={{ verticalAlign: "baseline", fontWeight: 600 }}
+                >
+                  {i18n("key_missing_fix")}
+                </Link>
+              </>
+            )}
+          </Typography>
+        )}
       </Stack>
 
       {/* 域名规则设置与黑名单配置 */}

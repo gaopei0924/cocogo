@@ -1,8 +1,13 @@
 import { logger } from "../libs/log.js";
 import { apiSubtitle, apiSummarizeContext } from "../apis/index.js";
+import {
+  KEY_STATUS_MISSING,
+  describeMissingKey,
+  formatMissingKeyLabel,
+} from "../apis/keyFallback.js";
 import { BilingualSubtitleManager } from "./BilingualSubtitleManager.js";
 import { YouTubeSubtitleList } from "./YouTubeSubtitleList.js";
-import { API_SPE_TYPES } from "../config";
+import { API_SPE_TYPES, isKeyFallbackEnabled } from "../config";
 import { newI18n } from "../config";
 import { DEFAULT_UI_LANG } from "../libs/uiLanguage.js";
 import { getDocInfo } from "../libs/docInfo.js";
@@ -367,6 +372,7 @@ class YouTubeCaptionProvider {
   #getMenuProps() {
     const {
       transApis,
+      apiSetting,
       segSlug,
       skipAd,
       isBilingual,
@@ -374,11 +380,23 @@ class YouTubeCaptionProvider {
       showOrigin,
       aiContextSlug,
     } = this.#setting;
+    // 字幕翻譯的服務還沒填金鑰時，選單標出改用 Google 翻譯或不送出。
+    // fallbackOnMissingKey 是 subtitle.js 帶進來的 isKeyFallbackActive(setting)，與逐句翻譯的判斷相同
+    const keyStatus = describeMissingKey(
+      apiSetting,
+      isKeyFallbackEnabled(this.#setting)
+    );
     return {
       i18n: this.#i18n,
       updateSetting: this.updateSetting.bind(this),
       transApis,
       progressed: this.#progressedNum,
+      keyNotice: keyStatus
+        ? {
+            text: formatMissingKeyLabel(this.#i18n, keyStatus),
+            isError: keyStatus.status === KEY_STATUS_MISSING,
+          }
+        : null,
       formData: {
         segSlug,
         skipAd,

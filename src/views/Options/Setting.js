@@ -24,7 +24,6 @@ import {
   OPT_SHORTCUT_POPUP,
   OPT_SHORTCUT_SETTING,
   DEFAULT_BLACKLIST,
-  DEFAULT_CSPLIST,
   DEFAULT_ORILIST,
   MSG_CONTEXT_MENUS,
   MSG_UPDATE_CSP,
@@ -38,7 +37,7 @@ import { sendBgMsg } from "../../libs/msg";
 import { LogLevel } from "../../libs/log";
 import { tryClearCaches } from "../../libs/cache";
 import SettingBackup from "./SettingBackup";
-import NetworkListField, { cspListHelperText } from "./NetworkListField";
+import NetworkListField from "./NetworkListField";
 import KeyFallbackSwitch from "./KeyFallbackSwitch";
 import ThirdPartyConsentSwitch from "./ThirdPartyConsentSwitch";
 import ValidationInput from "../../hooks/ValidationInput";
@@ -141,9 +140,6 @@ export default function Settings() {
       case "contextMenuType":
         isExt && sendBgMsg(MSG_CONTEXT_MENUS, value);
         break;
-      case "csplist":
-        isExt && sendBgMsg(MSG_UPDATE_CSP, { csplist: value });
-        break;
       case "orilist":
         isExt && sendBgMsg(MSG_UPDATE_CSP, { orilist: value });
         break;
@@ -176,7 +172,6 @@ export default function Settings() {
     contextMenuType = 1,
     touchModes = [2],
     blacklist = DEFAULT_BLACKLIST.join(",\n"),
-    csplist = DEFAULT_CSPLIST.join(",\n"),
     orilist = DEFAULT_ORILIST.join(",\n"),
     transInterval = 100,
     langDetector = "-",
@@ -468,19 +463,13 @@ export default function Settings() {
               <MenuItem value={true}>{i18n("clear_cache_restart")}</MenuItem>
             </TextField>
 
-            {/* 跨域安全 CSP 旁路加载白名单与 Ori 白名单 */}
+            {/* 改寫 Origin 的網址名單（有道字典需要）。「停用 CSP 名單」2026-12 拿掉：
+                移除網站的 CSP 回應標頭會拿掉網站自己的安全防護 */}
             <NetworkListField
               label={i18n("disabled_orilist")}
               helperText={i18n("network_list_helper")}
               name="orilist"
               value={orilist}
-              onChange={handleChange}
-            />
-            <NetworkListField
-              label={i18n("disabled_csplist")}
-              helperText={cspListHelperText(i18n, uiLang)}
-              name="csplist"
-              value={csplist}
               onChange={handleChange}
             />
 

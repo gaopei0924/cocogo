@@ -71,4 +71,14 @@ describe("Chrome / Edge manifest 權限", () => {
     );
     expect(uncovered).toEqual([]);
   });
+
+  // 🔒 網頁可以試著讀 chrome-extension://<固定 ID>/injector-shadowroot.js，讀得到就知道裝了 Cocogo。
+  //    use_dynamic_url 讓網址裡的 ID 每次啟動都不同，只有擴充功能自己（runtime.getURL）拿得到
+  test("網頁讀得到的檔案都用動態網址，網站不能用固定網址偵測有沒有裝 Cocogo", () => {
+    const entries = chromeManifest.web_accessible_resources;
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.filter((entry) => entry.use_dynamic_url !== true)).toEqual(
+      []
+    );
+  });
 });

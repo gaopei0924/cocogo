@@ -113,17 +113,11 @@ describe("consent helpers", () => {
     const listed = THIRD_PARTY_CONSENT_ITEM_KEYS.map((key) => zh(key)).join(
       "\n"
     );
-    for (const name of [
-      "Google",
-      "Bing",
-      "有道",
-      "中國大陸",
-      "漢典",
-      "百度",
-      "Cookie",
-    ]) {
+    for (const name of ["Google", "Bing", "有道", "中國大陸", "漢典", "百度"]) {
       expect(listed).toContain(name);
     }
+    // Bing 字典 2026-12 起不附 Cookie（apis/index.js 的 apiMicrosoftDict），說明不能再這樣寫
+    expect(listed).not.toContain("Cookie");
   });
 });
 

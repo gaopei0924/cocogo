@@ -1,4 +1,4 @@
-import { localizeLangOptions } from "./langOptions";
+import { localizeLangOptions, shortLangName } from "./langOptions";
 import { OPT_LANGS_FROM_REVERSED } from "../config";
 import { newI18n } from "../config/i18n";
 
@@ -66,5 +66,17 @@ describe("localizeLangOptions", () => {
       "auto",
       "AutoDetect - AutoDetect",
     ]);
+  });
+});
+
+describe("shortLangName", () => {
+  test.each([
+    ["繁體中文 - Traditional Chinese", "繁體中文"],
+    ["English - English", "English"],
+    ["自動偵測", "自動偵測"],
+    ["", ""],
+    [undefined, ""],
+  ])("%p → %p", (name, short) => {
+    expect(shortLangName(name)).toBe(short);
   });
 });

@@ -20,3 +20,16 @@ export const localizeLangOptions = (options, i18n) =>
   options.map((option) =>
     option[0] === AUTO_LANG ? [AUTO_LANG, i18n("lang_auto_detect")] : option
   );
+
+/**
+ * 語言名稱的前半段，給窄的選單顯示已選的值：「繁體中文 - Traditional Chinese」→「繁體中文」。
+ * 沒有「 - 」的名稱（例如「自動偵測」）原樣回傳。
+ *
+ * @param {string} name 語言選項的名稱
+ * @returns {string}
+ */
+export const shortLangName = (name) => {
+  const text = typeof name === "string" ? name : String(name ?? "");
+  const [head] = text.split(" - ");
+  return head.trim() || text;
+};

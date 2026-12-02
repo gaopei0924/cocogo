@@ -38,7 +38,7 @@ import { publishAddWord } from "../../libs/addWordChannel";
 import { kissLog } from "../../libs/log";
 import { tryDetectLang } from "../../libs/detect";
 import { ignoreSelectAutofill } from "../../libs/trustedEvent";
-import { localizeLangOptions } from "../../libs/langOptions";
+import { localizeLangOptions, shortLangName } from "../../libs/langOptions";
 
 /**
  * 翻译交互核心表单组件 (集成源/目标语言选择、多引擎翻译、词典展示、汉典展示、语言检测与文本输入)
@@ -180,6 +180,10 @@ export default function TranForm({
 
   // 原文語言選項：「auto」顯示成「自動偵測」（i18n 每次渲染都是新函式，不用 useMemo）
   const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
+  // 三個選單排成一列，選好的語言只顯示名稱前半段（「繁體中文 - Traditional Chinese」→「繁體中文」），
+  // 不然會被截成「繁體中文 - Traditi…」；下拉清單裡仍是完整名稱
+  const renderLangValue = (options) => (value) =>
+    shortLangName(options.find(([lang]) => lang === value)?.[1] ?? value);
 
   const isWord = useMemo(() => isValidWord(text), [text]);
   const xs = useMemo(() => (isPlaygound ? 6 : 4), [isPlaygound]);
@@ -282,7 +286,10 @@ export default function TranForm({
               <Grid item xs={xs} md={md}>
                 <TextField
                   select
-                  SelectProps={{ MenuProps: { disablePortal: !isPlaygound } }}
+                  SelectProps={{
+                    MenuProps: { disablePortal: !isPlaygound },
+                    renderValue: renderLangValue(fromLangOptions),
+                  }}
                   fullWidth
                   size="small"
                   name="fromLang"
@@ -303,7 +310,10 @@ export default function TranForm({
               <Grid item xs={xs} md={md}>
                 <TextField
                   select
-                  SelectProps={{ MenuProps: { disablePortal: !isPlaygound } }}
+                  SelectProps={{
+                    MenuProps: { disablePortal: !isPlaygound },
+                    renderValue: renderLangValue(OPT_LANGS_TO),
+                  }}
                   fullWidth
                   size="small"
                   name="toLang"

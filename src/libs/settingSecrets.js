@@ -25,7 +25,6 @@
  */
 import { DEFAULT_API_LIST, fillDefaultApiModelListUrl } from "../config/api";
 import {
-  DEFAULT_CSPLIST,
   DEFAULT_MOUSE_HOVER_SETTING,
   DEFAULT_ORILIST,
   DEFAULT_SUBRULES_LIST,
@@ -110,13 +109,13 @@ export function serializeSettingForExport(
 }
 
 // 會改變網路行為、遠端內容或資料去向的設定：
-// - csplist / orilist：背景頁轉成瀏覽器層級的 DNR 規則（移除 CSP 回應標頭、改寫 Origin）
+// - orilist：背景頁轉成瀏覽器層級的 DNR 規則（改寫 Origin）。「停用 CSP 名單」csplist 2026-12 拿掉，
+//   匯入檔裡的值直接丟掉（見 OBSOLETE_SETTING_KEYS）
 // - subrulesList：從哪些網址下載訂閱規則
 // - transApis：翻譯內容與金鑰送往哪裡（只看類型、請求網址與模型列表網址）
 // - customStyles：插進每個翻譯網頁的譯文樣式（整段 CSS，經過清理仍能改變整個網頁的外觀）
 // 同步設定存在另外的儲存鍵，不在設定檔裡；頂層殘留的舊同步憑證見 SETTING_SECRET_KEYS。
 export const NETWORK_SETTING_KEYS = Object.freeze([
-  "csplist",
   "orilist",
   "subrulesList",
   "transApis",
@@ -125,9 +124,12 @@ export const NETWORK_SETTING_KEYS = Object.freeze([
 
 // 舊版設定可能沒有這些欄位，比照設定頁以預設值為準
 const NETWORK_LIST_DEFAULTS = Object.freeze({
-  csplist: DEFAULT_CSPLIST.join(",\n"),
   orilist: DEFAULT_ORILIST.join(",\n"),
 });
+
+// 已經拿掉的設定：匯入檔帶來的值一律丟掉，不存進設定
+// - csplist：「停用 CSP 名單」，會移除網站的 CSP 回應標頭（2026-12 拿掉，見 background.js 的 updateCspRules）
+export const OBSOLETE_SETTING_KEYS = Object.freeze(["csplist"]);
 
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
@@ -148,6 +150,9 @@ const NETWORK_ITEM_VALIDATORS = Object.freeze({
 
 // 單一欄位的檢查結果：[] 表示丟棄，否則是要保留的 [key, value]
 const reviewNetworkEntry = ([key, value]) => {
+  if (OBSOLETE_SETTING_KEYS.includes(key)) {
+    return [];
+  }
   if (hasOwn(NETWORK_LIST_DEFAULTS, key)) {
     return typeof value === "string" ? [[key, value]] : [];
   }
@@ -543,8 +548,6 @@ const changedCustomStyles = (imported, current) =>
     }));
 
 const NETWORK_CHANGE_FINDERS = Object.freeze({
-  csplist: (imported, current) =>
-    addedListEntries("csplist", imported, current),
   orilist: (imported, current) =>
     addedListEntries("orilist", imported, current),
   subrulesList: addedSubscriptions,

@@ -188,14 +188,23 @@ export const apiDisplayName = ({ apiName, apiSlug }) =>
  * 以前會照樣把文字送到選用的服務（不帶金鑰），再被對方拒絕；
  * Chrome 線上應用程式商店要求不能把使用者資料送給沒有說明過的對象，這種白送一趟的也不行。
  *
+ * AI 詞典、AI 斷句與上下文增強也用它，只是這些功能本來就不能改用 Google（canFallback: false），
+ * 錯誤訊息就只請使用者填金鑰，不提 Google 備援的開關。
+ *
  * @param {{apiName?: *, apiSlug: string}} apiSetting 翻譯服務設定
- * @returns {Error} name 是 MISSING_API_KEY_ERROR，apiName 是介面上顯示的服務名稱
+ * @param {Object} [options]
+ * @param {boolean} [options.canFallback=true] 這個功能打開 Google 備援後能不能翻
+ * @returns {Error} name 是 MISSING_API_KEY_ERROR，apiName 是介面上顯示的服務名稱，canFallback 同上
  */
-export const createMissingApiKeyError = (apiSetting) => {
+export const createMissingApiKeyError = (
+  apiSetting,
+  { canFallback = true } = {}
+) => {
   const apiName = apiDisplayName(apiSetting);
   return Object.assign(new Error(`"${apiName}" has no API key`), {
     name: MISSING_API_KEY_ERROR,
     apiName,
+    canFallback: canFallback !== false,
   });
 };
 
@@ -219,6 +228,58 @@ export const getKeyFallbackInfo = (apiSetting, fallbackOnMissingKey = true) =>
   fallbackOnMissingKey && needsKeyFallback(apiSetting)
     ? describeFallback(apiSetting, DEFAULT_API_SETTING)
     : null;
+
+// describeMissingKey 的兩種情況：改用 Google 翻譯、或不送出
+export const KEY_STATUS_FALLBACK = "fallback";
+export const KEY_STATUS_MISSING = "missing";
+
+/**
+ * 選用的服務還沒填金鑰時，這次翻譯實際會怎麼處理，給 Popup、網頁內的 Cocogo 面板與
+ * YouTube 字幕選單標示用。判斷與 apiTranslate 相同：
+ * - 允許改用 Google：{ status: "fallback", fromApiSlug, fromApiName, apiSlug, apiName }
+ * - 不允許（開關關閉或還沒同意使用第三方服務），文字不會送出：{ status: "missing", apiSlug, apiName }
+ * 不需要金鑰或已經填了金鑰時回傳 null。
+ *
+ * @param {Object|null|undefined} apiSetting 使用者選用的翻譯服務設定
+ * @param {boolean} fallbackOnMissingKey 是否允許改用備援服務（傳 isKeyFallbackActive(setting)）
+ * @returns {{status: string, apiSlug: string, apiName: string, fromApiSlug?: string, fromApiName?: string}|null}
+ */
+export const describeMissingKey = (apiSetting, fallbackOnMissingKey) => {
+  if (!needsKeyFallback(apiSetting)) {
+    return null;
+  }
+  if (fallbackOnMissingKey) {
+    return {
+      status: KEY_STATUS_FALLBACK,
+      ...describeFallback(apiSetting, DEFAULT_API_SETTING),
+    };
+  }
+  return {
+    status: KEY_STATUS_MISSING,
+    apiSlug: apiSetting.apiSlug,
+    apiName: apiDisplayName(apiSetting),
+  };
+};
+
+/**
+ * describeMissingKey 的結果轉成介面文字：「Google 翻譯（{name} 尚未設定金鑰）」或
+ * 「{name} 尚未設定金鑰，不會送出翻譯」。服務名稱是使用者自己取的，用函式當替換值，
+ * 名稱裡的 $&、$$ 才不會被 String.replace 當成替換樣式。
+ *
+ * @param {Function} i18n 介面文字函式
+ * @param {ReturnType<typeof describeMissingKey>} keyStatus
+ * @returns {string} 不需要標示時是空字串
+ */
+export const formatMissingKeyLabel = (i18n, keyStatus) => {
+  if (!keyStatus) {
+    return "";
+  }
+  const isFallback = keyStatus.status === KEY_STATUS_FALLBACK;
+  const name = isFallback ? keyStatus.fromApiName : keyStatus.apiName;
+  return i18n(
+    isFallback ? "key_fallback_service" : "key_missing_service"
+  ).replace("{name}", () => name);
+};
 
 /**
  * 在備援服務的翻譯結果附上 keyFallback：使用者選的服務與實際翻譯的服務，

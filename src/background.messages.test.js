@@ -12,6 +12,7 @@ import {
   KV_WORDS_KEY,
   MSG_GET_HTTPCACHE,
   MSG_INJECT_CSS,
+  MSG_OPEN_OPTIONS,
   MSG_PUT_HTTPCACHE,
   MSG_OPEN_TRANBOX,
   MSG_RELAY_TO_FRAMES,
@@ -39,6 +40,8 @@ jest.mock("webextension-polyfill", () => {
   });
   return {
     runtime: {
+      openOptionsPage: jest.fn(),
+      getURL: (path) => `chrome-extension://cocogo/${path}`,
       onInstalled: listen("onInstalled"),
       onStartup: listen("onStartup"),
       onMessage: listen("onMessage"),
@@ -49,6 +52,7 @@ jest.mock("webextension-polyfill", () => {
       insertCSS: jest.fn(),
     },
     tabs: {
+      create: jest.fn(),
       insertCSS: jest.fn(),
       sendMessage: jest.fn(),
     },
@@ -607,5 +611,29 @@ describe("a new iframe asks for the top frame's on/off state", () => {
       mockListeners.onMessage({ action: MSG_TRANS_TOP_STATE }, sender)
     ).resolves.toBeNull();
     expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+// Popup 與網頁內 Cocogo 面板的「填入金鑰」：直接打開設定頁的 API 設定
+describe("opening the settings page", () => {
+  test("opens the API settings when asked for that page", async () => {
+    await dispatch(MSG_OPEN_OPTIONS, { path: "/apis" });
+
+    expect(browser.tabs.create).toHaveBeenCalledWith({
+      url: "chrome-extension://cocogo/options.html#/apis",
+    });
+    expect(browser.runtime.openOptionsPage).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [undefined],
+    [{ path: "https://evil.example/" }],
+    [{ path: "/apis/../../evil" }],
+    [{ path: 42 }],
+  ])("anything else just opens the settings page (%p)", async (args) => {
+    await dispatch(MSG_OPEN_OPTIONS, args);
+
+    expect(browser.runtime.openOptionsPage).toHaveBeenCalledTimes(1);
+    expect(browser.tabs.create).not.toHaveBeenCalled();
   });
 });

@@ -1244,8 +1244,6 @@ const ApiFields = forwardRef(function ApiFields(
         onReset={handleReset}
         onDelete={handleDelete}
       />
-
-      {/* {apiType === OPT_TRANS_CUSTOMIZE && <pre>{i18n("custom_api_help")}</pre>} */}
     </Stack>
   );
 });

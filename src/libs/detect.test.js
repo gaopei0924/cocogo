@@ -1,5 +1,4 @@
 jest.mock("../apis", () => ({
-  apiGoogleLangdetect: jest.fn(),
   apiBaiduLangdetect: jest.fn(),
   apiBuiltinAIDetect: jest.fn(),
 }));
@@ -13,11 +12,7 @@ jest.mock("./browser", () => ({
 }));
 
 import { tryDetectLang } from "./detect";
-import {
-  apiGoogleLangdetect,
-  apiBaiduLangdetect,
-  apiBuiltinAIDetect,
-} from "../apis";
+import { apiBaiduLangdetect, apiBuiltinAIDetect } from "../apis";
 import { browser } from "./browser";
 import {
   OPT_LANGDETECTOR_ALL,
@@ -91,7 +86,6 @@ describe("tryDetectLang", () => {
       });
 
       await expect(tryDetectLang("こんにちは", detector)).resolves.toBe("ja");
-      expect(apiGoogleLangdetect).not.toHaveBeenCalled();
       expect(apiBaiduLangdetect).not.toHaveBeenCalled();
     }
   );
@@ -102,7 +96,6 @@ describe("tryDetectLang", () => {
     await expect(tryDetectLang("こんにちは", OPT_TRANS_BAIDU)).resolves.toBe(
       "ja"
     );
-    expect(apiGoogleLangdetect).not.toHaveBeenCalled();
   });
 
   test("falls back to the browser detector when the remote one fails", async () => {
@@ -122,7 +115,6 @@ describe("tryDetectLang", () => {
     });
 
     await expect(tryDetectLang("hello", "-")).resolves.toBe("en");
-    expect(apiGoogleLangdetect).not.toHaveBeenCalled();
     expect(apiBaiduLangdetect).not.toHaveBeenCalled();
     expect(apiBuiltinAIDetect).not.toHaveBeenCalled();
   });

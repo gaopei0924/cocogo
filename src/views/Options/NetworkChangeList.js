@@ -8,7 +8,6 @@ const MAX_VALUE_LENGTH = 80;
 
 // 每個設定欄位在確認框裡的標題（說明它會影響什麼）
 const CHANGE_TITLE_KEYS = Object.freeze({
-  csplist: "import_network_csplist",
   orilist: "import_network_orilist",
   subrulesList: "import_network_subrules",
   transApis: "import_network_apis",

@@ -17,9 +17,10 @@ const BRAND_RGB = /8,\s*145,\s*178/;
  * 渲染字幕快捷選單。
  *
  * @param {Object} [formData] 覆寫表單值。
+ * @param {Object} [props] 其他要覆寫的屬性（例如 keyNotice）。
  * @returns {{container: HTMLElement, root: Object}} 渲染結果。
  */
-function renderMenus(formData = {}) {
+function renderMenus(formData = {}, props = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -37,7 +38,10 @@ function renderMenus(formData = {}) {
         progressed={100}
         updateSetting={jest.fn()}
         downloadSubtitle={jest.fn()}
-        transApis={[{ apiSlug: "openai", apiName: "OpenAI", apiType: "OpenAI" }]}
+        transApis={[
+          { apiSlug: "openai", apiName: "OpenAI", apiType: "OpenAI" },
+        ]}
+        {...props}
       />
     );
   });
@@ -90,5 +94,42 @@ describe("字幕快捷選單", () => {
     });
     expect(option.style.background).toMatch(BRAND_RGB);
     expect(container.innerHTML).not.toMatch(OLD_BLUE);
+  });
+  // 字幕翻譯的服務沒有金鑰：標出改用 Google 翻譯，或文字不會送出（文字由 YouTubeCaptionProvider 產生）
+  test("shows which service really translates the subtitles", () => {
+    rendered = renderMenus(
+      {},
+      {
+        keyNotice: {
+          text: "Google 翻譯（OpenAI 尚未設定金鑰）",
+          isError: false,
+        },
+      }
+    );
+    const note = rendered.container.querySelector('[role="note"]');
+
+    expect(note.textContent).toBe("Google 翻譯（OpenAI 尚未設定金鑰）");
+    expect(note.style.color).toBe("");
+    // 放在進度那一行的上面
+    expect(note.nextElementSibling.getAttribute("role")).toBe("status");
+  });
+
+  test("highlights the notice when nothing will be sent", () => {
+    rendered = renderMenus(
+      {},
+      {
+        keyNotice: { text: "OpenAI 尚未設定金鑰，不會送出翻譯", isError: true },
+      }
+    );
+    const note = rendered.container.querySelector('[role="note"]');
+
+    expect(note.textContent).toBe("OpenAI 尚未設定金鑰，不會送出翻譯");
+    expect(note.style.color).toMatch(/255,\s*180,\s*171/);
+  });
+
+  test("shows no notice when the service is ready", () => {
+    rendered = renderMenus();
+
+    expect(rendered.container.querySelector('[role="note"]')).toBeNull();
   });
 });

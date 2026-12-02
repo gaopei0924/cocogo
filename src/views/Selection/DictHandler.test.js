@@ -11,10 +11,15 @@ jest.mock("../../apis", () => ({
   apiYoudaoDict: jest.fn(),
 }));
 
-jest.mock("./AudioBtn", () => ({
-  AudioBtn: () => null,
-  BaiduAudioBtn: () => null,
-}));
+// 發音按鈕換成看得到參數的替身：有道的英音、美音要用瀏覽器內建的語音，不再連到百度
+jest.mock("./AudioBtn", () => {
+  const { createElement } = require("react");
+  return {
+    AudioBtn: () => null,
+    BrowserTtsBtn: ({ text, lang }) =>
+      createElement("span", { "data-tts-lang": lang, "data-tts-text": text }),
+  };
+});
 
 jest.mock("../../hooks/I18n", () => {
   const { I18N } = jest.requireActual("../../config/i18n");
@@ -58,7 +63,9 @@ describe("詞典例句", () => {
       ecs: [{ pos: "v.", lis: ["跑步"] }],
       sentences: [{ eng: "I run every day", chs: "我每天跑步" }],
     };
-    const { container, root } = render(dictHandlers[OPT_DICT_BING].uiTrans(data));
+    const { container, root } = render(
+      dictHandlers[OPT_DICT_BING].uiTrans(data)
+    );
 
     const word = findByText(container, "run");
     expect(word).toBeTruthy();
@@ -72,7 +79,9 @@ describe("詞典例句", () => {
 
   test("有道：查詢字的高亮同樣改用主題主色", () => {
     const data = {
-      ec: { word: { "return-phrase": "run", trs: [{ pos: "v.", tran: "跑" }] } },
+      ec: {
+        word: { "return-phrase": "run", trs: [{ pos: "v.", tran: "跑" }] },
+      },
       blng_sents_part: {
         "sentence-pair": [
           { sentence: "We run fast", "sentence-translation": "我們跑得快" },
@@ -87,6 +96,30 @@ describe("詞典例句", () => {
     expect(word).toBeTruthy();
     expect(window.getComputedStyle(word).color).toBe("rgb(14, 116, 144)");
     expect(container.textContent).toContain("例句");
+    act(() => root.unmount());
+  });
+
+  test("有道：英音、美音用瀏覽器內建的語音，不把單字送到百度", () => {
+    const data = {
+      ec: {
+        word: {
+          "return-phrase": "harbor",
+          ukphone: "ˈhɑːbə",
+          usphone: "ˈhɑrbər",
+        },
+      },
+    };
+    const { root } = render(dictHandlers[OPT_DICT_YOUDAO].uiAudio(data));
+
+    // 容器掛在 document.body 底下，直接查整份文件
+    const voices = [...document.querySelectorAll("[data-tts-lang]")].map(
+      (el) => [el.dataset.ttsLang, el.dataset.ttsText]
+    );
+    expect(voices).toEqual([
+      ["en-GB", "harbor"],
+      ["en-US", "harbor"],
+    ]);
+    expect(document.body.innerHTML).not.toMatch(/baidu|gettts/i);
     act(() => root.unmount());
   });
 });

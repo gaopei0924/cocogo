@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "__MSG_app_name__",
   "description": "__MSG_app_description__",
-  "version": "2.0.28",
+  "version": "2.1.0",
   "default_locale": "en",
   "author": "Cocogo",
   "homepage_url": "https://github.com/gaopei0924/cocogo-rules",

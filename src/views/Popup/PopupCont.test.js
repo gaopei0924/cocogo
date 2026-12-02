@@ -5,7 +5,12 @@ import { sendBgMsg, getCurTab } from "../../libs/msg";
 import { tryClearCaches } from "../../libs/cache";
 import { saveRule } from "../../libs/rules";
 import { kissLog } from "../../libs/log";
-import { MSG_SAVE_RULE } from "../../config";
+import {
+  MSG_SAVE_RULE,
+  OPT_TRANS_OPENAI,
+  THIRD_PARTY_CONSENT_DENIED,
+  THIRD_PARTY_CONSENT_GRANTED,
+} from "../../config";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,6 +22,9 @@ const MOCK_TEXTS = {
   popup_rule_save_failed: "本站規則儲存失敗，請稍後再試。",
   popup_blacklist_added: "已加入黑名單：{0}",
   popup_blacklist_removed_one: "已移出黑名單：{0}",
+  key_fallback_service: "Google 翻譯（{name} 尚未設定金鑰）",
+  key_missing_service: "{name} 尚未設定金鑰，不會送出翻譯",
+  key_missing_fix: "填入金鑰",
 };
 
 jest.mock("../../libs/msg", () => ({
@@ -414,6 +422,151 @@ describe("PopupCont", () => {
     // example.com 不是清單裡的項目，按鈕應該是「加入」而不是假裝能移出
     expect(view.button("remove_from_blacklist")).toBeUndefined();
     expect(view.button("add_to_blacklist")).not.toBeUndefined();
+    view.unmount();
+  });
+});
+
+// 選用的服務還沒填金鑰：「翻譯服務」下面整列標出實際的處理（整頁與懸停翻譯都用這個服務）
+describe("PopupCont service without an API key", () => {
+  const openai = (update = {}) => ({
+    apiSlug: "openai",
+    apiName: "OpenAI",
+    apiType: OPT_TRANS_OPENAI,
+    key: "",
+    url: "",
+    ...update,
+  });
+
+  const renderWith = (setting, props = {}) =>
+    render({
+      rule: {
+        transOpen: "false",
+        textStyle: "",
+        apiSlug: "openai",
+        fromLang: "auto",
+        toLang: "zh-TW",
+      },
+      setting,
+      ...props,
+    });
+
+  const serviceField = (view) =>
+    view.query('input[name="apiSlug"]').closest(".MuiInputBase-root");
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockContextSetting = { uiLang: "zh_TW", blacklist: "" };
+    sendBgMsg.mockResolvedValue([]);
+    getCurTab.mockResolvedValue({ id: 1, url: "https://example.com/a" });
+  });
+
+  test("says Google translates instead once third-party services are allowed", async () => {
+    const view = await renderWith({
+      transApis: [openai()],
+      thirdPartyConsent: THIRD_PARTY_CONSENT_GRANTED,
+    });
+
+    const note = [...view.queryAll(".MuiTypography-caption")].find(
+      (node) => node.textContent === "Google 翻譯（OpenAI 尚未設定金鑰）"
+    );
+    expect(note).toBeTruthy();
+    const combobox = serviceField(view).querySelector('[role="combobox"]');
+    expect(combobox.getAttribute("aria-describedby")).toBe(note.id);
+    expect(serviceField(view).classList.contains("Mui-error")).toBe(false);
+    view.unmount();
+  });
+
+  test.each([
+    ["before the user has decided", { thirdPartyConsent: "unset" }],
+    [
+      "after the user declined",
+      { thirdPartyConsent: THIRD_PARTY_CONSENT_DENIED },
+    ],
+    [
+      "with the Google switch off",
+      {
+        thirdPartyConsent: THIRD_PARTY_CONSENT_GRANTED,
+        fallbackOnMissingKey: false,
+      },
+    ],
+  ])("warns that nothing is sent %s", async (_, update) => {
+    const view = await renderWith({ transApis: [openai()], ...update });
+
+    expect(view.container.textContent).toContain(
+      "OpenAI 尚未設定金鑰，不會送出翻譯"
+    );
+    expect(view.container.textContent).not.toContain("Google 翻譯（");
+    expect(serviceField(view).classList.contains("Mui-error")).toBe(true);
+    view.unmount();
+  });
+
+  test.each([
+    ["the service has a key", { transApis: [openai({ key: "sk-test" })] }],
+    ["the rule's service is not in the list", { transApis: [] }],
+  ])("shows nothing extra when %s", async (_, setting) => {
+    const view = await renderWith({
+      thirdPartyConsent: THIRD_PARTY_CONSENT_GRANTED,
+      ...setting,
+    });
+
+    expect(view.container.textContent).not.toContain("尚未設定金鑰");
+    const combobox = serviceField(view).querySelector('[role="combobox"]');
+    expect(combobox.hasAttribute("aria-describedby")).toBe(false);
+    view.unmount();
+  });
+
+  // 提示旁的「填入金鑰」直接打開設定頁的 API 設定（Popup 與網頁內面板各自傳入怎麼打開）
+  test("offers a button that opens the API settings", async () => {
+    const handleOpenApiSetting = jest.fn();
+    const view = await renderWith(
+      { transApis: [openai()], thirdPartyConsent: "unset" },
+      { handleOpenApiSetting }
+    );
+
+    const button = view.button("填入金鑰");
+    expect(button).toBeTruthy();
+    act(() => button.click());
+    expect(handleOpenApiSetting).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  test("shows no button when no handler is given", async () => {
+    const view = await renderWith({
+      transApis: [openai()],
+      thirdPartyConsent: "unset",
+    });
+
+    expect(view.button("填入金鑰")).toBeUndefined();
+    view.unmount();
+  });
+});
+
+// 面板只有 360px 寬：選好的語言只顯示名稱前半段，下拉清單裡仍是完整名稱
+describe("PopupCont language selects", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockContextSetting = { uiLang: "zh_TW", blacklist: "" };
+    sendBgMsg.mockResolvedValue([]);
+    getCurTab.mockResolvedValue({ id: 1, url: "https://example.com/a" });
+  });
+
+  test("the chosen target language shows only its short name", async () => {
+    const view = await render();
+    const shown = view
+      .query('input[name="toLang"]')
+      .closest(".MuiInputBase-root")
+      .querySelector('[role="combobox"]').textContent;
+
+    expect(shown).toBe("繁體中文");
+
+    await view.openSelect("toLang");
+    expect(
+      view
+        .queryAll('[role="option"]')
+        .some(
+          (option) => option.textContent === "繁體中文 - Traditional Chinese"
+        )
+    ).toBe(true);
     view.unmount();
   });
 });

@@ -6,6 +6,7 @@ import { browser } from "../../libs/browser";
 import { useDocumentLang } from "../../hooks/I18n";
 import Header from "./Header";
 import {
+  MSG_OPEN_OPTIONS,
   MSG_OPEN_SEPARATE_WINDOW,
   MSG_TRANS_GETRULE,
   resolveApiPromptList,
@@ -242,6 +243,16 @@ export default function Popup() {
     browser?.runtime.openOptionsPage();
   }, []);
 
+  // 沒有金鑰的提示旁「填入金鑰」：由背景頁直接打開設定頁的 API 設定
+  const handleOpenApiSetting = useCallback(async () => {
+    try {
+      await sendBgMsg(MSG_OPEN_OPTIONS, { path: "/apis" });
+      window.close();
+    } catch (err) {
+      kissLog("open api setting", err);
+    }
+  }, []);
+
   // 页面挂载时：获取当前网页的规则和全局配置
   useEffect(() => {
     if (isSeparate) {
@@ -321,6 +332,7 @@ export default function Popup() {
         setRule={setRule}
         setSetting={setSetting}
         handleOpenSetting={handleOpenSetting}
+        handleOpenApiSetting={handleOpenApiSetting}
       />
     );
   };

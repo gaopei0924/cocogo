@@ -1,7 +1,7 @@
 import { I18N } from "./i18n";
 import { OPT_STYLE_ALL } from "./styles";
 
-// 繁中（台灣）介面文案的用語守門：太太看的是 zh_TW，陸式用語和重複的選項名稱都要擋住
+// 繁中（台灣）介面文案的用語守門：主要使用者看的是 zh_TW，陸式用語和重複的選項名稱都要擋住
 const zhTWValues = () =>
   Object.entries(I18N).filter(([, value]) => typeof value?.zh_TW === "string");
 

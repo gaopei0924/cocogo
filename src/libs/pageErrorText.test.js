@@ -136,6 +136,23 @@ describe("formatPageErrorText", () => {
     );
   });
 
+  // AI 詞典、AI 斷句、上下文增強不能改用 Google：只請使用者填金鑰，不提那兩個開關
+  test("features that cannot use Google only ask for a key", () => {
+    const error = createMissingApiKeyError(
+      { apiSlug: "openai", apiName: "我的 OpenAI" },
+      { canFallback: false }
+    );
+    const zh = formatPageErrorText(error, { uiLang: "zh_TW" });
+
+    expect(zh).toBe(
+      "「我的 OpenAI」還沒設定 API 金鑰，文字沒有送出。請到設定頁填入金鑰。"
+    );
+    expect(zh).not.toMatch(/Google|第三方/);
+    expect(formatPageErrorText(error, { uiLang: "en" })).toBe(
+      '"我的 OpenAI" has no API key, so nothing was sent. Add a key in Settings.'
+    );
+  });
+
   test("names the service by its slug when it has no name", () => {
     const error = createMissingApiKeyError({ apiSlug: "Claude", apiName: "" });
     expect(formatPageErrorText(error, { uiLang: "zh_TW" })).toMatch(

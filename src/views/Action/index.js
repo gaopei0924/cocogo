@@ -32,6 +32,15 @@ export default function Action({ translator, processActions }) {
     }
   }, []);
 
+  // 沒有金鑰的提示旁「填入金鑰」：直接打開設定頁的 API 設定（背景頁只接受固定的幾個分頁）
+  const handleOpenApiSetting = useCallback(() => {
+    if (isExt) {
+      sendBgMsg(MSG_OPEN_OPTIONS, { path: "/apis" });
+    } else {
+      window.open(`${process.env.REACT_APP_OPTIONSPAGE}#/apis`, "_blank");
+    }
+  }, []);
+
   // 绑定挂载副作用：点击页面空白区域（window 外部）时自动收起面板
   useEffect(() => {
     const handleWindowClick = () => {
@@ -114,6 +123,7 @@ export default function Action({ translator, processActions }) {
                 setRule={setRule}
                 setSetting={setSetting}
                 handleOpenSetting={handleOpenSetting}
+                handleOpenApiSetting={handleOpenApiSetting}
                 processActions={processActions}
                 isContent={true} // 标明是直接嵌入在网页内容上的浮层面板，而不是浏览器扩展栏顶部的 popup 面板
               />
