@@ -1,218 +1,80 @@
-# KISS Translator 简约翻译
+# Cocogo
 
-[English](README.en.md) | [中文](README.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
+[繁體中文](README.md) | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-一个简约、开源的 [双语对照翻译扩展 & 油猴脚本](https://github.com/fishjar/kiss-translator)。
+Cocogo 是 Chrome 擴充功能，把外文網頁變成雙語對照：原文一行、譯文一行，預設譯成繁體中文（台灣）。
 
-[kiss-translator.webm](https://github.com/fishjar/kiss-translator/assets/1157624/f7ba8a5c-e4a8-4d5a-823a-5c5c67a0a47f)
+Cocogo 以 [KISS Translator](https://github.com/fishjar/kiss-translator)（原作者 Gabe）為基礎修改，依 GPL-3.0 授權發布，由 gaopei0924 獨立維護，不是 KISS Translator 的官方版本。
 
-## 特性
+## 功能
 
-- [x] 保持简约
-- [x] 开放源代码
-- [x] 适配常见浏览器
-  - [x] Chrome/Edge
-  - [x] Firefox
-  - [x] Kiwi (Android)
-  - [x] Orion (iOS)
-  - [x] Safari
-  - [x] Thunderbird
-- [x] 支持多种翻译服务
-  - [x] Google/Microsoft
-  - [x] Tencent/Volcengine
-  - [x] OpenAI/Gemini/Claude/Ollama/DeepSeek/OpenRouter
-  - [x] DeepL/DeepLX
-  - [x] AzureAI/CloudflareAI
-  - [x] Chrome浏览器内置AI翻译(BuiltinAI)
-- [x] 覆盖常见翻译场景
-  - [x] 网页双语对照翻译
-  - [x] 输入框翻译
-    - 通过快捷键立即将输入框内文本翻译成其他语言
-  - [x] 划词翻译
-    - [x] 任意页面打开翻译框，可用多种翻译服务对比翻译
-    - [x] 英文词典翻译
-    - [x] 收藏词汇
-  - [x] 鼠标悬停翻译
-  - [x] YouTube 字幕翻译
-    - 支持任意翻译服务对视频字幕进行翻译并双语显示
-    - 内置基础的字幕合并与断句算法，提升翻译效果
-    - 支持AI断句功能，可进一步提升翻译质量
-    - 自定义字幕样式
-- [x] 支持多样翻译效果
-  - [x] 支持自动识别文本与手动规则两种模式
-    - 自动识别文本模式使得绝大部分网站无需编写规则也能翻译完整
-    - 手动规则模式，可以针对特定网站极致优化
-  - [x] 自定义译文样式
-  - [x] 支持富文本翻译及显示，能够尽量保留原文中的链接及其他文本样式
-  - [x] 支持仅显示译文（隐藏原文）
-- [x] 翻译接口高级功能
-  - [x] 通过自定义接口，理论上支持任何翻译接口
-  - [x] 聚合批量发送翻译文本
-  - [x] 支持流式传输，实时显示翻译结果
-  - [x] 支持AI上下文会话记忆功能，提升翻译效果
-  - [x] 自定义AI术语词典
-  - [x] 所有接口均支持Hook和自定义参数等高级功能
-- [x] 跨客户端数据同步
-  - [x] KISS-Worker（cloudflare/docker）
-  - [x] WebDAV
-- [x] 自定义翻译规则
-  - [x] 规则订阅/规则分享
-  - [x] 自定义专业术语
-- [x] 自定义快捷键
-  - `Alt+Q` 开启翻译
-  - `Alt+C` 切换样式
-  - `Alt+K` 打开设置弹窗
-  - `Alt+S` 打开翻译弹窗/翻译选中文字
-  - `Alt+O` 打开设置页面
-  - `Alt+I` 输入框翻译
+- **整頁雙語對照**：按 Alt+Q、工具列按鈕、右鍵選單或網頁上的浮動按鈕開啟，捲到哪裡譯到哪裡。
+- **網頁版電子書**：在網頁閱讀器裡逐段對照閱讀。
+- **選字翻譯**：選取文字後按翻譯按鈕（或 Alt+S），在翻譯框看譯文，可以同時比較幾個服務的結果。
+- **懸停翻譯**：按住左邊的 Ctrl 鍵，把滑鼠移到段落上。
+- **輸入框翻譯**：在輸入框按 Alt+I；密碼欄位一律不送出。
+- **YouTube™ 雙語字幕**：開啟字幕後同時顯示原文與譯文，可以用 AI 斷句。
+- **網站規則、譯文樣式、生字本、快捷鍵**。
+- **同步（選用）**：透過你自己的 WebDAV 等伺服器同步設定，上傳前先在瀏覽器裡加密。
 
-## 安装
+## 翻譯服務
 
-> 注：基于以下原因，建议优先使用浏览器扩展
->
-> - 浏览器扩展的功能更完整（本地语言识别、右键菜单等）
-> - 油猴脚本会遇到更多使用上的问题（跨域问题、脚本冲突等）
+支援 OpenAI、Claude、Gemini、DeepSeek、OpenRouter、Azure AI、Cloudflare AI、DeepL、DeepLX、Ollama、Chrome 內建 AI 等服務，也可以接自己架設的相容服務。預設是 OpenAI，要自己申請並填入 API 金鑰。
 
-- [x] 浏览器扩展
-  - [x] Chrome [安装地址](https://chrome.google.com/webstore/detail/kiss-translator/bdiifdefkgmcblbcghdlonllpjhhjgof?hl=zh-CN)
-    - [x] Kiwi (Android)
-    - [x] Orion (iOS)
-  - [x] Edge [安装地址](https://microsoftedge.microsoft.com/addons/detail/%E7%AE%80%E7%BA%A6%E7%BF%BB%E8%AF%91/jemckldkclkinpjighnoilpbldbdmmlh?hl=zh-CN)
-  - [x] Firefox [安装地址](https://addons.mozilla.org/zh-CN/firefox/addon/kiss-translator/)
-  - [ ] Safari
-    - [ ] Safari (Mac)
-    - [ ] Safari (iOS) 
-  - [x] Thunderbird [下载地址](https://github.com/fishjar/kiss-translator/releases)
-- [x] 油猴脚本
-  - [x] Chrome/Edge/Firefox ([Tampermonkey](https://www.tampermonkey.net/)/[Violentmonkey](https://violentmonkey.github.io/)) [安装链接](https://fishjar.github.io/kiss-translator/kiss-translator.user.js)
-    - [Greasy Fork](https://greasyfork.org/zh-CN/scripts/472840-kiss-translator)
-  - [x] iOS Safari ([Userscripts Safari](https://github.com/quoid/userscripts)) [安装链接](https://fishjar.github.io/kiss-translator/kiss-translator-ios-safari.user.js)
+## 隱私
 
-## 关联项目
+- 開發者不蒐集任何資料，沒有接收網頁內容的伺服器，也沒有分析或廣告程式。
+- 要翻譯的文字從你的瀏覽器直接送到你選的服務；API 金鑰只存在你的瀏覽器裡。
+- 沒有填金鑰時，文字不會送出。
+- 會用到你沒有選的第三方服務的功能（沒有金鑰時改用 Google 翻譯、線上字典、輸入建議、字幕查字），第一次打開設定頁時會先說明，你同意才會開啟，之後可以在「基本設定」修改。改用 Google 翻譯時，翻譯框、Cocogo 面板與 YouTube 字幕選單會標出實際翻譯的服務。
+- 不執行任何從網路下載的程式碼，網站規則與服務設定裡的程式碼欄位也不會執行。
+- 翻譯快取只存在你的電腦裡，7 天後自動刪除。
 
-- 数据同步服务: [https://github.com/fishjar/kiss-worker](https://github.com/fishjar/kiss-worker)
-  - 可用于本项目的数据同步服务。
-  - 亦可用于分享个人的私有规则列表。
-  - 自己部署，自己管理，数据私有。
-- 社区订阅规则: [https://github.com/fishjar/kiss-rules](https://github.com/fishjar/kiss-rules)
-  - 提供社区维护的，最新最全的订阅规则列表。
-  - 求助规则相关的问题。
+完整說明見[隱私權政策](https://gaopei0924.github.io/cocogo-rules/privacy.html)。
 
-## 常见问题
+## 安裝
 
-### 如何设置快捷键
+- Chrome 線上應用程式商店：上架後補上連結。
+- 自己建置：見下一節。
 
-在插件管理那里设置，例如： 
+## 從原始碼建置
 
-- chrome [chrome://extensions/shortcuts](chrome://extensions/shortcuts)
-- firefox [about:addons](about:addons)
-
-### 规则设置的优先级是如何的
-
-个人规则 > 订阅规则 > 全局规则
-
-其中全局规则优先级最低，但非常重要，相当于兜底规则。
-
-### 接口（Ollama等）测试失败
-
-一般接口测试失败常见有以下几种原因：
-
-- 地址填错了：
-  - 比如 `Ollama` 有原生接口地址和 `Openai` 兼容的地址，本插件目前统一支持 `Openai` 兼容的地址，不支持 `Ollama` 原生接口地址
-- 某些AI模型不支持聚合翻译：
-  - 此种情况可以选择禁用聚合翻译或通过自定义接口的方式来使用。
-  - 或通过自定义接口的方式来使用，详情参考： [自定义接口示例文档](https://github.com/fishjar/kiss-translator/blob/master/custom-api_v2.md)
-- 某些AI模型的参数不一致：
-  - 比如 `Gemini` 原生接口参数非常不一致，部分版本的模型不支持某些参数会导致返回错误。
-  - 此种情况可以通过 `Hook` 修改请求 `body` ,或者更换为 `Gemini2` (`Openai` 兼容的地址)
-- 服务器跨域限制访问，返回403错误：
-  - 比如 `Ollama` 启动时须添加环境变量 `OLLAMA_ORIGINS=*`, 参考：https://github.com/fishjar/kiss-translator/issues/174
-
-### 填写的接口在油猴脚本不能使用
-
-油猴脚本需要增加域名白名单，否则不能发出请求。
-
-### 如何设置自定义接口的hook函数
-
-自定义接口功能非常强大、灵活，理论可以接入任何翻译接口。
-
-示例参考： [custom-api_v2.md](https://github.com/fishjar/kiss-translator/blob/master/custom-api_v2.md)
-
-### 如何直接进入油猴脚本设置页面
-
-设置页面地址： https://fishjar.github.io/kiss-translator/options.html
-
-## 未来规划 
-
- 本项目为业余开发，无严格时间表，欢迎社区共建。以下为初步设想的功能方向：
-
-- [x] **聚合发送文本**：优化请求策略，减少翻译接口调用次数，提升性能。
-- [x] **增强富文本翻译**：支持更复杂的页面结构和富文本内容的准确翻译。
-- [x] **强化自定义/AI 接口**：支持流式传输、上下文记忆、多轮对话等高级 AI 功能。
-- [x] **英文词典备灾机制**：当翻译服务失效时，可切换其他词典或 fallback 到本地词典查询。
-- [x] **优化 YouTube 字幕支持**：改进流式字幕的合并与翻译体验，减少断句。
-- [ ] **规则共建机制升级**：引入更灵活的规则分享、版本管理与社区评审流程。
- 
- 如果你对某个方向感兴趣，欢迎在 [Issues](https://github.com/fishjar/kiss-translator/issues) 中讨论或提交 PR！
-
-## 开发指引
+需要 Node.js 與 pnpm（2026-12 用 Node.js 25、pnpm 10 建置）。
 
 ```sh
-git clone https://github.com/fishjar/kiss-translator.git
-cd kiss-translator
-git checkout dev # 提交PR建议推送到dev分支
+git clone https://github.com/gaopei0924/cocogo.git
+cd cocogo
 pnpm install
-pnpm build
+pnpm build:chrome   # 輸出到 build/chrome
 ```
 
-## 交流
+到 `chrome://extensions` 打開「開發人員模式」，按「載入未封裝項目」，選 `build/chrome` 資料夾。
 
-- 加入 [Telegram 群](https://t.me/+RRCu_4oNwrM2NmFl)
+- 單元測試：`pnpm test`
+- 端對端測試、商店截圖：見 [e2e/README.md](e2e/README.md)
+- 上架用的 zip：`pnpm zip`
 
-## 赞赏
+repo 裡還留著 KISS Translator 的 Firefox、Edge、Thunderbird、油猴腳本等建置腳本；Cocogo 目前只發佈、也只測試 Chrome 版。
 
-![appreciate](https://github.com/fishjar/kiss-translator/assets/1157624/ebaecabe-2934-4172-8085-af236f5ee399)
+## 和 KISS Translator 的差異
 
-## 赞助商
+逐項說明見 [CHANGELOG.md](CHANGELOG.md) 與 [NOTICE](NOTICE)，主要是：
 
-<p align="center">
-<a href="https://platform.ephone.ai/" target="_blank">
-<img src="https://platform.ephone.ai/logo-e.png" width="96" /><br />
-<b>ePhone AI</b><br />
-一个面向开发者的 AI 模型 API 中转与聚合平台，支持 OpenAI、Claude、Gemini、DeepSeek、GLM 等多家大模型。
-</a>
-</p>
+- 新的名稱與標誌，預設繁體中文（台灣）。
+- 拿掉會執行程式碼的功能（Sval 直譯器、規則與服務設定裡的 Hook），符合 Chrome 線上應用程式商店的規定。
+- 用到第三方服務之前先說明、取得同意；沒有金鑰就不送出。
+- 網頁不能自己叫 Cocogo 翻譯；匯入、同步、訂閱來的資料先檢查再使用。
+- 加強網頁版電子書閱讀器的雙語對照。
 
-## 授權 / License
+## 授權
 
-本專案（Cocogo）以 **GNU General Public License v3.0（GPL-3.0-only）** 授權釋出。授權全文見 [`LICENSE`](LICENSE)。
+GPL-3.0，見 [LICENSE](LICENSE)。原著作權與修改說明見 [NOTICE](NOTICE)，第三方套件的授權見 `public/THIRD-PARTY-LICENSES.txt`。
 
-**衍生自 KISS Translator**
+## 聯絡
 
-Cocogo 是 [KISS Translator](https://github.com/fishjar/kiss-translator) 的修改版（衍生作品），原作者為 **Gabe \<yugang2002@gmail.com\>**。
+- 問題回報：[GitHub Issues](https://github.com/gaopei0924/cocogo/issues)
+- Email：support@wowgaopei.com
 
-```
-Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
-Copyright (C) 2026 Cocogo（僅就修改部分）
-```
+## 商標
 
-Cocogo 並非原創作品，原始設計與絕大部分實作均出自原作者及 KISS Translator 的貢獻者，謹此致謝。修改起始日期為 **2026-07-30**，完整的修改項目清單、著作權聲明與無擔保聲明請見 [`NOTICE`](NOTICE)。
-
-**原始碼取得**
-
-- 本作品原始碼：`<SOURCE_REPO_URL>`
-- 上游原版原始碼：<https://github.com/fishjar/kiss-translator>
-
-依 GPL-3.0 之要求，任何取得本作品二進位版本的使用者，均可自上述網址取得完整且對應的原始碼。
-
-**無擔保聲明**
-
-本程式係基於「現狀」（AS IS）提供，**不附任何形式之擔保**，包括但不限於可售性及特定用途適用性之默示擔保。本程式之品質與效能風險全部由您自行承擔。詳見 [`LICENSE`](LICENSE) 第 15、16、17 條。
-
-**第三方授權**
-
-本專案使用之第三方相依套件另有其各自的授權條款（MIT、Apache-2.0、BSD、ISC 等），摘要與條文全文請見 [`public/THIRD-PARTY-LICENSES.txt`](public/THIRD-PARTY-LICENSES.txt)。
-
-**商標**
-
-GPL-3.0 未授予任何商標權。「KISS Translator」為原專案名稱，本專案引用該名稱僅為標示來源與歸屬，不代表原作者對 Cocogo 有任何背書、贊助或關聯。
+Google 翻譯與 YouTube 是 Google LLC 的商標；其他商標屬於各自的所有人。Cocogo 與這些公司沒有關係，也沒有獲得它們的認可或贊助。

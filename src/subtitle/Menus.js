@@ -6,6 +6,8 @@ import { BRAND_COLOR } from "../config/brand";
 // 選單疊在影片上方的深色底，強調色一律取自品牌色票（取代殘留的舊 KISS 藍）
 const SWITCH_TRACK_ON = alpha(BRAND_COLOR, 0.8);
 const OPTION_SELECTED_BG = alpha(BRAND_COLOR, 0.3);
+// 不會送出翻譯的提示：深色半透明底上看得清楚的淺紅
+const KEY_NOTICE_ERROR_COLOR = "#ffb4ab";
 
 /**
  * Label 组件 - 单行文本溢出省略包装标签
@@ -210,28 +212,6 @@ function Select({ label, name, value, options, onChange, disabled }) {
 }
 
 /**
- * Button 组件 - 简单按钮菜单项组件
- *
- * @param {object} props
- * @param {string} props.label - 按钮上的文本内容
- * @param {Function} props.onClick - 点击按钮的回调事件
- * @param {boolean} props.disabled - 是否禁用按钮
- */
-function Button({ label, onClick, disabled }) {
-  const handleClick = useCallback(() => {
-    if (disabled) return;
-
-    onClick();
-  }, [disabled, onClick]);
-
-  return (
-    <MenuItem onClick={handleClick} disabled={disabled}>
-      <Label>{label}</Label>
-    </MenuItem>
-  );
-}
-
-/**
  * Menus 组件 - 视频字幕设置快捷快捷菜单浮动面板组件
  * 用于在视频网页播放器上层叠展示，控制 AI 智能分句、AI 上下文增强、双语显示等配置项
  *
@@ -240,16 +220,17 @@ function Button({ label, onClick, disabled }) {
  * @param {object} props.formData - 表单绑定配置数据对象
  * @param {number} [props.progressed=0] - 字幕处理/下载进度百分比数值 (0 - 100)
  * @param {Function} props.updateSetting - 更新全局/字幕配置项的回调函数
- * @param {Function} props.downloadSubtitle - 点击触发下载双语字幕的回调函数
  * @param {Array<object>} props.transApis - 系统当前配置的翻译 API 列表
+ * @param {{text: string, isError: boolean}|null} [props.keyNotice] - 字幕翻譯的服務沒有金鑰時的標示：
+ *   改用 Google 翻譯（isError false）或不送出（isError true），文字由 YouTubeCaptionProvider 產生
  */
 export function Menus({
   i18n,
   formData,
   progressed = 0,
   updateSetting,
-  downloadSubtitle,
   transApis,
+  keyNotice = null,
 }) {
   // 当快捷菜单的任何子选项发生更改时，统一向上层派发更新事件
   const handleChange = useCallback(
@@ -292,7 +273,7 @@ export function Menus({
   // 根据当前字幕处理/翻译进度值，动态计算快捷菜单底部的下载按钮状态文案
   const status = useMemo(() => {
     if (progressed === 0) return i18n("waiting_subtitles");
-    if (progressed === 100) return i18n("download_subtitles");
+    if (progressed === 100) return i18n("subtitles_ready");
     return i18n("processing_subtitles");
   }, [progressed, i18n]);
 
@@ -366,11 +347,27 @@ export function Menus({
         value={skipAd}
         label={i18n("is_skip_ad")}
       />
-      {/* 字幕下载动作按钮：按需 AI 断句下允许下载当前已处理的字幕 */}
-      <Button
-        label={`${status} [${progressed}%] `}
-        onClick={downloadSubtitle}
-      />
+      {/* 字幕翻譯的服務沒有金鑰：標出實際改用 Google 翻譯，或文字不會送出。可能比選單寬，允許換行 */}
+      {keyNotice && (
+        <div
+          role="note"
+          style={{
+            padding: "4px 8px",
+            lineHeight: "20px",
+            fontSize: 14,
+            opacity: 0.9,
+            // 一般情況沿用選單的白字；不會送出時才改成淺紅
+            ...(keyNotice.isError && { color: KEY_NOTICE_ERROR_COLOR }),
+          }}
+        >
+          {keyNotice.text}
+        </div>
+      )}
+      {/* 字幕處理進度。原本這行是「下載字幕」按鈕：Chrome 線上應用程式商店可能把下載字幕
+          視為協助下載受著作權保護的內容，2026-12 起只顯示進度、不提供下載 */}
+      <div role="status" style={{ padding: "0px 8px", opacity: 0.8 }}>
+        <Label>{`${status} [${progressed}%]`}</Label>
+      </div>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import CssBaseline from "@mui/material/CssBaseline";
 import Box from "@mui/material/Box";
 import Navigator from "./Navigator";
 import Header from "./Header";
+import ThirdPartyConsentDialog from "./ThirdPartyConsentDialog";
 import { useTheme } from "@mui/material/styles";
 import Alert from "@mui/material/Alert";
 import Link from "@mui/material/Link";
@@ -61,6 +62,8 @@ export default function Layout() {
       <CssBaseline />
       {/* 设置页公共导航头部 */}
       <Header onDrawerToggle={handleDrawerToggle} />
+      {/* 第一次打開設定頁：說明哪些功能會用到第三方服務，使用者選了才關掉 */}
+      <ThirdPartyConsentDialog />
 
       <Box sx={{ display: "flex" }}>
         {/* 左侧导航栏容器 */}

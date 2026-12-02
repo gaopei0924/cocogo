@@ -43,7 +43,16 @@ jest.mock("./DictCont", () => {
 });
 
 jest.mock("./Zdic", () => () => null);
-jest.mock("./SugCont", () => () => null);
+jest.mock("./SugCont", () => {
+  const React = require("react");
+  return () => React.createElement("div", { "data-testid": "suggestions" });
+});
+// 字典、漢典與輸入建議要使用者同意使用第三方服務才會查（見 config/setting.js）；
+// 這裡的測試預設已同意，沒同意的情況在最下面另外測
+let mockSetting = { thirdPartyConsent: "granted" };
+jest.mock("../../hooks/Setting", () => ({
+  useSetting: () => ({ setting: mockSetting }),
+}));
 
 jest.mock("./AudioBtn", () => {
   const React = require("react");
@@ -397,5 +406,72 @@ describe("TranForm added words", () => {
     act(() => {
       root.unmount();
     });
+  });
+});
+
+describe("TranForm third-party lookups", () => {
+  afterEach(() => {
+    mockSetting = { thirdPartyConsent: "granted" };
+    document.body.innerHTML = "";
+  });
+
+  test("looks up the word and shows suggestions after consent", async () => {
+    const { root } = renderTranForm({
+      aiDictApiSlug: "-",
+      enSug: "Youdao",
+    });
+    await flushEffects();
+
+    expect(
+      document.querySelector('[data-testid="default-dict"]')
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="suggestions"]')
+    ).not.toBeNull();
+    expect(document.body.textContent).not.toContain(
+      "third_party_lookup_paused"
+    );
+    act(() => root.unmount());
+  });
+
+  test("does not look anything up before the user has decided, and says why", async () => {
+    mockSetting = { thirdPartyConsent: "unset" };
+    const { root } = renderTranForm({
+      aiDictApiSlug: "-",
+      enSug: "Youdao",
+    });
+    await flushEffects();
+
+    expect(document.querySelector('[data-testid="default-dict"]')).toBeNull();
+    expect(document.querySelector('[data-testid="suggestions"]')).toBeNull();
+    expect(document.body.textContent).toContain("third_party_lookup_paused");
+    act(() => root.unmount());
+  });
+
+  test("stays quiet after the user declined", async () => {
+    mockSetting = { thirdPartyConsent: "denied" };
+    const { root } = renderTranForm({
+      aiDictApiSlug: "-",
+      enSug: "Youdao",
+    });
+    await flushEffects();
+
+    expect(document.querySelector('[data-testid="default-dict"]')).toBeNull();
+    expect(document.querySelector('[data-testid="suggestions"]')).toBeNull();
+    expect(document.body.textContent).not.toContain(
+      "third_party_lookup_paused"
+    );
+    act(() => root.unmount());
+  });
+
+  test("still offers the AI dictionary (the user's own service) without consent", async () => {
+    mockSetting = { thirdPartyConsent: "denied" };
+    const { root } = renderTranForm();
+    await flushEffects();
+
+    const tabs = document.querySelectorAll('[role="tab"]');
+    expect(tabs).toHaveLength(1);
+    expect(document.querySelector('[data-testid="default-dict"]')).toBeNull();
+    act(() => root.unmount());
   });
 });

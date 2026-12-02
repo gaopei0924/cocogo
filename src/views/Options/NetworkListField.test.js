@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import NetworkListField, { cspListHelperText } from "./NetworkListField";
+import NetworkListField from "./NetworkListField";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,7 +22,7 @@ const render = (value) => {
   act(() => {
     root.render(
       <NetworkListField
-        name="csplist"
+        name="orilist"
         label="CSP"
         helperText="helper"
         value={value}
@@ -72,23 +72,5 @@ describe("NetworkListField", () => {
     render(undefined);
 
     expect(helperText().textContent).toBe("helper");
-  });
-});
-
-describe("cspListHelperText", () => {
-  const messages = {
-    network_list_helper: "說明一。",
-    disabled_csplist_helper: "說明二。",
-  };
-  const i18n = (key) => messages[key] ?? key;
-
-  test("中文與日文介面直接接句，不留半形空格", () => {
-    expect(cspListHelperText(i18n, "zh_TW")).toBe("說明一。說明二。");
-    expect(cspListHelperText(i18n, "ja")).toBe("說明一。說明二。");
-  });
-
-  test("英文與韓文介面以一個空格接句", () => {
-    expect(cspListHelperText(i18n, "en")).toBe("說明一。 說明二。");
-    expect(cspListHelperText(i18n, "ko")).toBe("說明一。 說明二。");
   });
 });

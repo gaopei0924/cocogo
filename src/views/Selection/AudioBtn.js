@@ -3,7 +3,6 @@ import VolumeUpIcon from "@mui/icons-material/VolumeUp";
 import { useState } from "react";
 import { useAudio } from "../../hooks/Audio";
 import { canSpeak, speak } from "../../libs/speech";
-import queryString from "query-string";
 
 /**
  * 基础发音/音频播放按钮组件
@@ -39,22 +38,6 @@ export function AudioBtn({ src }) {
       <VolumeUpIcon fontSize="inherit" />
     </IconButton>
   );
-}
-
-/**
- * 百度翻译 TTS 发音按钮组件
- *
- * @param {Object} props
- * @param {string} props.text - 需要发音的文本
- * @param {string} [props.lan="uk"] - 语言发音口音配置 (英音 "uk", 美音 "en")
- * @param {number} [props.spd=3] - 语速配置，默认为 3
- */
-export function BaiduAudioBtn({ text, lan = "uk", spd = 3 }) {
-  if (!text) return null;
-
-  // 拼接百度翻译 TTS 获取语音的公开接口 URL
-  const src = `https://fanyi.baidu.com/gettts?${queryString.stringify({ lan, text, spd })}`;
-  return <AudioBtn src={src} />;
 }
 
 export function BrowserTtsBtn({ text, lang = "en-US" }) {

@@ -91,30 +91,6 @@ export function parseModelListResponse(data) {
 }
 
 /**
- * 给 URL 追加或覆盖一个 query 参数。
- *
- * 优先使用标准 `URL` API 处理绝对 URL；如果用户填写的是非标准 URL 片段，
- * 则回退到字符串拼接，尽量不阻塞用户自定义地址。
- *
- * @param {string} url 原始 URL。
- * @param {string} name 参数名。
- * @param {string} value 参数值。
- * @returns {string} 追加参数后的 URL。
- */
-const appendQueryParam = (url, name, value) => {
-  try {
-    const parsedUrl = new URL(url);
-    parsedUrl.searchParams.set(name, value);
-    return parsedUrl.toString();
-  } catch {
-    const separator = url.includes("?") ? "&" : "?";
-    return `${url}${separator}${encodeURIComponent(name)}=${encodeURIComponent(
-      value
-    )}`;
-  }
-};
-
-/**
  * 取出第一把金鑰。多金鑰服務以換行或逗號分隔（同 trans.js keyPick），
  * 整串直接放進 header 會變成無效的請求頭；列模型只需要其中一把。
  *
@@ -152,7 +128,8 @@ const createKeylessRequest = (apiType, url) => {
  *
  * 鉴权规则：
  * - URL 包含 `{{key}}` 时，将 key 写入 URL，不再添加请求头，兼容特殊服务。
- * - Gemini 原生模型列表使用 `?key=...` 鉴权。
+ * - Gemini 原生模型列表用 `x-goog-api-key` 標頭帶金鑰（跟翻譯請求一樣），
+ *   不放進網址：網址會留在瀏覽紀錄、代理伺服器與錯誤訊息裡。
  * - Claude 使用 Anthropic 規定的 `x-api-key`、`anthropic-version`，並帶上
  *   允許瀏覽器直接呼叫的 `anthropic-dangerous-direct-browser-access`。
  * - 其他接口默认使用 OpenAI 兼容的 `Authorization: Bearer ...`。
@@ -190,12 +167,16 @@ export function createModelListRequest({ apiType, modelListUrl, key }) {
     };
   }
 
-  // Google Gemini 原生 REST API 不使用 Bearer header，而是通过 key query 参数鉴权。
+  // Google Gemini 原生 REST API 不收 Bearer，金鑰放在 x-goog-api-key 標頭。
+  // Google 也接受 ?key= 參數，但金鑰不該出現在網址裡（商店政策也不允許）
   if (apiType === OPT_TRANS_GEMINI) {
     return {
-      input: appendQueryParam(trimmedUrl, "key", firstKey),
+      input: trimmedUrl,
       init: {
         method: "GET",
+        headers: {
+          "x-goog-api-key": firstKey,
+        },
       },
     };
   }

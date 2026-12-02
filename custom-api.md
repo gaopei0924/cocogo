@@ -1,5 +1,7 @@
 # 自定义接口示例（本文档已过期，新版不再适用）
 
+> **Cocogo 說明（2026-12）**：Cocogo 2.1.0 起不再執行 Request Hook／Response Hook，本文的範例在 Cocogo 裡都不能用。自訂服務的格式見 [custom-api_v2.md](custom-api_v2.md) 的「默认接口规范」。
+
 V2版的示例请查看这里：[custom-api_v2.md](https://github.com/fishjar/kiss-translator/blob/master/custom-api_v2.md)
 
 以下示例为网友提供，仅供学习参考。

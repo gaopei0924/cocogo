@@ -41,8 +41,8 @@ const listApiNames = (apis, separator) => {
   return names.length > MAX_LISTED_APIS ? `${listed}…` : listed;
 };
 
-// 背景頁會轉成 DNR 規則的名單
-const DNR_LIST_KEYS = Object.freeze(["csplist", "orilist"]);
+// 背景頁會轉成 DNR 規則的名單（「停用 CSP 名單」2026-12 拿掉）
+const DNR_LIST_KEYS = Object.freeze(["orilist"]);
 
 // 匯入後與目前不同的名單
 const changedDnrLists = (next, current) =>

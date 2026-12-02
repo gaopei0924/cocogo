@@ -62,7 +62,7 @@ const stripRuleCssResources = (rule) => {
  * 清理遠端訂閱規則：剝除可執行腳本欄位，並讓 CSS 不能載入或外送任何資源。
  *
  * 安全邊界：只信任使用者本機輸入的個人規則可攜帶腳本與任意 CSS；任何經由網路取得的規則
- * 一律視為不可信資料。同時滿足 Chrome MV3 對「以直譯器執行遠端取得指令」的禁止規定。
+ * 一律視為不可信資料。腳本欄位 2026-12 起已不會執行（Sval 已移除），仍照樣剝除。
  * 腳本欄位清單統一定義於 libs/ruleSecurity.js。
  * CSS 不能執行程式碼，但 url() 搭配屬性選擇器能把頁面內容送出去，所以只拿掉外部資源。
  *
@@ -261,10 +261,9 @@ export const matchRule = async (href, { injectRules, subrulesList }) => {
       if (selectedSub?.url) {
         const subRules = await loadOrFetchSubRules(selectedSub.url);
         // 🔒 安全邊界：遠端訂閱規則一律剝除可執行腳本欄位。
-        //    這些欄位原本會被 Sval 直譯器執行 (translator.js 的 transStartHook /
-        //    transEndHook / injectJs)，等同讓訂閱來源的持有者在使用者造訪的任何網頁
-        //    執行任意 JS —— 既是重大資安風險，也逐字命中 Chrome MV3 對
-        //    「以直譯器執行遠端取得的指令（即使以資料形式取得）」的禁止規定。
+        //    這些欄位以前會被 Sval 直譯器執行（transStartHook / transEndHook / injectJs），
+        //    等同讓訂閱來源的持有者在使用者造訪的任何網頁執行任意 JS。
+        //    2026-12 拿掉 Sval 後已不會執行，仍照樣剝除，讓遠端資料連程式碼字串都留不下來。
         //    使用者自行在本機輸入的個人規則不受影響。
         matchedSubRule = sanitizeRemoteRule(findMatchingRule(subRules, href));
         // If the matched subscribed rule is disabled by user for this source, ignore it

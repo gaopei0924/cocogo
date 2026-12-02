@@ -36,6 +36,9 @@ const MODEL_NOT_FOUND_404_PATTERNS = [/not_found_error/i, /\bis not found\b/i];
 // 「模型已停用」友善錯誤的名稱；網頁上的錯誤文字要靠它認出不必再加工的提示
 export const MODEL_UNAVAILABLE_ERROR = "ModelUnavailableError";
 
+// 「選用的服務沒有金鑰、又不准改用 Google」：送出前就停下時丟的錯誤（見 apis/keyFallback.js）
+export const MISSING_API_KEY_ERROR = "MissingApiKeyError";
+
 // 附在提示後面的服務商原始訊息上限，太長會把提示擠到看不見
 export const PROVIDER_MESSAGE_MAX_LENGTH = 200;
 

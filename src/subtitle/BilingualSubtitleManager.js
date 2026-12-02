@@ -68,11 +68,15 @@ export class BilingualSubtitleManager {
     }
   }
 
-  // 判定是否激活了悬浮查词翻译功能
+  // 判定是否激活了悬浮查词翻译功能。查字會把單字送到 Microsoft Bing 字典，
+  // 使用者同意使用第三方服務才開（allowThirdPartyLookups 由 subtitle.js 帶進來）
   #isHoverLookupEnabled() {
-    return isSubtitleModeEnabled(
-      this.#setting.hoverLookupMode,
-      this.#setting.enhanceMode
+    return (
+      this.#setting.allowThirdPartyLookups === true &&
+      isSubtitleModeEnabled(
+        this.#setting.hoverLookupMode,
+        this.#setting.enhanceMode
+      )
     );
   }
 

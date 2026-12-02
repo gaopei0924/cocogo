@@ -58,9 +58,19 @@ jest.mock("./trans", () => ({
   handleSummarize: jest.fn(),
 }));
 
-import { apiDict, apiTranslate } from "./index";
+import {
+  apiDict,
+  apiSubtitle,
+  apiSummarizeContext,
+  apiTranslate,
+} from "./index";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "./textFormat";
-import { handleDict, handleTranslate } from "./trans";
+import {
+  handleDict,
+  handleSubtitle,
+  handleSummarize,
+  handleTranslate,
+} from "./trans";
 import { fnPolyfill } from "../libs/fetch";
 import { withTimeout } from "../libs/utils";
 import { getBatchQueue } from "../libs/batchQueue";
@@ -387,6 +397,7 @@ describe("apiTranslate text format forwarding", () => {
       toLang: "zh-TW",
       apiSetting: { ...getOpenAiApiSetting("batch prompt A"), ...update },
       useCache: false,
+      fallbackOnMissingKey: true,
       ...(textFormat && { textFormat }),
     });
 
@@ -716,6 +727,7 @@ describe("apiTranslate without an API key", () => {
       fromLang: "auto",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi(),
+      fallbackOnMissingKey: true,
       useCache: false,
     });
 
@@ -738,6 +750,7 @@ describe("apiTranslate without an API key", () => {
       fromLang: "en",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi({ useBatchFetch: false, useStream: true }),
+      fallbackOnMissingKey: true,
       docInfo: { summary: "A cooking video" },
       signal,
       onStreamChunk,
@@ -762,6 +775,7 @@ describe("apiTranslate without an API key", () => {
       fromLang: "en",
       toLang: "zh-TW",
       apiSetting,
+      fallbackOnMissingKey: true,
       useCache: false,
     });
 
@@ -769,22 +783,40 @@ describe("apiTranslate without an API key", () => {
     expect(apiSetting.key).toBe("");
   });
 
-  // 設定頁的「測試」按鈕要測的是使用者選的服務本身，不能被備援掩蓋
-  test("can opt out so an API test reports the missing key", async () => {
-    addTask.mockResolvedValueOnce(["譯文", ""]);
+  // 🔒 呼叫端沒有明確允許（isKeyFallbackActive）就不改送 Google：之後新增的呼叫端
+  //    忘了傳 fallbackOnMissingKey，也不會繞過使用者的同意
+  test("does not switch to Google unless the caller allows it", async () => {
+    const error = await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: keylessOpenAi(),
+      useCache: false,
+    }).catch((err) => err);
 
-    await apiTranslate({
+    expect(error.name).toBe("MissingApiKeyError");
+    expect(getBatchQueue).not.toHaveBeenCalled();
+    expect(addTask).not.toHaveBeenCalled();
+  });
+
+  // 設定頁的「測試」按鈕要測的是使用者選的服務本身，不能被備援掩蓋
+  // 關掉改用 Google 的開關時，沒有金鑰就在送出前停下，文字不送到任何地方（2026-12；
+  // 以前會照樣送到選用的服務、再被拒絕）。設定頁的測試按鈕也因此直接顯示「沒有金鑰」
+  test("refuses to send anything when opted out and the key is missing", async () => {
+    const error = await apiTranslate({
       text: "hello",
       fromLang: "en",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi(),
       useCache: false,
       fallbackOnMissingKey: false,
-    });
+    }).catch((err) => err);
 
-    const [queueKey] = getBatchQueue.mock.calls[0];
-    expect(queueKey.startsWith("openai_keyless_")).toBe(true);
-    expect(addTask.mock.calls[0][1].apiSetting.apiType).toBe(OPT_TRANS_OPENAI);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe("MissingApiKeyError");
+    expect(error.apiName).toBeTruthy();
+    expect(getBatchQueue).not.toHaveBeenCalled();
+    expect(addTask).not.toHaveBeenCalled();
   });
 
   // 整頁翻譯送的是已序列化的 HTML，不能再跳脫一次，也不能把譯文的實體解碼，
@@ -803,6 +835,7 @@ describe("apiTranslate without an API key", () => {
       fromLang: "auto",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi(),
+      fallbackOnMissingKey: true,
       useCache: false,
       onStreamChunk,
       textFormat: TEXT_FORMAT_HTML,
@@ -831,6 +864,7 @@ describe("apiTranslate without an API key", () => {
       fromLang: "en",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi(),
+      fallbackOnMissingKey: true,
       useCache: false,
       textFormat: TEXT_FORMAT_TEXT,
     });
@@ -848,6 +882,7 @@ describe("apiTranslate without an API key", () => {
           fromLang: "en",
           toLang: "zh-TW",
           apiSetting: keylessOpenAi(),
+          fallbackOnMissingKey: true,
           useCache: false,
           textFormat,
         })
@@ -863,6 +898,7 @@ describe("apiTranslate without an API key", () => {
       fromLang: "en",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi({ apiName: "My OpenAI" }),
+      fallbackOnMissingKey: true,
     });
 
     expect(result.keyFallback).toEqual({
@@ -889,6 +925,7 @@ describe("apiTranslate without an API key", () => {
       fromLang: "en",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi(),
+      fallbackOnMissingKey: true,
     });
 
     expect(addTask).not.toHaveBeenCalled();
@@ -905,19 +942,21 @@ describe("apiTranslate without an API key", () => {
       fromLang: "en",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi({ key: "sk-test" }),
+      fallbackOnMissingKey: true,
       useCache: false,
     });
-    const optedOut = await apiTranslate({
+    addTask.mockResolvedValueOnce(["譯文", ""]);
+    const optedOutWithKey = await apiTranslate({
       text: "hello",
       fromLang: "en",
       toLang: "zh-TW",
-      apiSetting: keylessOpenAi(),
+      apiSetting: keylessOpenAi({ key: "sk-test" }),
       useCache: false,
       fallbackOnMissingKey: false,
     });
 
     expect(withKey).not.toHaveProperty("keyFallback");
-    expect(optedOut).not.toHaveProperty("keyFallback");
+    expect(optedOutWithKey).not.toHaveProperty("keyFallback");
   });
 
   test("keeps using a service that has a key", async () => {
@@ -928,6 +967,7 @@ describe("apiTranslate without an API key", () => {
       fromLang: "en",
       toLang: "zh-TW",
       apiSetting: keylessOpenAi({ key: "sk-test" }),
+      fallbackOnMissingKey: true,
       useCache: false,
     });
 
@@ -935,4 +975,93 @@ describe("apiTranslate without an API key", () => {
       true
     );
   });
+});
+
+// AI 詞典、AI 斷句、上下文增強也一樣：選的 AI 服務沒填金鑰就在送出前停下。
+// 這些功能不能改用 Google，錯誤訊息只請使用者填金鑰（canFallback: false）
+describe("AI features without an API key", () => {
+  const keyless = () => ({
+    ...getOpenAiApiSetting("batch prompt"),
+    apiSlug: "openai_keyless",
+    key: "",
+  });
+
+  beforeEach(() => {
+    mockGetCacheDigest.mockResolvedValue("d".repeat(64));
+    getHttpCachePolyfill.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test.each([
+    [
+      "the AI dictionary",
+      () =>
+        apiDict({
+          text: "library",
+          fromLang: "en",
+          toLang: "zh-TW",
+          apiSetting: keyless(),
+        }),
+      handleDict,
+    ],
+    [
+      "AI subtitle segmentation",
+      () =>
+        apiSubtitle({
+          videoId: "video",
+          chunkSign: "0-1",
+          fromLang: "en",
+          toLang: "zh-TW",
+          events: [{ tStartMs: 0, segs: [{ utf8: "Hello" }] }],
+          apiSetting: keyless(),
+        }),
+      handleSubtitle,
+    ],
+    [
+      "the AI video summary",
+      () =>
+        apiSummarizeContext({
+          videoId: "video",
+          title: "Title",
+          description: "Description",
+          transcript: "Hello world",
+          apiSetting: keyless(),
+        }),
+      handleSummarize,
+    ],
+  ])("%s stops before sending anything", async (_, call, handler) => {
+    const error = await call().catch((err) => err);
+
+    expect(error).toMatchObject({
+      name: "MissingApiKeyError",
+      apiName: keyless().apiName,
+      canFallback: false,
+    });
+    expect(handler).not.toHaveBeenCalled();
+    expect(putHttpCachePolyfill).not.toHaveBeenCalled();
+  });
+
+  test("a dictionary entry already in the cache still shows", async () => {
+    getHttpCachePolyfill.mockResolvedValueOnce({ markdown: "## cached" });
+
+    await expect(
+      apiDict({
+        text: "library",
+        fromLang: "en",
+        toLang: "zh-TW",
+        apiSetting: keyless(),
+      })
+    ).resolves.toBe("## cached");
+    expect(handleDict).not.toHaveBeenCalled();
+  });
+});
+
+// 沒有呼叫端、又把文字放在網址參數裡的舊介面已刪除（Google 線上語言偵測、百度朗讀）
+test("the unused Google language detection and Baidu speech helpers are gone", () => {
+  const apiModule = require("./index");
+  expect(apiModule).not.toHaveProperty("apiGoogleLangdetect");
+  expect(apiModule).not.toHaveProperty("apiBaiduTTS");
 });

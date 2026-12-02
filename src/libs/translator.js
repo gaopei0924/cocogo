@@ -21,20 +21,14 @@ import {
   newI18n,
 } from "../config";
 import { resolveApiPromptSettings } from "../config/prompt";
-import { interpreter } from "./interpreter";
-import {
-  pickHookResult,
-  pickRuntimeRulePatch,
-  redactApiSetting,
-  redactApisMap,
-} from "./ruleSecurity";
+import { pickRuntimeRulePatch } from "./ruleSecurity";
 
 import { clearFetchPool } from "./pool";
 import { debounce, scheduleIdle, genEventName, parseAITerms } from "./utils";
 import { escapeHTML } from "./html";
 import { apiTranslate } from "../apis";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "../apis/textFormat";
-import { isKeyFallbackEnabled } from "../config/setting";
+import { isKeyFallbackActive } from "../config/setting";
 import { kissLog } from "./log";
 import { clearAllBatchQueue } from "./batchQueue";
 import { genTextClass } from "./style";
@@ -44,6 +38,7 @@ import { isTrustedEvent } from "./trustedEvent";
 import { tryDetectLang } from "./detect";
 import { trustedTypesHelper } from "./trustedTypes";
 import { setElementHtml } from "./xmlDocument";
+import { createHostRelayout } from "./hostRelayout";
 import { injectJs, INJECTOR } from "../injectors";
 import { injectInternalCss } from "./injector";
 import { isExt } from "./client";
@@ -400,6 +395,8 @@ export class Translator {
   #io; // IntersectionObserver
   #mo; // MutationObserver
   #dmm; // DebounceMouseMover
+  // Kobo 等閱讀器的章節 iframe：譯文讓頁數對不上時請閱讀器重排（見 libs/hostRelayout.js），其他頁面是 null
+  #hostRelayout = null;
 
   #rescanQueue = new Set(); // “脏容器”队列
   #isQueueProcessing = false; // 队列处理状态标志
@@ -468,13 +465,18 @@ export class Translator {
     }
   }
 
-  // 包装执行 DOM 修改的回调函数，并在前后自动完成视口滚动稳定保护
-  #withViewportAnchor(callback) {
+  // 包装执行 DOM 修改的回调函数，并在前后自动完成视口滚动稳定保护。
+  // 寫入或移除譯文都經過這裡，所以也在這裡通知章節 iframe 的版面監看（見 libs/hostRelayout.js）；
+  // temporary 是懸停時暫時顯示原文這類馬上會還原的變動，不請閱讀器重排
+  #withViewportAnchor(callback, { temporary = false } = {}) {
     const anchor = this.#captureViewportAnchor();
     try {
       return callback();
     } finally {
       this.#restoreViewportAnchor(anchor);
+      if (!temporary) {
+        this.#hostRelayout?.schedule();
+      }
     }
   }
 
@@ -876,6 +878,10 @@ export class Translator {
     this.#io = this.#createIntersectionObserver();
     this.#mo = this.#createMutationObserver();
     this.#dmm = this.#createDebounceMouseMover();
+    // 還在載入中的譯文（aria-busy）先不量，等這一頁的譯文都回來再請閱讀器重排
+    this.#hostRelayout = createHostRelayout({
+      busySelector: `${this.#translationTagName} [aria-busy="true"]`,
+    });
 
     this.#windowMessageHandler = this.#handleWindowMessage.bind(this);
     this.#debouncedFindShadowRoot = debounce(
@@ -2073,7 +2079,6 @@ export class Translator {
     const {
       transTag,
       textStyle,
-      transEndHook,
       transOnly,
       termsStyle,
       textExtStyle,
@@ -2310,32 +2315,7 @@ export class Translator {
         nodes.forEach((node) => this.#highlightWordsDeeply(node));
       }
 
-      // 翻译完成钩子函数（在隔离沙盒内安全执行用户自定义的译后处理脚本）
-      // REVIEW: 共享 Sval 实例导致 Hook 竞态条件 (Race Condition) 隐患。
-      // 由于 interpreter 是全局单例，当页面中同时有多个并发的 translateNodeGroup 任务异步执行时，
-      // 同步运行的 `interpreter.run('exports.transEndHook = ...')` 会直接覆盖上一个任务尚未执行完毕的 exports.transEndHook 引用。
-      // 这可能导致后一个任务的 Hook 函数被错误地执行多次，或者前一个任务执行了不匹配的、新覆盖的 Hook 函数，出现非预期的运行时状态混乱。
-      if (transEndHook?.trim()) {
-        try {
-          interpreter.run(`exports.transEndHook = ${transEndHook}`);
-          interpreter.exports.transEndHook(
-            {
-              hostNode,
-              parentNode,
-              nodes,
-              wrapperNode: wrapper,
-              innerNode: inner,
-            },
-            {
-              text: processedString,
-              fromLang: deLang || this.#rule.fromLang,
-              toLang,
-            }
-          );
-        } catch (err) {
-          kissLog("transEndHook", err);
-        }
-      }
+      // 規則的 transEndHook 不再執行（Sval 已移除，見 #translateFetch）
     } catch (err) {
       if (rafId) {
         cancelAnimationFrame(rafId);
@@ -2847,7 +2827,7 @@ overflow-wrap: anywhere !important;`;
     onStreamChunk = null,
     textFormat = TEXT_FORMAT_TEXT
   ) {
-    const { toLang, transStartHook } = this.#rule;
+    const { toLang } = this.#rule;
     const fromLang = deLang || this.#rule.fromLang;
     const rawApiSetting = { ...this.#apiSetting };
 
@@ -2857,44 +2837,19 @@ overflow-wrap: anywhere !important;`;
       this.#setting.subtitleSetting
     );
 
-    const glossary = { ...this.#glossary };
-    const apisMap = this.#apisMap;
-
-    const args = {
+    // 規則的 transStartHook／transEndHook／injectJs 不再執行：Chrome 線上應用程式商店不允許
+    // 執行套件以外的程式碼，Sval 直譯器已移除（2026-12）。舊設定裡留著的值一律忽略。
+    // 沒填金鑰時要不要改用 Google 翻譯由基本設定決定
+    return apiTranslate({
       text,
       fromLang,
       toLang,
       apiSetting,
-      glossary,
+      glossary: { ...this.#glossary },
       onStreamChunk,
-    };
-
-    // 翻译开始钩子函数（允许用户在翻译请求发送前修改文本、语言或词典配置）
-    // REVIEW: 共享 Sval 实例导致 Hook 竞态条件 (Race Condition) 隐患。
-    // 由于 interpreter 是全局单例，当短时间内有多个并发的 translateFetch 触发时，
-    // 同步执行的 `interpreter.run('exports.transStartHook = ...')` 会直接覆盖上一个翻译请求的 exports.transStartHook。
-    // 这可能导致先前发起的、仍在执行准备阶段的请求，在调用 transStartHook 时执行成了后一个翻译源的钩子逻辑。
-    if (transStartHook?.trim()) {
-      try {
-        interpreter.run(`exports.transStartHook = ${transStartHook}`);
-        // 🔒 hook 只看得到遮蔽過金鑰的設定；回傳值只能改文字、語言與詞典，
-        //    不能改接口設定（否則可改 url 讓真實金鑰被送往外部）
-        const hookResult = interpreter.exports.transStartHook({
-          ...args,
-          apiSetting: redactApiSetting(args.apiSetting),
-          apisMap: redactApisMap(apisMap),
-        });
-        Object.assign(args, pickHookResult(hookResult));
-      } catch (err) {
-        kissLog("transStartHook", err);
-      }
-    }
-
-    // 沒填金鑰時要不要改用 Google 翻譯由基本設定決定，放在最後，hook 改不掉
-    return apiTranslate({
-      ...args,
       textFormat,
-      fallbackOnMissingKey: isKeyFallbackEnabled(this.#setting),
+      // 開關打開、而且使用者同意使用第三方服務才會改用 Google（見 config/setting.js）
+      fallbackOnMissingKey: isKeyFallbackActive(this.#setting),
     });
   }
 
@@ -3361,15 +3316,18 @@ overflow-wrap: anywhere !important;`;
 
   #showOriginalTemporarily(wrapper, data) {
     const { nodes } = data;
-    this.#withViewportAnchor(() => {
-      this.#restoreOriginal(wrapper, nodes);
-      const inner = wrapper.querySelector(
-        `:scope > .${Translator.KISS_CLASS.inner}`
-      );
-      if (inner) inner.style.display = "none";
-      const br = wrapper.querySelector(":scope > br");
-      if (br) br.hidden = true;
-    });
+    this.#withViewportAnchor(
+      () => {
+        this.#restoreOriginal(wrapper, nodes);
+        const inner = wrapper.querySelector(
+          `:scope > .${Translator.KISS_CLASS.inner}`
+        );
+        if (inner) inner.style.display = "none";
+        const br = wrapper.querySelector(":scope > br");
+        if (br) br.hidden = true;
+      },
+      { temporary: true }
+    );
     this.#transOnlyRevertTarget = wrapper;
   }
 
@@ -3377,13 +3335,16 @@ overflow-wrap: anywhere !important;`;
     const data = this.#translationNodes.get(wrapper);
     if (!data) return;
     const { nodes } = data;
-    this.#withViewportAnchor(() => {
-      this.#removeNodes(nodes, wrapper);
-      const inner = wrapper.querySelector(
-        `:scope > .${Translator.KISS_CLASS.inner}`
-      );
-      if (inner) inner.style.display = "";
-    });
+    this.#withViewportAnchor(
+      () => {
+        this.#removeNodes(nodes, wrapper);
+        const inner = wrapper.querySelector(
+          `:scope > .${Translator.KISS_CLASS.inner}`
+        );
+        if (inner) inner.style.display = "";
+      },
+      { temporary: true }
+    );
     this.#transOnlyRevertTarget = null;
   }
 
@@ -3407,47 +3368,16 @@ overflow-wrap: anywhere !important;`;
     this.#isJsInjected = true;
 
     try {
-      const { injectJs, injectCss, toLang } = this.#rule;
+      // 只注入規則的 CSS。規則的 injectJs 不再執行（Sval 已移除，見 #translateFetch）
+      const { injectCss } = this.#rule;
 
       if (isExt) {
         injectCss && this.#notifyBg(MSG_INJECT_CSS, injectCss, "inject css");
       } else {
         injectCss && injectInternalCss(injectCss);
       }
-
-      if (injectJs?.trim()) {
-        const realApiSetting = this.#apiSetting;
-        const realApisMap = this.#apisMap;
-        const glossary = { ...this.#glossary };
-        const apiDectect = tryDetectLang;
-        // 🔒 KT.apiTranslate 依 apiSlug 改用擴充功能內的真實設定，忽略腳本傳入的
-        //    url / 標頭等覆寫，讓腳本能翻譯、卻無法把帶金鑰的請求導向外部
-        const safeApiTranslate = (params = {}) => {
-          const slug = params?.apiSetting?.apiSlug;
-          const apiSetting = (slug && realApisMap.get(slug)) || realApiSetting;
-          // 不知道腳本會怎麼放譯文，預設當成 HTML、不解碼實體（與直接選 Google 2 相同）；腳本可自行傳 textFormat
-          return apiTranslate({
-            textFormat: TEXT_FORMAT_HTML,
-            ...params,
-            apiSetting,
-            // 腳本也不能繞過基本設定，把沒有金鑰的翻譯改送 Google
-            fallbackOnMissingKey: isKeyFallbackEnabled(this.#setting),
-          });
-        };
-        interpreter.import({
-          KT: {
-            apiTranslate: safeApiTranslate,
-            apiDectect,
-            apiSetting: redactApiSetting(realApiSetting),
-            apisMap: redactApisMap(realApisMap),
-            toLang,
-            glossary,
-          },
-        });
-        interpreter.run(injectJs);
-      }
     } catch (err) {
-      kissLog("inject js", err);
+      kissLog("inject css", err);
     }
   }
 
@@ -3580,6 +3510,8 @@ overflow-wrap: anywhere !important;`;
     this.#disableMouseHover();
     this.#disableTransOnlyRevert();
     this.#removeInjector();
+    // 停止後不再回頭請閱讀器重排（restart 會建新的 Translator，由它自己的監看接手）
+    this.#hostRelayout?.stop();
     this.#isInitialized = false;
   }
 

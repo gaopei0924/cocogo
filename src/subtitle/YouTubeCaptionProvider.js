@@ -1,12 +1,15 @@
 import { logger } from "../libs/log.js";
 import { apiSubtitle, apiSummarizeContext } from "../apis/index.js";
+import {
+  KEY_STATUS_MISSING,
+  describeMissingKey,
+  formatMissingKeyLabel,
+} from "../apis/keyFallback.js";
 import { BilingualSubtitleManager } from "./BilingualSubtitleManager.js";
 import { YouTubeSubtitleList } from "./YouTubeSubtitleList.js";
-import { API_SPE_TYPES } from "../config";
-import { downloadBlobFile } from "../libs/utils.js";
+import { API_SPE_TYPES, isKeyFallbackEnabled } from "../config";
 import { newI18n } from "../config";
 import { DEFAULT_UI_LANG } from "../libs/uiLanguage.js";
-import { buildBilingualVtt } from "./vtt.js";
 import { getDocInfo } from "../libs/docInfo.js";
 import { isSubtitleModeEnabled } from "./modes.js";
 import { clearMsgHistory } from "../apis/history.js";
@@ -361,29 +364,6 @@ class YouTubeCaptionProvider {
   }
 
   /**
-   * 将当前翻译组装完毕的双语字幕打包为 VTT 格式文件，并唤起浏览器下载。
-   *
-   * @public
-   * @returns {void}
-   */
-  downloadSubtitle() {
-    if (!this.#subtitles.length) {
-      logger.debug("Youtube Provider: The subtitle is not yet ready.");
-      return;
-    }
-
-    try {
-      const vtt = buildBilingualVtt(this.#subtitles);
-      downloadBlobFile(
-        vtt,
-        `kiss-subtitles-${this.#videoId}_${Date.now()}.vtt`
-      );
-    } catch (error) {
-      logger.info("Youtube Provider: download subtitles:", error);
-    }
-  }
-
-  /**
    * 获取字幕菜单 React 组件的 props。
    *
    * @private
@@ -392,6 +372,7 @@ class YouTubeCaptionProvider {
   #getMenuProps() {
     const {
       transApis,
+      apiSetting,
       segSlug,
       skipAd,
       isBilingual,
@@ -399,12 +380,23 @@ class YouTubeCaptionProvider {
       showOrigin,
       aiContextSlug,
     } = this.#setting;
+    // 字幕翻譯的服務還沒填金鑰時，選單標出改用 Google 翻譯或不送出。
+    // fallbackOnMissingKey 是 subtitle.js 帶進來的 isKeyFallbackActive(setting)，與逐句翻譯的判斷相同
+    const keyStatus = describeMissingKey(
+      apiSetting,
+      isKeyFallbackEnabled(this.#setting)
+    );
     return {
       i18n: this.#i18n,
       updateSetting: this.updateSetting.bind(this),
-      downloadSubtitle: this.downloadSubtitle.bind(this),
       transApis,
       progressed: this.#progressedNum,
+      keyNotice: keyStatus
+        ? {
+            text: formatMissingKeyLabel(this.#i18n, keyStatus),
+            isError: keyStatus.status === KEY_STATUS_MISSING,
+          }
+        : null,
       formData: {
         segSlug,
         skipAd,
@@ -902,10 +894,13 @@ class YouTubeCaptionProvider {
 
     if (showList && !this.#subtitleListManager) {
       this.#subtitleListManager = new YouTubeSubtitleList(videoEl, this.#i18n, {
-        enableHoverLookup: isSubtitleModeEnabled(
-          this.#setting.hoverLookupMode,
-          this.#setting.enhanceMode
-        ),
+        // 字幕清單的查字一樣送到 Bing 字典：使用者同意使用第三方服務才開
+        enableHoverLookup:
+          this.#setting.allowThirdPartyLookups === true &&
+          isSubtitleModeEnabled(
+            this.#setting.hoverLookupMode,
+            this.#setting.enhanceMode
+          ),
       });
       this.#subtitleListManager.initialize(
         this.#subtitles,

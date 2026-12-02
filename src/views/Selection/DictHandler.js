@@ -1,6 +1,6 @@
 import Typography from "@mui/material/Typography";
 import Box from "@mui/material/Box";
-import { AudioBtn, BaiduAudioBtn } from "./AudioBtn";
+import { AudioBtn, BrowserTtsBtn } from "./AudioBtn";
 import { OPT_DICT_BING, OPT_DICT_YOUDAO } from "../../config";
 import { apiMicrosoftDict, apiYoudaoDict } from "../../apis";
 import { useI18n } from "../../hooks/I18n";
@@ -150,7 +150,8 @@ export const dictHandlers = {
       data?.ec?.word?.trs?.map(
         ({ pos, tran }) => `${pos ? `[${pos}] ` : ""}${tran}`
       ) || [],
-    // 渲染英音/美音音标并调用百度 TTS 播放发音
+    // 渲染英音/美音音标。發音用瀏覽器內建的語音，不連網：以前會把單字放在網址裡送到
+    // 百度朗讀（卡片一出現就先下載音檔），百度不在第三方服務的說明裡（2026-12 拿掉）
     uiAudio: (data) => (
       <Typography component="div">
         <Typography
@@ -158,14 +159,20 @@ export const dictHandlers = {
           style={{ display: "inline-block", paddingRight: "1em" }}
         >
           <Typography component="span">{`英 ${data?.ec?.word?.ukphone ? `[${data?.ec?.word?.ukphone}]` : ""}`}</Typography>
-          <BaiduAudioBtn text={data?.ec?.word?.["return-phrase"]} lan="uk" />
+          <BrowserTtsBtn
+            text={data?.ec?.word?.["return-phrase"]}
+            lang="en-GB"
+          />
         </Typography>
         <Typography
           component="div"
           style={{ display: "inline-block", paddingRight: "1em" }}
         >
           <Typography component="span">{`美 ${data?.ec?.word?.usphone ? `[${data?.ec?.word?.usphone}]` : ""}`}</Typography>
-          <BaiduAudioBtn text={data?.ec?.word?.["return-phrase"]} lan="en" />
+          <BrowserTtsBtn
+            text={data?.ec?.word?.["return-phrase"]}
+            lang="en-US"
+          />
         </Typography>
       </Typography>
     ),

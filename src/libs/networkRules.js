@@ -1,9 +1,11 @@
 /**
  * @file networkRules.js
- * @description 把「停用 CSP 名單」「停用 Origin 名單」轉成 declarativeNetRequest 動態規則（純函式）。
+ * @description 把「停用 Origin 名單」轉成 declarativeNetRequest 動態規則（純函式）。
+ * 「停用 CSP 名單」（移除網站的 CSP 回應標頭）2026-12 拿掉了：那會拿掉網站自己的安全防護，
+ * 原本是為了讓規則注入 JS，而規則的程式碼已經不會執行（見 background.js 的 updateCspRules）。
  *
  * DNR 的 urlFilter 沒有錨點時是子字串比對：像 "http" 這樣的項目會套用到所有網址，
- * 變成移除每個網站的 CSP、改寫每個 XHR 的 Origin。所以每個項目都先驗證成單純的
+ * 變成改寫每個 XHR 的 Origin。所以每個項目都先驗證成單純的
  * http(s) 網址或網域，再轉成有錨點、比對不到無關網站的 urlFilter：
  * - 含協定的網址（https://dict.youdao.com）只比對這個來源：`|https://dict.youdao.com^`；
  *   有路徑時比對該來源下的路徑開頭：`|https://example.com/api`
@@ -18,14 +20,6 @@ export const MAX_NETWORK_RULE_ENTRIES = 100;
 
 // 單一項目的長度上限
 const MAX_ENTRY_LENGTH = 512;
-
-// 需要從 HTTP 回應標頭移除的 CSP 鍵名
-export const CSP_REMOVE_HEADERS = Object.freeze([
-  "content-security-policy",
-  "content-security-policy-report-only",
-  "x-webkit-csp",
-  "x-content-security-policy",
-]);
 
 // 空白、萬用字元、DNR 的錨點與分隔符號、反斜線、查詢字串、錨點、帳密
 const FORBIDDEN_CHARS = /[\s*|^\\?#@]/;
@@ -166,32 +160,6 @@ const collectTargets = (list) => {
 export function findIgnoredNetworkEntries(list) {
   const { invalid, overflow } = collectTargets(list);
   return [...invalid, ...overflow];
-}
-
-/**
- * 「停用 CSP 名單」→ 移除頁面與 iframe 回應中 CSP 標頭的規則。
- * @param {unknown} list 名單（字串或陣列）
- * @param {number} startId 第一條規則的 ID
- * @returns {{rules: object[], invalid: string[], overflow: string[]}}
- *   invalid 是格式不符而略過的項目，overflow 是超過數量上限而略過的項目
- */
-export function buildCspRules(list, startId) {
-  const { targets, invalid, overflow } = collectTargets(list);
-  const rules = targets.map((target, index) => ({
-    id: startId + index,
-    action: {
-      type: "modifyHeaders",
-      responseHeaders: CSP_REMOVE_HEADERS.map((header) => ({
-        operation: "remove",
-        header,
-      })),
-    },
-    condition: {
-      urlFilter: target.urlFilter,
-      resourceTypes: ["main_frame", "sub_frame"],
-    },
-  }));
-  return { rules, invalid, overflow };
 }
 
 /**

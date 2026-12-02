@@ -128,12 +128,17 @@ describe("BilingualSubtitleManager", () => {
     manager.destroy();
   });
 
-  test("renders hover lookup word spans when enabled", () => {
+  // 查字會把單字送到 Microsoft Bing 字典：要使用者同意使用第三方服務（subtitle.js 帶進來）
+  test("renders hover lookup word spans when enabled and allowed", () => {
     const videoEl = createVideoElement();
     const manager = new BilingualSubtitleManager({
       videoEl,
       formattedSubtitles: [{ ...subtitle, translation: "你好世界" }],
-      setting: { ...setting, hoverLookupMode: "on" },
+      setting: {
+        ...setting,
+        hoverLookupMode: "on",
+        allowThirdPartyLookups: true,
+      },
     });
 
     manager.start();
@@ -145,6 +150,26 @@ describe("BilingualSubtitleManager", () => {
     ).toEqual(["hello", "world"]);
     manager.destroy();
   });
+
+  test.each([
+    ["not allowed", false],
+    ["missing", undefined],
+  ])(
+    "renders plain subtitles without lookups when third-party lookups are %s",
+    (_, allowThirdPartyLookups) => {
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle, translation: "你好世界" }],
+        setting: { ...setting, hoverLookupMode: "on", allowThirdPartyLookups },
+      });
+
+      manager.start();
+
+      expect(document.querySelectorAll(".kiss-subtitle-word")).toHaveLength(0);
+      manager.destroy();
+    }
+  );
 
   test("renders translation before original when display order is translation first", () => {
     const videoEl = createVideoElement();

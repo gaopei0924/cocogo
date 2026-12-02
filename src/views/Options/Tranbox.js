@@ -96,7 +96,7 @@ export default function Tranbox() {
     hideClickAway = false,
     simpleStyle = false,
     followSelection = false,
-    autoHeight = false,
+    autoHeight = true,
     triggerMode = OPT_TRANBOX_TRIGGER_CLICK,
     tranboxInteractMode = "-",
     btnPositionMode = OPT_TRANBOX_BTN_POSITION_FIXED,

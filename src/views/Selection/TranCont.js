@@ -11,7 +11,7 @@ import {
   OPT_TRANS_BUILTINAI,
   OPT_TRANS_GOOGLE,
   OPT_TRANS_GOOGLE_2,
-  isKeyFallbackEnabled,
+  isKeyFallbackActive,
 } from "../../config";
 import { useI18n } from "../../hooks/I18n";
 import { useSetting } from "../../hooks/Setting";
@@ -198,8 +198,8 @@ export default function TranCont({
 }) {
   const i18n = useI18n();
   const { setting } = useSetting();
-  // 使用者在基本設定關掉後，沒填金鑰的服務直接報錯，不把文字改送 Google
-  const fallbackOnMissingKey = isKeyFallbackEnabled(setting);
+  // 使用者在基本設定關掉、或還沒同意使用第三方服務時，沒填金鑰的服務直接報錯，不把文字改送 Google
+  const fallbackOnMissingKey = isKeyFallbackActive(setting);
   const [trText, setTrText] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");

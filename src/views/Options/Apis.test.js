@@ -437,24 +437,34 @@ describe("Apis field labels", () => {
     view.unmount();
   });
 
-  test("Azure region and custom hooks use translated labels", async () => {
+  test("Azure region uses a translated label", async () => {
     const azure = await renderApis(
       createApi({ apiSlug: "AzureAI", apiType: OPT_TRANS_AZUREAI })
     );
     expect(azure.container.textContent).toContain("api_region");
     expect(azure.container.textContent).not.toContain("Region");
     azure.unmount();
-
-    const custom = await renderApis(
-      createApi({ apiSlug: "Custom", apiType: OPT_TRANS_CUSTOMIZE })
-    );
-    expect(custom.container.textContent).toContain("api_request_hook");
-    expect(custom.container.textContent).toContain("api_response_hook");
-    expect(custom.container.textContent).not.toMatch(
-      /Request Hook|Response Hook/
-    );
-    custom.unmount();
   });
+
+  // 2026-12 拿掉 Sval：請求／回應 Hook 不再執行，設定頁也不再顯示這兩個欄位
+  test.each([
+    ["Custom", OPT_TRANS_CUSTOMIZE],
+    ["OpenAI", OPT_TRANS_OPENAI],
+  ])(
+    "the %s form no longer shows request/response hook fields",
+    async (apiSlug, apiType) => {
+      const view = await renderApis(
+        createApi({ apiSlug, apiType, reqHook: "async () => {}" })
+      );
+      const text = view.container.textContent;
+      expect(text).not.toContain("api_request_hook");
+      expect(text).not.toContain("api_response_hook");
+      // 表單掛在 document.body 底下；直接查整份文件，不碰 container
+      expect(document.querySelector('[name="reqHook"]')).toBeNull();
+      expect(document.querySelector('[name="resHook"]')).toBeNull();
+      view.unmount();
+    }
+  );
 
   test("the drag handle has a translated accessible name", async () => {
     const view = await renderApis();
@@ -1001,13 +1011,14 @@ describe("Apis form layout", () => {
       await openMoreActions(view.container);
       const copyItem = getMenuItem("copy_api");
       expect(copyItem.getAttribute("aria-disabled")).toBe("true");
-
-      await clickMenuItem("copy_api");
-      expect(view.copyApi).not.toHaveBeenCalled();
-      // 其他操作照常可用
+      // 其他操作照常可用。要在點擊之前看：點了任何一項選單就開始關閉，
+      // 關閉動畫一結束項目就不在頁面上了（機器忙的時候這個測試因此偶爾失敗）
       expect(getMenuItem("delete").getAttribute("aria-disabled")).not.toBe(
         "true"
       );
+
+      await clickMenuItem("copy_api");
+      expect(view.copyApi).not.toHaveBeenCalled();
 
       view.unmount();
     }

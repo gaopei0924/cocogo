@@ -55,7 +55,7 @@ function LogoMark({ tokens }) {
   return (
     <Box
       component="img"
-      src="images/logo192.png"
+      src="images/logo192_active.png"
       alt={BRAND_NAME}
       sx={{
         width: { xs: 34, sm: 38 },

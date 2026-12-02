@@ -7,6 +7,7 @@
 
 import { newI18n } from "../config";
 import {
+  MISSING_API_KEY_ERROR,
   MODEL_UNAVAILABLE_ERROR,
   PROVIDER_MESSAGE_MAX_LENGTH,
   extractProviderMessage,
@@ -105,6 +106,19 @@ const pageErrorLines = (error, i18n, secrets) => {
   }
   if (error?.name === MODEL_UNAVAILABLE_ERROR && error.message) {
     return [toOneLine(error.message)];
+  }
+  // 沒有金鑰、文字也沒送出：告訴讀者去哪裡填金鑰，或打開改用 Google 的開關。
+  // AI 詞典這類不能改用 Google 的功能（canFallback: false）只請讀者填金鑰
+  if (error?.name === MISSING_API_KEY_ERROR) {
+    const template =
+      error.canFallback === false
+        ? "page_error_missing_key_only"
+        : "page_error_missing_key";
+    return [
+      fillTemplate(i18n(template), {
+        name: toOneLine(String(error.apiName ?? "")),
+      }),
+    ];
   }
   const detail = parseHttpError(error);
   return detail

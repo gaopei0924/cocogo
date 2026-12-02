@@ -1,6 +1,7 @@
 /**
  * @file i18n.js
- * @description 国际化本地化字典文件，包含支持的界面语言、自定义 API 请求帮助文档，以及多语言文案对照（支持中文、英文、繁体中文、日文、韩文）。
+ * @description 国际化本地化字典文件，包含支持的界面语言，以及多语言文案对照（支持中文、英文、繁体中文、日文、韩文）。
+ * 自訂服務的請求格式說明與 Hook 範例已在 2026-12 移除（Hook 不再執行，說明也不再顯示），格式見 custom-api.md。
  */
 
 import { DOM_PREFIX } from "./brand";
@@ -13,247 +14,6 @@ export const UI_LANGS = [
   ["ja", "日本語"],
   ["ko", "한국어"],
 ];
-
-const customApiLangs = `["en", "English - English"],
-["zh-CN", "Simplified Chinese - 简体中文"],
-["zh-TW", "Traditional Chinese - 繁體中文"],
-["ar", "Arabic - العربية"],
-["bg", "Bulgarian - Български"],
-["ca", "Catalan - Català"],
-["hr", "Croatian - Hrvatski"],
-["cs", "Czech - Čeština"],
-["da", "Danish - Dansk"],
-["nl", "Dutch - Nederlands"],
-["fi", "Finnish - Suomi"],
-["fr", "French - Français"],
-["de", "German - Deutsch"],
-["el", "Greek - Ελληνικά"],
-["hi", "Hindi - हिन्दी"],
-["hu", "Hungarian - Magyar"],
-["id", "Indonesian - Indonesia"],
-["it", "Italian - Italiano"],
-["ja", "Japanese - 日本語"],
-["ko", "Korean - 한국어"],
-["ms", "Malay - Melayu"],
-["mt", "Maltese - Malti"],
-["nb", "Norwegian - Norsk Bokmål"],
-["pl", "Polish - Polski"],
-["pt", "Portuguese - Português"],
-["ro", "Romanian - Română"],
-["ru", "Russian - Русский"],
-["sk", "Slovak - Slovenčina"],
-["sl", "Slovenian - Slovenščina"],
-["es", "Spanish - Español"],
-["sv", "Swedish - Svenska"],
-["ta", "Tamil - தமிழ்"],
-["te", "Telugu - తెలుగు"],
-["th", "Thai - ไทย"],
-["tr", "Turkish - Türkçe"],
-["uk", "Ukrainian - Українська"],
-["vi", "Vietnamese - Tiếng Việt"],
-`;
-
-const customApiHelpZH = `// 请求数据默认格式
-{
-  "url": "{{url}}",
-  "method": "POST",
-  "headers": {
-    "Content-type": "application/json",
-    "Authorization": "Bearer {{key}}"
-  },
-  "body": {
-    "text": "{{text}}", // 待翻译文字
-    "from": "{{from}}", // 文字的语言（可能为空）
-    "to": "{{to}}",     // 目标语言
-  },
-}
-
-
-// 返回数据默认格式
-{
-  text: "", // 翻译后的文字
-  from: "", // 识别的源语言
-  to: "",   // 目标语言（可选）
-}
-
-
-// Hook 范例
-// URL
-https://translate.googleapis.com/translate_a/single?client=gtx&dj=1&dt=t&ie=UTF-8&q={{text}}&sl=en&tl=zh-CN
-
-// Request Hook
-(text, from, to, url, key) => [url, {
-  headers: {
-      "Content-type": "application/json",
-  },
-  method: "GET",
-  body: null,
-}]
-
-// Response Hook
-// 其中返回数组第一个值表示译文字符串，第二个值为布尔值，表示原文语言与目标语言是否相同
-(res, text, from, to) => [res.sentences.map((item) => item.trans).join(" "), to === res.src]
-
-
-// 支持的语言代码如下
-${customApiLangs}
-`;
-
-const customApiHelpEN = `// Default request
-{
-  "url": "{{url}}",
-  "method": "POST",
-  "headers": {
-    "Content-type": "application/json",
-    "Authorization": "Bearer {{key}}"
-  },
-  "body": {
-    "text": "{{text}}", // Text to be translated
-    "from": "{{from}}", // The language of the text (may be empty)
-    "to": "{{to}}",     // Target language
-  },
-}
-
-
-// Default response
-{
-  text: "", // translated text
-  from: "", // Recognized source language
-  to: "",   // Target language (optional)
-}
-
-
-/// Hook Example
-// URL
-https://translate.googleapis.com/translate_a/single?client=gtx&dj=1&dt=t&ie=UTF-8&q={{text}}&sl=en&tl=zh-CN
-
-// Request Hook
-(text, from, to, url, key) => [url, {
-  headers: {
-      "Content-type": "application/json",
-  },
-  method: "GET",
-  body: null,
-}]
-
-// Response Hook
-// In the returned array, the first value is the translated string, while the second value is a boolean
-// that indicates whether the source language is the same as the target language.
-(res, text, from, to) => [res.sentences.map((item) => item.trans).join(" "), to === res.src]
-
-
-// The supported language codes are as follows
-${customApiLangs}
-`;
-
-const requestHookHelperZH = `1、第一个参数包含如下字段：'texts', 'from', 'to', 'url', 'key', 'model', 'systemPrompt', ...
-2、返回值必须是包含以下字段的对象： 'url', 'body', 'headers', 'method'
-3、如返回空值，则hook函数不会产生任何效果。
-
-// 示例
-async (args, { url, body, headers, userMsg, method } = {}) => {
-  return { url, body, headers, userMsg, method };
-}`;
-
-const requestHookHelperEN = `1. The first parameter contains the following fields: 'texts', 'from', 'to', 'url', 'key', 'model', 'systemPrompt', ...
-2. The return value must be an object containing the following fields: 'url', 'body', 'headers', 'method'
-3. If a null value is returned, the hook function will have no effect.
-
-// Example
-async (args, { url, body, headers, userMsg, method } = {}) => {
-  return { url, body, headers, userMsg, method };
-}`;
-
-const responsetHookHelperZH = `1、第一个参数包含如下字段：'res', ...
-2、返回值必须是包含以下字段的对象： 'translations'
-  （'translations' 应为一个二维数组：[[译文, 原文语言]]）
-3、如返回空值，则hook函数不会产生任何效果。
-
-// 示例
-async ({ res, ...args }) => {
-  const translations = [["你好", "en"]];
-  const modelMsg = {}; // 用于AI上下文
-  return { translations, modelMsg };
-}`;
-
-const responsetHookHelperEN = `1. The first parameter contains the following fields: 'res', ...
-2. The return value must be an object containing the following fields: 'translations'
-  ('translations' should be a two-dimensional array: [[translation, source language]]).
-3. If a null value is returned, the hook function will have no effect.
-
-// Example
-async ({ res, ...args }) => {
-  const translations = [["你好", "en"]];
-  const modelMsg = {}; // For AI context
-  return { translations, modelMsg };
-}`;
-
-const customApiHelpTW = `// 請求資料預設格式
-{
-  "url": "{{url}}",
-  "method": "POST",
-  "headers": {
-    "Content-type": "application/json",
-    "Authorization": "Bearer {{key}}"
-  },
-  "body": {
-    "text": "{{text}}", // 待翻譯文字
-    "from": "{{from}}", // 文字的語言（可能為空）
-    "to": "{{to}}",     // 目標語言
-  },
-}
-
-
-// 回傳資料預設格式
-{
-  text: "", // 翻譯後的文字
-  from: "", // 辨識的來源語言
-  to: "",   // 目標語言（選填）
-}
-
-
-// Hook 範例
-// URL
-https://translate.googleapis.com/translate_a/single?client=gtx&dj=1&dt=t&ie=UTF-8&q={{text}}&sl=en&tl=zh-CN
-
-// Request Hook
-(text, from, to, url, key) => [url, {
-  headers: {
-      "Content-type": "application/json",
-  },
-  method: "GET",
-  body: null,
-}]
-
-// Response Hook
-// 其中回傳陣列第一個值表示譯文字串，第二個值為布林值，表示原文語言與目標語言是否相同
-(res, text, from, to) => [res.sentences.map((item) => item.trans).join(" "), to === res.src]
-
-
-// 支援的語言代碼如下
-${customApiLangs}
-`;
-
-const requestHookHelperTW = `1、第一個參數包含如下欄位：'texts', 'from', 'to', 'url', 'key', 'model', 'systemPrompt', ...
-2、回傳值必須是包含以下欄位的物件： 'url', 'body', 'headers', 'method'
-3、若回傳空值，則 hook 函式不會產生任何效果。
-
-// 範例
-async (args, { url, body, headers, userMsg, method } = {}) => {
-  return { url, body, headers, userMsg, method };
-}`;
-
-const responsetHookHelperTW = `1、第一個參數包含如下欄位：'res', ...
-2、回傳值必須是包含以下欄位的物件： 'translations'
-  （'translations' 應為一個二維陣列：[[譯文, 原文語言]]）
-3、若回傳空值，則 hook 函式不會產生任何效果。
-
-// 範例
-async ({ res, ...args }) => {
-  const translations = [["你好", "en"]];
-  const modelMsg = {}; // 用於 AI 上下文
-  return { translations, modelMsg };
-}`;
 
 export const I18N = {
   app_name: {
@@ -270,27 +30,6 @@ export const I18N = {
     ja: `翻訳`,
     ko: `번역`,
   },
-  custom_api_help: {
-    zh: customApiHelpZH,
-    en: customApiHelpEN,
-    zh_TW: customApiHelpTW,
-    ja: customApiHelpEN,
-    ko: customApiHelpEN,
-  },
-  request_hook_helper: {
-    zh: requestHookHelperZH,
-    en: requestHookHelperEN,
-    zh_TW: requestHookHelperTW,
-    ja: requestHookHelperEN,
-    ko: requestHookHelperEN,
-  },
-  response_hook_helper: {
-    zh: responsetHookHelperZH,
-    en: responsetHookHelperEN,
-    zh_TW: responsetHookHelperTW,
-    ja: responsetHookHelperEN,
-    ko: responsetHookHelperEN,
-  },
   translate_alt: {
     zh: `翻译`,
     en: `Translate`,
@@ -300,21 +39,21 @@ export const I18N = {
   },
   basic_setting: {
     zh: `基本设置`,
-    en: `Basic Setting`,
+    en: `Basic Settings`,
     zh_TW: `基本設定`,
     ja: `基本設定`,
     ko: `기본 설정`,
   },
   rules_setting: {
     zh: `规则设置`,
-    en: `Rules Setting`,
+    en: `Rule Settings`,
     zh_TW: `規則設定`,
     ja: `ルール設定`,
     ko: `규칙 설정`,
   },
   apis_setting: {
     zh: `接口设置`,
-    en: `Apis Setting`,
+    en: `API Settings`,
     zh_TW: `API設定`,
     ja: `API設定`,
     ko: `API 설정`,
@@ -328,7 +67,7 @@ export const I18N = {
   },
   sync_setting: {
     zh: `同步设置`,
-    en: `Sync Setting`,
+    en: `Sync Settings`,
     zh_TW: `同步設定`,
     ja: `同期設定`,
     ko: `동기화 설정`,
@@ -554,7 +293,7 @@ export const I18N = {
   },
   translate_service: {
     zh: `翻译服务`,
-    en: `Translate Service`,
+    en: `Translation Service`,
     zh_TW: `翻譯服務`,
     ja: `翻訳サービス`,
     ko: `번역 서비스`,
@@ -1191,7 +930,7 @@ export const I18N = {
   },
   setting: {
     zh: `设置`,
-    en: `Setting`,
+    en: `Settings`,
     zh_TW: `設定`,
     ja: `設定`,
     ko: `설정`,
@@ -2226,20 +1965,6 @@ export const I18N = {
     ja: `無効化Originリスト`,
     ko: `비활성화된 Origin 목록`,
   },
-  disabled_csplist: {
-    zh: `禁用CSP名单`,
-    en: `Disabled CSP List`,
-    zh_TW: `停用 CSP 名單`,
-    ja: `無効化CSPリスト`,
-    ko: `비활성화된 CSP 목록`,
-  },
-  disabled_csplist_helper: {
-    zh: `3、通过调整CSP策略，使得某些页面能够注入JS/CSS/Media，请谨慎使用，除非您已知晓相关风险。`,
-    en: `3. By adjusting the CSP policy, some pages can inject JS/CSS/Media. Please use it with caution unless you are aware of the related risks.`,
-    zh_TW: `3. 透過調整 CSP 政策，使部分頁面可注入 JS/CSS/Media。請謹慎使用，除非您已知悉相關風險。`,
-    ja: `3. CSPポリシーを調整することにより、一部のページでJS/CSS/Mediaの注入が可能になります。関連するリスクを承知していない限り、慎重に使用してください。`,
-    ko: `3. CSP 정책을 조정하여 일부 페이지에서 JS/CSS/Media를 주입할 수 있습니다. 관련된 위험을 인지하고 있는 경우가 아니라면 주의해서 사용하십시오.`,
-  },
   skip_langs: {
     zh: `不翻译的语言`,
     en: `Disable Languages`,
@@ -2498,73 +2223,6 @@ export const I18N = {
     zh_TW: `按兩下選取的文字就翻譯`,
     ja: `選択したテキストをダブルクリックして翻訳`,
     ko: `선택한 텍스트를 더블클릭하여 번역`,
-  },
-  translate_start_hook: {
-    zh: `翻译开始钩子函数`,
-    en: `Translate Start Hook`,
-    zh_TW: `翻譯開始 Hook`,
-    ja: `翻訳開始フック`,
-    ko: `번역 시작 후크`,
-  },
-  translate_start_hook_helper: {
-    zh: `翻译前时运行，入参为： {text,
-      fromLang,
-      toLang,
-      apiSetting,
-      docInfo,
-      glossary,}`,
-    en: `Run before translation, input parameters are: {text,
-      fromLang,
-      toLang,
-      apiSetting,
-      docInfo,
-      glossary,}`,
-    zh_TW: `翻譯前執行，輸入參數為： {text,
-      fromLang,
-      toLang,
-      apiSetting,
-      docInfo,
-      glossary,}`,
-    ja: `翻訳前に実行、入力パラメータ: {text,
-      fromLang,
-      toLang,
-      apiSetting,
-      docInfo,
-      glossary,}`,
-    ko: `번역 전 실행, 입력 매개변수: {text,
-      fromLang,
-      toLang,
-      apiSetting,
-      docInfo,
-      glossary,}`,
-  },
-  translate_end_hook: {
-    zh: `翻译完成钩子函数`,
-    en: `Translate End Hook`,
-    zh_TW: `翻譯完成 Hook`,
-    ja: `翻訳完了フック`,
-    ko: `번역 완료 후크`,
-  },
-  translate_end_hook_helper: {
-    zh: `翻译完成时运行，入参为： ({hostNode, parentNode, nodes, wrapperNode, innerNode})`,
-    en: `Run when translation is complete, input parameters are: ({hostNode, parentNode, nodes, wrapperNode, innerNode})`,
-    zh_TW: `翻譯完成時執行，輸入參數為： ({hostNode, parentNode, nodes, wrapperNode, innerNode})`,
-    ja: `翻訳完了時に実行、入力パラメータ: ({hostNode, parentNode, nodes, wrapperNode, innerNode})`,
-    ko: `번역 완료 시 실행, 입력 매개변수: ({hostNode, parentNode, nodes, wrapperNode, innerNode})`,
-  },
-  translate_remove_hook: {
-    zh: `翻译移除钩子函数`,
-    en: `Translate Removed Hook`,
-    zh_TW: `翻譯移除 Hook`,
-    ja: `翻訳削除フック`,
-    ko: `번역 제거 후크`,
-  },
-  translate_remove_hook_helper: {
-    zh: `翻译移除时运行，入参为： 翻译节点。`,
-    en: `Run when translation is removed, the input parameters are: translation node.`,
-    zh_TW: `移除翻譯時執行，輸入參數為：翻譯節點。`,
-    ja: `翻訳削除時に実行、入力パラメータ: 翻訳ノード。`,
-    ko: `번역 제거 시 실행, 입력 매개변수: 번역 노드.`,
   },
   english_dict: {
     zh: `英文词典`,
@@ -3112,12 +2770,13 @@ export const I18N = {
     ja: `広告をスキップ`,
     ko: `광고 건너뛰기`,
   },
-  download_subtitles: {
-    zh: `下载字幕`,
-    en: `Download subtitles`,
-    zh_TW: `下載字幕`,
-    ja: `字幕をダウンロード`,
-    ko: `자막 다운로드`,
+  // 字幕選單底部的進度：處理完成（原本這裡是「下載字幕」，2026-12 拿掉下載功能）
+  subtitles_ready: {
+    zh: `字幕已就绪`,
+    en: `Subtitles ready`,
+    zh_TW: `字幕已就緒`,
+    ja: `字幕の準備完了`,
+    ko: `자막 준비 완료`,
   },
   background_styles: {
     zh: `背景样式`,
@@ -3422,7 +3081,7 @@ export const I18N = {
   },
   styles_setting: {
     zh: `样式设置`,
-    en: `Style Setting`,
+    en: `Style Settings`,
     zh_TW: `樣式設定`,
     ja: `スタイル設定`,
     ko: `스타일 설정`,
@@ -3478,7 +3137,7 @@ export const I18N = {
   },
   plain_text_translate: {
     zh: `纯文本翻译`,
-    en: `Plain text translation`,
+    en: `Plain Text Translation`,
     zh_TW: `純文字翻譯`,
     ja: `プレーンテキスト翻訳`,
     ko: `순수 텍스트 번역`,
@@ -3708,6 +3367,20 @@ export const I18N = {
     ja: `Tencent Transmart は現在利用できません。サーバー証明書の期限が切れているためブラウザが接続をブロックし、繁体字中国語も簡体字で返されます。保存済みの設定は削除されません。ほかの翻訳サービスをご利用ください。`,
     ko: `Tencent Transmart는 현재 사용할 수 없습니다. 서버 인증서가 만료되어 브라우저가 연결을 차단하며, 번체 중국어도 간체로 반환됩니다. 저장된 설정은 삭제되지 않으니 다른 번역 서비스를 사용해 주세요.`,
   },
+  engine_unavailable_microsoft: {
+    zh: `微软（Edge 翻译）取得授权的路径已经失效，翻译一定会失败，因此目前无法使用。已保存的设置不会删除，建议改用其他翻译服务。`,
+    en: `Microsoft (Edge Translate) is currently unavailable: the address it uses to get an access token no longer works, so every translation fails. Your saved settings are kept; please switch to another translation service.`,
+    zh_TW: `微軟（Edge 翻譯）取得授權的路徑已經失效，翻譯一定會失敗，所以目前無法使用。已儲存的設定不會刪除，建議改用其他翻譯服務。`,
+    ja: `Microsoft（Edge 翻訳）は現在利用できません。アクセストークンの取得先が使えなくなったため、翻訳は毎回失敗します。保存済みの設定は削除されません。ほかの翻訳サービスをご利用ください。`,
+    ko: `Microsoft(Edge 번역)는 현재 사용할 수 없습니다. 액세스 토큰을 받는 주소가 더 이상 작동하지 않아 번역이 매번 실패합니다. 저장된 설정은 삭제되지 않으니 다른 번역 서비스를 사용해 주세요.`,
+  },
+  engine_unavailable_unofficial: {
+    zh: `这个服务用的是非官方的接口，不符合 Chrome 应用商店的规定，因此停用。已保存的设置不会删除，建议改用有官方 API 的服务（例如 DeepL、OpenAI），或使用没有密钥时的 Google 翻译备援。`,
+    en: `This service uses an unofficial endpoint that doesn't meet Chrome Web Store policies, so it's turned off. Your saved settings are kept; please use a service with an official API (such as DeepL or OpenAI), or the Google Translate fallback for services without a key.`,
+    zh_TW: `這個服務走的不是官方提供的 API，不符合 Chrome 線上應用程式商店的規定，所以停用。已儲存的設定不會刪除，建議改用有官方 API 的服務（例如 DeepL、OpenAI），或使用沒有金鑰時的 Google 翻譯備援。`,
+    ja: `このサービスは非公式のエンドポイントを使っており、Chrome ウェブストアのポリシーに合わないため停止しています。保存済みの設定は削除されません。公式 API のあるサービス（DeepL、OpenAI など）か、キーがないときの Google 翻訳への切り替えをご利用ください。`,
+    ko: `이 서비스는 비공식 엔드포인트를 사용해 Chrome 웹 스토어 정책에 맞지 않으므로 사용을 중지했습니다. 저장된 설정은 삭제되지 않으니 공식 API가 있는 서비스(예: DeepL, OpenAI)나 키가 없을 때의 Google 번역 대체를 사용해 주세요.`,
+  },
   engine_unavailable_opencodego: {
     zh: `OpenCode Go 的请求缺少必需的会话请求头，目前每次都会失败。另外，Go 套餐是为编程代理设计的，用来翻译网页或书籍可能违反其使用条款。已保存的设置不会删除，建议改用其他翻译服务。`,
     en: `OpenCode Go is currently unavailable: requests are missing a required session header and always fail. Its Go plan is also meant for coding agents, so using it to translate pages or books may break its terms of use. Your saved settings are kept; please switch to another translation service.`,
@@ -3756,20 +3429,6 @@ export const I18N = {
     zh_TW: `最大輸出 Token 數`,
     ja: `最大出力トークン数`,
     ko: `최대 출력 토큰 수`,
-  },
-  api_request_hook: {
-    zh: `请求 Hook`,
-    en: `Request Hook`,
-    zh_TW: `請求 Hook`,
-    ja: `リクエスト Hook`,
-    ko: `요청 Hook`,
-  },
-  api_response_hook: {
-    zh: `响应 Hook`,
-    en: `Response Hook`,
-    zh_TW: `回應 Hook`,
-    ja: `レスポンス Hook`,
-    ko: `응답 Hook`,
   },
   api_drag_to_reorder: {
     zh: `拖动以调整顺序`,
@@ -4521,13 +4180,6 @@ export const I18N = {
     ja: `現在の設定を維持`,
     ko: `현재 설정 유지`,
   },
-  import_network_csplist: {
-    zh: `禁用 CSP 名单（会移除这些网站的内容安全策略）`,
-    en: `Disabled CSP list (removes these sites' Content Security Policy)`,
-    zh_TW: `停用 CSP 名單（會移除這些網站的內容安全政策）`,
-    ja: `無効化 CSP リスト（これらのサイトのコンテンツセキュリティポリシーを削除します）`,
-    ko: `비활성화된 CSP 목록(이 사이트들의 콘텐츠 보안 정책을 제거합니다)`,
-  },
   import_network_orilist: {
     zh: `禁用 Origin 名单（会改写发往这些网站的请求来源）`,
     en: `Disabled Origin list (rewrites the Origin of requests sent to these sites)`,
@@ -4592,6 +4244,23 @@ export const I18N = {
     ja: `翻訳に失敗しました`,
     ko: `번역에 실패했습니다`,
   },
+  // Google 備援要「使用第三方服務」與備援開關都打開才會用（config/setting.js 的 isKeyFallbackActive），
+  // 兩個都要講：還沒同意時備援開關本來就是開的，只叫人開開關會讓人找不到原因
+  page_error_missing_key: {
+    zh: `「{name}」还没设置 API 密钥，文字没有发送。请到设置页填写密钥；或在“基本设置”同时打开“使用第三方服务”和“没有 API 密钥时改用 Google 翻译”。`,
+    en: `"{name}" has no API key, so nothing was sent. Add a key in Settings, or in Basic Settings turn on both "Use third-party services" and "Use Google Translate when a service has no API key".`,
+    zh_TW: `「{name}」還沒設定 API 金鑰，文字沒有送出。請到設定頁填入金鑰；或在「基本設定」同時打開「使用第三方服務」與「沒有 API 金鑰時改用 Google 翻譯」。`,
+    ja: `「{name}」の API キーが未設定のため、テキストは送信されていません。設定画面でキーを入力するか、「基本設定」で「第三者のサービスを使う」と「API キーが未設定のときは Google 翻訳を使う」の両方をオンにしてください。`,
+    ko: `"{name}"의 API 키가 없어 텍스트를 보내지 않았습니다. 설정에서 키를 입력하거나 "기본 설정"에서 "제3자 서비스 사용"과 "API 키가 없으면 Google 번역 사용"을 모두 켜세요.`,
+  },
+  // AI 詞典、AI 斷句、上下文增強：不能改用 Google，只請使用者填金鑰
+  page_error_missing_key_only: {
+    zh: `「{name}」还没设置 API 密钥，文字没有发送。请到设置页填写密钥。`,
+    en: `"{name}" has no API key, so nothing was sent. Add a key in Settings.`,
+    zh_TW: `「{name}」還沒設定 API 金鑰，文字沒有送出。請到設定頁填入金鑰。`,
+    ja: `「{name}」の API キーが未設定のため、テキストは送信されていません。設定画面でキーを入力してください。`,
+    ko: `"{name}"의 API 키가 없어 텍스트를 보내지 않았습니다. 설정에서 키를 입력하세요.`,
+  },
   page_error_http: {
     zh: `翻译失败（HTTP {status}）`,
     en: `Translation failed (HTTP {status})`,
@@ -4615,6 +4284,23 @@ export const I18N = {
     ja: `Google 翻訳（{name} の API キーが未設定）`,
     ko: `Google 번역 ({name} API 키 미설정)`,
   },
+  // 不能改用 Google（開關關閉或還沒同意使用第三方服務）時，Popup 與 YouTube 字幕選單的標示：
+  // 文字在送出前就停下（apis/index.js 的 createMissingApiKeyError）
+  key_missing_service: {
+    zh: `{name} 尚未设置密钥，不会发送翻译`,
+    en: `{name} has no API key yet, so nothing is sent`,
+    zh_TW: `{name} 尚未設定金鑰，不會送出翻譯`,
+    ja: `{name} の API キーが未設定のため、送信しません`,
+    ko: `{name} API 키가 없어 번역을 보내지 않음`,
+  },
+  // Popup／Cocogo 面板沒有金鑰的提示旁的按鈕：直接打開設定頁的 API 設定
+  key_missing_fix: {
+    zh: `填写密钥`,
+    en: `Add API key`,
+    zh_TW: `填入金鑰`,
+    ja: `API キーを入力`,
+    ko: `API 키 입력`,
+  },
   key_fallback_switch: {
     zh: `没有 API 密钥时改用 Google 翻译`,
     en: `Use Google Translate when a service has no API key`,
@@ -4623,11 +4309,110 @@ export const I18N = {
     ko: `API 키가 없으면 Google 번역 사용`,
   },
   key_fallback_switch_helper: {
-    zh: `选用的翻译服务（例如 OpenAI、Claude、DeepL）还没填写 API 密钥时，要翻译的文字会改为发送到 Google 的免费机器翻译，翻译框会标出实际翻译的服务。关闭后，没有密钥的服务会直接显示错误，不会把文字改发给 Google。更改后，已打开的标签页需要刷新才会生效。输入框翻译始终不会改用 Google 翻译。`,
-    en: `When the service you picked (such as OpenAI, Claude or DeepL) has no API key yet, the text is sent to Google's free machine translation instead, and the translation box shows which service actually translated it. Turn this off to show an error for services without a key instead of sending the text to Google. Tabs that are already open pick up the change after you reload them. Input box translation never switches to Google Translate.`,
-    zh_TW: `選用的翻譯服務（例如 OpenAI、Claude、DeepL）還沒填 API 金鑰時，要翻譯的文字會改送到 Google 的免費機器翻譯，翻譯框會標出實際翻譯的服務。關閉後，沒有金鑰的服務會直接顯示錯誤，不會把文字改送給 Google。變更後，已經開著的分頁要重新整理才會生效。輸入框翻譯一律不會改用 Google 翻譯。`,
-    ja: `選んだ翻訳サービス（OpenAI、Claude、DeepL など）に API キーが未設定のとき、翻訳するテキストは Google の無料機械翻訳に送られ、翻訳ポップアップには実際に翻訳したサービスが表示されます。オフにすると、キーのないサービスはエラーを表示し、テキストを Google に送りません。すでに開いているタブには、再読み込みすると反映されます。入力ボックス翻訳では Google 翻訳に切り替えません。`,
-    ko: `선택한 번역 서비스(예: OpenAI, Claude, DeepL)에 API 키가 없으면 번역할 텍스트를 Google 무료 기계 번역으로 보내고, 번역창에 실제로 번역한 서비스를 표시합니다. 끄면 키가 없는 서비스는 오류를 표시하고 텍스트를 Google로 보내지 않습니다. 이미 열려 있는 탭은 새로고침해야 변경 사항이 적용됩니다. 입력창 번역은 Google 번역으로 바꾸지 않습니다.`,
+    zh: `选用的翻译服务（例如 OpenAI、Claude、DeepL）还没填写 API 密钥时，要翻译的文字会改为发送到 Google 的免费机器翻译，翻译框、Cocogo 面板与 YouTube 字幕菜单会标出实际翻译的服务。关闭后，没有密钥的服务会直接显示错误，不会把文字改发给 Google。更改后，已打开的标签页需要刷新才会生效。输入框翻译始终不会改用 Google 翻译。`,
+    en: `When the service you picked (such as OpenAI, Claude or DeepL) has no API key yet, the text is sent to Google's free machine translation instead, and the translation box, the Cocogo panel and the YouTube subtitle menu show which service actually translates it. Turn this off to show an error for services without a key instead of sending the text to Google. Tabs that are already open pick up the change after you reload them. Input box translation never switches to Google Translate.`,
+    zh_TW: `選用的翻譯服務（例如 OpenAI、Claude、DeepL）還沒填 API 金鑰時，要翻譯的文字會改送到 Google 的免費機器翻譯，翻譯框、Cocogo 面板與 YouTube 字幕選單會標出實際翻譯的服務。關閉後，沒有金鑰的服務會直接顯示錯誤，不會把文字改送給 Google。變更後，已經開著的分頁要重新整理才會生效。輸入框翻譯一律不會改用 Google 翻譯。`,
+    ja: `選んだ翻訳サービス（OpenAI、Claude、DeepL など）に API キーが未設定のとき、翻訳するテキストは Google の無料機械翻訳に送られ、翻訳ポップアップ、Cocogo パネル、YouTube 字幕メニューには実際に翻訳するサービスが表示されます。オフにすると、キーのないサービスはエラーを表示し、テキストを Google に送りません。すでに開いているタブには、再読み込みすると反映されます。入力ボックス翻訳では Google 翻訳に切り替えません。`,
+    ko: `선택한 번역 서비스(예: OpenAI, Claude, DeepL)에 API 키가 없으면 번역할 텍스트를 Google 무료 기계 번역으로 보내고, 번역창, Cocogo 패널, YouTube 자막 메뉴에 실제로 번역하는 서비스를 표시합니다. 끄면 키가 없는 서비스는 오류를 표시하고 텍스트를 Google로 보내지 않습니다. 이미 열려 있는 탭은 새로고침해야 변경 사항이 적용됩니다. 입력창 번역은 Google 번역으로 바꾸지 않습니다.`,
+  },
+  // 第三方服務的告知與同意（config/setting.js 的 thirdPartyConsent）
+  third_party_consent_title: {
+    zh: `开始使用前：你的文字会发送到哪里`,
+    en: `Before you start: where your text goes`,
+    zh_TW: `開始使用前：你的文字會送到哪裡`,
+    ja: `ご利用の前に：テキストの送信先`,
+    ko: `시작하기 전에: 텍스트가 전송되는 곳`,
+  },
+  third_party_consent_intro: {
+    zh: `要翻译的文字会发送到你在“翻译服务”选择的服务（例如 OpenAI），这是翻译本身需要的。下面这些功能会用到你没有选择的第三方服务，需要你同意才会开启：`,
+    en: `The text you translate is sent to the service you pick under Translation Services (for example OpenAI); translation needs that. The features below use third-party services you did not pick, and stay off until you agree:`,
+    zh_TW: `要翻譯的文字會送到你在「翻譯服務」選的服務（例如 OpenAI），這是翻譯本身需要的。下面這些功能會用到你沒有選的第三方服務，要你同意才會開啟：`,
+    ja: `翻訳するテキストは、「翻訳サービス」で選んだサービス（OpenAI など）に送られます。これは翻訳に必要です。次の機能は、あなたが選んでいない第三者のサービスを使うため、同意するまでオフのままです：`,
+    ko: `번역할 텍스트는 "번역 서비스"에서 선택한 서비스(예: OpenAI)로 전송되며, 이는 번역에 필요합니다. 아래 기능은 선택하지 않은 제3자 서비스를 사용하므로 동의하기 전까지 꺼져 있습니다:`,
+  },
+  third_party_consent_item_google: {
+    zh: `选用的服务还没填写 API 密钥时，改用 Google 的免费机器翻译`,
+    en: `When the service you picked has no API key yet, translate with Google's free machine translation instead`,
+    zh_TW: `選用的服務還沒填 API 金鑰時，改用 Google 的免費機器翻譯`,
+    ja: `選んだサービスに API キーが未設定のとき、Google の無料機械翻訳を使う`,
+    ko: `선택한 서비스에 API 키가 없을 때 Google 무료 기계 번역 사용`,
+  },
+  third_party_consent_item_dict: {
+    zh: `选取单个英文单词时，向 Microsoft Bing 词典与网易有道（服务器位于中国大陆）查询；选取单个汉字时，向汉典（zdic.net）查询`,
+    en: `When you select a single English word, look it up in the Microsoft Bing dictionary and NetEase Youdao (servers in mainland China); for a single Chinese character, look it up on Zdic (zdic.net)`,
+    zh_TW: `選取單一英文單字時，向 Microsoft Bing 字典與網易有道（伺服器在中國大陸）查詢；選取單一中文字時，向漢典（zdic.net）查詢`,
+    ja: `英単語を 1 つ選択したとき、Microsoft Bing 辞書と網易有道（サーバーは中国本土）で調べ、漢字 1 文字のときは漢典（zdic.net）で調べる`,
+    ko: `영어 단어 하나를 선택하면 Microsoft Bing 사전과 넷이즈 유다오(서버: 중국 본토)에서 찾고, 한자 한 글자는 한전(zdic.net)에서 찾기`,
+  },
+  third_party_consent_item_suggest: {
+    zh: `在划词翻译框输入英文时，向有道或百度获取输入建议`,
+    en: `Get typing suggestions from Youdao or Baidu when you type English in the selection translation box`,
+    zh_TW: `在選字翻譯框輸入英文時，向有道或百度取得輸入建議`,
+    ja: `選択翻訳ボックスに英語を入力したとき、有道または百度から入力候補を取得する`,
+    ko: `선택 번역 창에 영어를 입력하면 유다오 또는 바이두에서 입력 추천 받기`,
+  },
+  third_party_consent_item_subtitle: {
+    zh: `鼠标停在 YouTube 字幕的单词上时，向 Microsoft Bing 词典查询`,
+    en: `Look up a word in the Microsoft Bing dictionary when you hover over it in YouTube subtitles`,
+    zh_TW: `滑鼠停在 YouTube 字幕的單字上時，向 Microsoft Bing 字典查詢`,
+    ja: `YouTube 字幕の単語にマウスを合わせたとき、Microsoft Bing 辞書で調べる`,
+    ko: `YouTube 자막의 단어에 마우스를 올리면 Microsoft Bing 사전에서 찾기`,
+  },
+  third_party_consent_note: {
+    zh: `不同意的话，这些功能会关闭，其他功能照常；之后可以在“基本设置”修改。`,
+    en: `If you don't agree, these features stay off and everything else works as usual. You can change this later in Basic Settings.`,
+    zh_TW: `不同意的話，這些功能會關閉，其他功能照常；之後可以在「基本設定」修改。`,
+    ja: `同意しない場合、これらの機能はオフになり、ほかの機能はそのまま使えます。あとから「基本設定」で変更できます。`,
+    ko: `동의하지 않으면 이 기능들은 꺼지고 나머지 기능은 그대로 사용할 수 있습니다. 나중에 "기본 설정"에서 바꿀 수 있습니다.`,
+  },
+  third_party_consent_accept: {
+    zh: `同意`,
+    en: `Agree`,
+    zh_TW: `同意`,
+    ja: `同意する`,
+    ko: `동의`,
+  },
+  third_party_consent_decline: {
+    zh: `只用我选择的翻译服务`,
+    en: `Only use the service I picked`,
+    zh_TW: `只用我選的翻譯服務`,
+    ja: `選んだ翻訳サービスだけを使う`,
+    ko: `선택한 번역 서비스만 사용`,
+  },
+  third_party_consent_switch: {
+    zh: `使用第三方服务（Google 翻译备援、词典、输入建议、字幕查词）`,
+    en: `Use third-party services (Google Translate fallback, dictionaries, typing suggestions, subtitle word lookup)`,
+    zh_TW: `使用第三方服務（Google 翻譯備援、字典、輸入建議、字幕查字）`,
+    ja: `第三者のサービスを使う（Google 翻訳への切り替え、辞書、入力候補、字幕の単語検索）`,
+    ko: `제3자 서비스 사용(Google 번역 대체, 사전, 입력 추천, 자막 단어 찾기)`,
+  },
+  third_party_consent_switch_helper: {
+    zh: `打开后，Google 翻译备援、Bing 与有道词典、汉典、有道与百度输入建议、字幕查词会把文字发送到这些服务。关闭后都不会使用，翻译只发送到你选择的服务。`,
+    en: `When on, the Google Translate fallback, the Bing and Youdao dictionaries, Zdic, Youdao and Baidu typing suggestions and subtitle word lookup send text to those services. When off, none of them run and translations only go to the service you picked.`,
+    zh_TW: `打開後，Google 翻譯備援、Bing 與有道字典、漢典、有道與百度輸入建議、字幕查字會把文字送到這些服務。關閉後都不會使用，翻譯只送到你選的服務。`,
+    ja: `オンにすると、Google 翻訳への切り替え、Bing と有道の辞書、漢典、有道と百度の入力候補、字幕の単語検索がそれぞれのサービスにテキストを送ります。オフにするとどれも使われず、翻訳は選んだサービスにだけ送られます。`,
+    ko: `켜면 Google 번역 대체, Bing·유다오 사전, 한전, 유다오·바이두 입력 추천, 자막 단어 찾기가 해당 서비스로 텍스트를 보냅니다. 끄면 사용하지 않으며 번역은 선택한 서비스로만 전송됩니다.`,
+  },
+  third_party_lookup_paused: {
+    zh: `词典查询会用到 Bing、有道或汉典，需要先在设置页同意使用第三方服务。`,
+    en: `Dictionary lookups use Bing, Youdao or Zdic. Agree to third-party services in Settings first.`,
+    zh_TW: `字典查詢會用到 Bing、有道或漢典，要先在設定頁同意使用第三方服務。`,
+    ja: `辞書検索には Bing、有道、漢典を使います。先に設定画面で第三者サービスの利用に同意してください。`,
+    ko: `사전 검색은 Bing, 유다오 또는 한전을 사용합니다. 먼저 설정에서 제3자 서비스 사용에 동의하세요.`,
+  },
+  popup_third_party_pending: {
+    zh: `还没确认第三方服务：Google 翻译备援与词典查询暂停中。`,
+    en: `Third-party services aren't confirmed yet, so the Google Translate fallback and dictionary lookups are paused.`,
+    zh_TW: `還沒確認第三方服務：Google 翻譯備援與字典查詢暫停中。`,
+    ja: `第三者サービスがまだ確認されていないため、Google 翻訳への切り替えと辞書検索は停止中です。`,
+    ko: `제3자 서비스가 아직 확인되지 않아 Google 번역 대체와 사전 검색이 일시 중지되었습니다.`,
+  },
+  popup_third_party_review: {
+    zh: `去确认`,
+    en: `Review`,
+    zh_TW: `去確認`,
+    ja: `確認する`,
+    ko: `확인하기`,
   },
   input_trans_missing_key: {
     zh: `「{name}」还没设置 API 密钥。为了保护你输入的内容，输入框翻译不会改用其他服务；请到设置页填写密钥，或在“输入框翻译”改选其他服务。`,

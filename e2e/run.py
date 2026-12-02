@@ -75,6 +75,10 @@ async def launch(playwright, opts, profile=None):
     args = [
         f"--disable-extensions-except={opts.ext}",
         f"--load-extension={opts.ext}",
+        # 不連到任何外部網站：背景頁一安裝就會同步遠端規則檔，連得上網路時快取會被遠端那份蓋掉，
+        # 第 9 組的前提（快取是內建規則）就不成立，結果也跟著網路狀況變。外部網域一律解析失敗；
+        # 測試頁與模擬翻譯服務在 127.0.0.1，readnow.kobo.com 由 context.route 直接回應，不走 DNS。
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost",
     ]
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         args.append("--no-sandbox")  # 以 root 執行（容器、CI）時 Chrome 需要這個旗標
@@ -626,6 +630,8 @@ async def scenario_kobo_reader(playwright, opts):
         len(states) == 5 and all(state["retries"] == 0 for state in states),
         [state["retries"] for state in states],
     )
+    resize_events = await page.evaluate("window.resizeEvents")
+    check("章節不是多欄分頁：不請外殼重新排版", resize_events == 0, resize_events)
     check("閱讀器頁面沒有 JS 錯誤", not env["errors"], env["errors"])
     await env["context"].close()
 
@@ -732,6 +738,270 @@ async def scenario_stale_rules_cache(playwright, opts):
     await env["context"].close()
 
 
+# 分頁排版裡一章的狀態；pageWidth 用來換算段落落在第幾頁，page 是目前翻到的頁。
+# neededPages 照閱讀器的量法（範圍內每個方塊的右邊界減掉 body 左緣），untranslatedHere 是落在這一頁、還沒翻的段落
+PAGED_STATE = """([pageWidth, page]) => {
+  const root = document.documentElement;
+  const paragraphs = Array.from(document.querySelectorAll("p"));
+  const next = paragraphs.find((p) => !p.querySelector("cocogo-t"));
+  const range = document.createRange();
+  range.selectNodeContents(document.body);
+  const left = document.body.getBoundingClientRect().left;
+  let farthest = left;
+  for (const rect of range.getClientRects()) farthest = Math.max(farthest, rect.right);
+  const onPage = (p) =>
+    Array.from(p.getClientRects()).some(
+      (rect) => rect.right > page * pageWidth + 1 && rect.left < (page + 1) * pageWidth - 1
+    );
+  const last = paragraphs[paragraphs.length - 1];
+  const lastRects = last ? Array.from(last.getClientRects()) : [];
+  return {
+    total: paragraphs.length,
+    translated: paragraphs.filter((p) => p.querySelector("cocogo-t")).length,
+    busy: document.querySelectorAll("cocogo-t [aria-busy]").length,
+    untranslatedHere: paragraphs.filter((p) => onPage(p) && !p.querySelector("cocogo-t")).length,
+    nextId: next ? next.id : null,
+    nextPage: next ? Math.floor(next.getBoundingClientRect().left / pageWidth) : null,
+    lastParagraphPage: lastRects.length
+      ? Math.floor((lastRects[lastRects.length - 1].right - 1) / pageWidth)
+      : null,
+    scroll: [root.scrollLeft, root.scrollTop, document.body.scrollLeft, document.body.scrollTop],
+    neededPages: Math.max(1, Math.ceil((farthest - left) / pageWidth)),
+  };
+}"""
+
+READER_STATE = """() => ({
+  pages: window.reader.pages,
+  page: window.reader.page,
+  resizeEvents: window.reader.resizeEvents,
+  relayouts: window.reader.relayouts,
+  pendingRelayout: window.reader.pendingRelayout,
+})"""
+
+
+async def scenario_paged_layout(playwright, opts):
+    print("10. 仿閱讀器的分頁排版（多欄、量頁數、章節 iframe 不能捲動、resize 會重排）")
+    env = await start(playwright, opts, "ok", True)
+    page, worker = env["page"], env["worker"]
+    shells = {
+        "blocks": pages.paged_shell(pages.block_chapter()),
+        "text": pages.paged_shell(pages.text_chapter()),
+        "deaf": pages.paged_shell(pages.text_chapter(), relayout_on_resize=False),
+    }
+
+    async def serve_shell(route):
+        kind = route.request.url.rsplit("/", 1)[-1]
+        body = shells.get(kind, shells["blocks"])
+        await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=body)
+
+    await env["context"].route(KOBO_ORIGIN + "/**", serve_shell)
+
+    def chapter():
+        return next(frame for frame in page.frames if frame != page.main_frame)
+
+    async def chapter_eval(expression, arg=None):
+        try:
+            return await chapter().evaluate(expression, arg)
+        except Exception:  # noqa: BLE001  章節換頁中
+            return None
+
+    async def chapter_state(page_index=0):
+        return await chapter_eval(PAGED_STATE, [pages.PAGE_WIDTH, page_index])
+
+    async def reader_state():
+        return await page.evaluate(READER_STATE)
+
+    async def page_settled():
+        """目前這一頁的譯文都寫完、沒有排好還沒執行的重排、內容沒有超出閱讀器量到的頁數。"""
+        reader = await reader_state()
+        state = await chapter_state(reader["page"])
+        if not state or state["busy"] or state["untranslatedHere"] or reader["pendingRelayout"]:
+            return None
+        return (reader, state) if state["neededPages"] <= reader["pages"] else None
+
+    # A. 每欄一個定高區塊：擴充功能放進章節的容器不能讓閱讀器多量出一頁
+    await page.goto(KOBO_ORIGIN + "/read/blocks")
+    await page.wait_for_function("window.reader && window.reader.ready")
+
+    async def box_ready():
+        return await chapter_eval('!!document.getElementById("cocogo-box")')
+
+    has_box = await until(box_ready, timeout=6)
+    await page.evaluate("window.relayout()")
+    measured = await page.evaluate("window.reader.pages")
+    check(
+        "擴充功能放進章節的容器不佔版面，閱讀器量到的頁數不變",
+        has_box and measured == pages.BLOCK_PAGES,
+        f"container={has_box} pages={measured} expected={pages.BLOCK_PAGES}",
+    )
+
+    # B. 好幾頁長的一章：譯文把章節撐長之後，擴充功能請閱讀器重新量頁數
+    await page.goto(KOBO_ORIGIN + "/read/text")
+    await page.wait_for_function("window.reader && window.reader.ready")
+    await asyncio.sleep(1.5)
+    original_pages = (await reader_state())["pages"]
+    await send_action(worker, KOBO_ORIGIN, "toggle_translate")
+
+    settled = await until(page_settled, timeout=12)
+    await asyncio.sleep(1.5)  # 再等一下，確認沒有繼續往後翻
+    reader = await reader_state()
+    state = (await chapter_state(reader["page"])) or {}
+    check(
+        "只翻目前這一頁附近的段落，不是整章一次送出",
+        0 < state.get("translated", 0) < state.get("total", 0),
+        {key: state.get(key) for key in ("translated", "total")},
+    )
+    check("擴充功能沒有捲動章節文件", state.get("scroll") == [0, 0, 0, 0], state.get("scroll"))
+    check(
+        "譯文把章節撐長之後，閱讀器重新量了頁數，內容沒有超出量到的範圍",
+        bool(settled) and reader["relayouts"] >= 1 and state.get("neededPages", 99) <= reader["pages"],
+        {"原本": original_pages, "量到": reader["pages"], "需要": state.get("neededPages"),
+         "重排": reader["relayouts"]},
+    )
+
+    # 一頁一頁翻到閱讀器量到的最後一頁
+    turned = 0
+    stalled = None
+    for _ in range(4 * original_pages + 10):
+        reader = await reader_state()
+        if reader["page"] >= reader["pages"] - 1:
+            break
+        await page.evaluate("(n) => window.gotoPage(n)", reader["page"] + 1)
+        turned += 1
+        await asyncio.sleep(0.3)
+        if not await until(page_settled, timeout=12):
+            stalled = {"page": reader["page"] + 1, **(await reader_state())}
+            break
+    reader = await reader_state()
+    state = (await chapter_state(reader["page"])) or {}
+    check("翻頁之後新出現的段落接著翻，每一頁都等得到", stalled is None, stalled)
+    check(
+        "翻到閱讀器量到的最後一頁：每一段都翻到，最後一段落在量到的範圍內",
+        state.get("translated") == state.get("total")
+        and state.get("lastParagraphPage") is not None
+        and state["lastParagraphPage"] < reader["pages"],
+        {key: state.get(key) for key in ("translated", "total", "lastParagraphPage")}
+        | {"量到": reader["pages"]},
+    )
+    # 每翻一頁最多一兩次（同一頁的譯文分批回來）；不會每寫一段就請，也不會停不下來
+    check(
+        "重排的次數有限（不會每次寫入都請、也不會一直請）",
+        1 <= reader["relayouts"] <= 2 * turned + 2,
+        {"翻頁": turned, "重排": reader["relayouts"], "resize": reader["resizeEvents"]},
+    )
+    bilingual_pages = reader["pages"]
+    print(
+        f"  （資訊）原本 {original_pages} 頁，雙語對照翻完是 {bilingual_pages} 頁；"
+        f"翻了 {turned} 次頁，閱讀器重排 {reader['relayouts']} 次、收到 resize {reader['resizeEvents']} 次"
+    )
+
+    # C. 關掉翻譯，章節變短：閱讀器縮回原本的頁數（多兩頁以上才請，雙頁並排時多一頁是正常的）
+    await send_action(worker, KOBO_ORIGIN, "toggle_translate")
+
+    async def shrunk():
+        reader = await reader_state()
+        state = await chapter_state(0)
+        if not state or state["translated"] or reader["pendingRelayout"]:
+            return None
+        return reader if reader["pages"] <= original_pages + 1 else None
+
+    reader = (await until(shrunk, timeout=12)) or (await reader_state())
+    check(
+        "關掉翻譯之後，閱讀器縮回原本的頁數，最後不留一整排空白頁",
+        bilingual_pages >= original_pages + 2 and reader["pages"] <= original_pages + 1,
+        {"原本": original_pages, "雙語": bilingual_pages, "關掉後": reader["pages"]},
+    )
+    check("閱讀器頁面沒有 JS 錯誤", not env["errors"], env["errors"])
+
+    # D. 不理會 resize 的閱讀器：最多請三次就停，不會一直送
+    await page.goto(KOBO_ORIGIN + "/read/deaf")
+    await page.wait_for_function("window.reader && window.reader.ready")
+    await asyncio.sleep(1.5)
+    before = (await reader_state())["resizeEvents"]
+    await send_action(worker, KOBO_ORIGIN, "toggle_translate")
+
+    async def translated_first_page():
+        state = await chapter_state(0)
+        return state if state and state["translated"] and not state["busy"] else None
+
+    await until(translated_first_page, timeout=10)
+    # 三輪（防抖 0.8 秒 + 等回應 3 秒）之後應該停了，再多等幾秒確認沒有繼續送
+    await asyncio.sleep(14)
+    sent = (await reader_state())["resizeEvents"] - before
+    await asyncio.sleep(4)
+    sent_later = (await reader_state())["resizeEvents"] - before
+    check(
+        "閱讀器不理會 resize：請了三次沒有回應就不再送",
+        sent == 3 and sent_later == sent,
+        {"14 秒內": sent, "再過 4 秒": sent_later},
+    )
+    check("閱讀器頁面沒有 JS 錯誤", not env["errors"], env["errors"])
+    await env["context"].close()
+
+
+# 個人規則的全域規則（pattern "*"）打開「掃描全部節點」：Shadow DOM 裡的段落要靠注入頁面的腳本通知
+ENABLE_SCAN_ALL = """async (prefix) => {
+  const all = await chrome.storage.local.get(null);
+  const key = Object.keys(all).find((name) => name.startsWith(prefix));
+  if (!key) return null;
+  const raw = all[key];
+  const rules = typeof raw === "string" ? JSON.parse(raw) : raw;
+  const next = rules.map((rule) => (rule.pattern === "*" ? { ...rule, scanAll: "true" } : rule));
+  await chrome.storage.local.set({ [key]: typeof raw === "string" ? JSON.stringify(next) : next });
+  return next.filter((rule) => rule.scanAll === "true").length;
+}"""
+
+SHADOW_STATE = """() => {
+  const host = document.getElementById("host");
+  const inner = host && host.shadowRoot && host.shadowRoot.getElementById("inner");
+  const wrapper = inner && inner.querySelector("cocogo-t");
+  return {
+    inner: !!inner,
+    translated: wrapper ? wrapper.innerText.trim() : "",
+    patched: !Element.prototype.attachShadow.toString().includes("[native code]"),
+  };
+}"""
+
+
+async def scenario_shadow_root(playwright, opts):
+    print("11. Shadow DOM 與網站偵測")
+    env = await start(playwright, opts, "ok", False)
+    page, worker = env["page"], env["worker"]
+    options = find_options_page(env["context"])
+    count = await options.evaluate(ENABLE_SCAN_ALL, "Cocogo_rules_v")
+    check("全域規則打開了「掃描全部節點」", count == 1, count)
+
+    url = URLS["web"] + "/shadow.html"
+    await page.goto(url)
+    await asyncio.sleep(1.0)
+    await send_action(worker, URLS["web"], "toggle_translate")
+
+    async def shadow_translated():
+        state = await page.evaluate(SHADOW_STATE)
+        return state if state["translated"].startswith("譯：") else None
+
+    state = (await until(shadow_translated, timeout=12)) or await page.evaluate(SHADOW_STATE)
+    check("注入頁面的腳本有執行（attachShadow 已換成會通知的版本）", state["patched"], state)
+    check("之後才建立的 Shadow DOM 裡的段落也翻到了", state["translated"].startswith("譯：A paragraph inside"), state)
+
+    # 🔒 網頁拿固定的擴充功能 ID 讀檔案：讀得到就能偵測有沒有裝 Cocogo。manifest 用了 use_dynamic_url，
+    #    只有擴充功能自己（runtime.getURL）拿得到每次啟動都不同的網址
+    probe = await page.evaluate(
+        """async (id) => {
+          try {
+            const res = await fetch(`chrome-extension://${id}/injector-shadowroot.js`);
+            return "loaded " + res.status;
+          } catch (err) {
+            return "blocked";
+          }
+        }""",
+        env["ext_id"],
+    )
+    check("網頁用固定的擴充功能網址讀不到 Cocogo 的檔案", probe == "blocked", probe)
+    check("頁面沒有 JS 錯誤", not env["errors"], env["errors"])
+    await env["context"].close()
+
+
 SCENARIOS = {
     "1": scenario_page_translation,
     "2": scenario_skipped_segment,
@@ -742,6 +1012,8 @@ SCENARIOS = {
     "7": scenario_kobo_reader,
     "8": scenario_trans_only_while_pending,
     "9": scenario_stale_rules_cache,
+    "10": scenario_paged_layout,
+    "11": scenario_shadow_root,
 }
 
 

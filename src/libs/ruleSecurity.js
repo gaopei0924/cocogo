@@ -8,12 +8,13 @@
  *   網頁本身（油猴模式的 window message；以前還有公開事件 "cocogo_translator"，已移除）。
  *   擴充功能模式的 frame 轉發改經背景頁，背景頁與 iframe 收到時仍各過一次白名單。
  *
- * 規則中的腳本欄位會被 Sval 直譯器在擴充功能的內容腳本環境執行，能讀取擴充功能的資料。
- * 因此腳本只能來自可信來源，而且即使是可信腳本，也不交給它任何 API 金鑰。
+ * 規則中的腳本欄位以前會被 Sval 直譯器在擴充功能的內容腳本環境執行。2026-12 為了上架
+ * Chrome 線上應用程式商店拿掉了 Sval，這些欄位已經不會執行；這裡仍照樣剝除它們，
+ * 讓不可信來源的資料連程式碼字串都存不進來（多一層保險，也讓「不含遠端程式碼」的答案單純）。
  * 執行期規則更新採白名單（pickRuntimeRulePatch）：只接受擴充功能介面實際會送的欄位。
  */
 
-// 會被 Sval 直譯器實際執行的 JavaScript 欄位
+// 規則裡的 JavaScript 欄位（以前會被 Sval 執行，2026-12 起不再執行，仍一律剝除）
 export const RULE_SCRIPT_KEYS = Object.freeze([
   "injectJs",
   "transStartHook",

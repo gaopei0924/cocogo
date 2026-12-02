@@ -1,6 +1,5 @@
 import { logger } from "../libs/log.js";
 import { downloadBlobFile } from "../libs/utils.js";
-import { buildBilingualVtt } from "./vtt.js";
 import { getSettingWithDefault } from "../libs/storage.js";
 import { trustedTypesHelper } from "../libs/trustedTypes.js";
 import {
@@ -662,47 +661,6 @@ export class YouTubeSubtitleList {
     }
   }
 
-  /**
-   * 下载双语字幕为标准的双语对照格式 VTT 文件
-   */
-  downloadSubtitles() {
-    if (!this.bilingualSubtitles || this.bilingualSubtitles.length === 0) {
-      logger.info("Youtube Provider: No subtitles to download");
-      return;
-    }
-
-    try {
-      const videoId = this._getYouTubeVideoId() || "video";
-      const vttContent = buildBilingualVtt(this.bilingualSubtitles);
-
-      downloadBlobFile(
-        vttContent,
-        `kiss-subtitles-${videoId}_${Date.now()}.vtt`
-      );
-    } catch (error) {
-      logger.error("Youtube Provider: download subtitles error:", error);
-    }
-  }
-
-  downloadRawSubtitleEvents() {
-    if (!this.rawSubtitleEvents || this.rawSubtitleEvents.length === 0) {
-      logger.info("Youtube Provider: No raw subtitle events to download");
-      return;
-    }
-
-    try {
-      const videoId = this._getYouTubeVideoId() || "video";
-      const jsonContent = JSON.stringify(this.rawSubtitleEvents, null, 2);
-
-      downloadBlobFile(
-        jsonContent,
-        `kiss-subtitles-raw-${videoId}_${Date.now()}.json`
-      );
-    } catch (error) {
-      logger.error("Youtube Provider: download raw subtitles error:", error);
-    }
-  }
-
   // ==================================================================================
   // UI 渲染与自适应主题逻辑
   // ==================================================================================
@@ -886,69 +844,8 @@ export class YouTubeSubtitleList {
     this.subtitleListEl.id = "kiss-youtube-subtitle-list";
     this.subtitleListEl.style.cssText = `display: flex; flex-direction: column; height: 100%; overflow: hidden;`;
 
-    // 字幕操作工具条
-    const subActionBar = document.createElement("div");
-    subActionBar.style.cssText = `padding: 10px 16px; border-bottom: 1px solid var(--kt-divider); display: flex; justify-content: center; gap: 8px; flex-shrink: 0;`;
-
-    const downloadBtn = document.createElement("button");
-    downloadBtn.textContent = this._t(
-      "download_subtitles_vtt",
-      "下载字幕 (VTT)"
-    );
-    downloadBtn.style.cssText = `padding: 6px 12px; background: var(--kt-btn-bg); color: var(--kt-btn-color); border: var(--kt-btn-border); border-radius: 4px; cursor: pointer; font-size: 12px; transition: background 220ms ease, color 200ms ease, transform 160ms ease;`;
-
-    downloadBtn.addEventListener("mouseenter", () => {
-      try {
-        const hover = getComputedStyle(this.container).getPropertyValue(
-          "--kt-btn-hover-bg"
-        );
-        if (hover) downloadBtn.style.background = hover;
-        downloadBtn.style.transform = "translateY(-1px)";
-      } catch (e) {}
-    });
-    downloadBtn.addEventListener("mouseleave", () => {
-      try {
-        const normal = getComputedStyle(this.container).getPropertyValue(
-          "--kt-btn-bg"
-        );
-        if (normal) downloadBtn.style.background = normal;
-        downloadBtn.style.transform = "translateY(0)";
-      } catch (e) {}
-    });
-    downloadBtn.addEventListener("click", this.downloadSubtitles.bind(this));
-
-    const downloadRawBtn = document.createElement("button");
-    downloadRawBtn.textContent = this._t(
-      "download_raw_subtitle_events_json",
-      "下载源数据 (JSON)"
-    );
-    downloadRawBtn.style.cssText = `padding: 6px 12px; background: var(--kt-btn-bg); color: var(--kt-btn-color); border: var(--kt-btn-border); border-radius: 4px; cursor: pointer; font-size: 12px; transition: background 220ms ease, color 200ms ease, transform 160ms ease;`;
-
-    downloadRawBtn.addEventListener("mouseenter", () => {
-      try {
-        const hover = getComputedStyle(this.container).getPropertyValue(
-          "--kt-btn-hover-bg"
-        );
-        if (hover) downloadRawBtn.style.background = hover;
-        downloadRawBtn.style.transform = "translateY(-1px)";
-      } catch (e) {}
-    });
-    downloadRawBtn.addEventListener("mouseleave", () => {
-      try {
-        const normal = getComputedStyle(this.container).getPropertyValue(
-          "--kt-btn-bg"
-        );
-        if (normal) downloadRawBtn.style.background = normal;
-        downloadRawBtn.style.transform = "translateY(0)";
-      } catch (e) {}
-    });
-    downloadRawBtn.addEventListener(
-      "click",
-      this.downloadRawSubtitleEvents.bind(this)
-    );
-
-    subActionBar.append(downloadBtn, downloadRawBtn);
-    this.subtitleListEl.appendChild(subActionBar);
+    // 原本這裡有「下載字幕（VTT）」與「下載源資料（JSON）」兩個按鈕：Chrome 線上應用程式商店
+    // 可能把下載字幕視為協助下載受著作權保護的內容，2026-12 起拿掉，只保留雙語字幕的顯示
 
     // 字幕滚动视口容器
     this.subtitleScrollContainer = document.createElement("div");

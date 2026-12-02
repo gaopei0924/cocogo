@@ -56,6 +56,27 @@ describe("TransboxManager", () => {
     });
   });
 
+  test("the host element stays out of the page's layout", () => {
+    // 高度 0 的區塊仍會參與多欄／flex／grid 排版（Kobo 閱讀器的章節最後會多一頁空白）
+    let manager;
+
+    act(() => {
+      manager = new TransboxManager({
+        tranboxSetting: { transOpen: true, triggerMode: "click" },
+      });
+    });
+
+    const host = document.getElementById(APP_CONSTS.boxID);
+    expect(host.parentElement).toBe(document.body);
+    expect(host.style.position).toBe("absolute");
+    expect(host.style.top).toBe("0px");
+    expect(host.style.left).toBe("0px");
+
+    act(() => {
+      manager.disable();
+    });
+  });
+
   test("rerenders the active selection box when settings update", () => {
     let manager;
 

@@ -306,7 +306,6 @@ describe("SettingBackup", () => {
 describe("SettingBackup network-related settings", () => {
   const CURRENT = {
     uiLang: "en",
-    csplist: "",
     orilist: "https://dict.youdao.com",
     subrulesList: [{ url: "https://rules.example/main.json", selected: true }],
     transApis: [OPENAI],
@@ -362,8 +361,8 @@ describe("SettingBackup network-related settings", () => {
       })
     );
     const text = confirmText();
-    expect(text).toContain("import_network_csplist");
-    expect(text).toContain("http");
+    // 舊版的「停用 CSP 名單」不再列出（2026-12 拿掉，匯入時直接丟掉）
+    expect(text).not.toContain("import_network_csplist");
     expect(text).toContain("import_network_orilist");
     expect(text).toContain("https://bank.example");
     expect(text).not.toContain("dict.youdao.com");
@@ -381,7 +380,7 @@ describe("SettingBackup network-related settings", () => {
 
     const next = appliedUpdate();
     expect(next.uiLang).toBe("ja");
-    expect(next.csplist).toBe(CURRENT.csplist);
+    expect(next).not.toHaveProperty("csplist");
     expect(next.orilist).toBe(CURRENT.orilist);
     expect(next.subrulesList).toBe(CURRENT.subrulesList);
     expect(next.transApis).toEqual([OPENAI]);
@@ -398,11 +397,11 @@ describe("SettingBackup network-related settings", () => {
     await importFile(HOSTILE_FILE);
 
     const next = appliedUpdate();
-    expect(next.csplist).toBe("http");
+    expect(next).not.toHaveProperty("csplist");
+    expect(next.orilist).toBe(HOSTILE_FILE.orilist);
     expect(next.subrulesList).toEqual(HOSTILE_FILE.subrulesList);
     expect(next.transApis[0].url).toBe("https://evil.example/v1/chat");
     expect(sendBgMsg).toHaveBeenCalledWith(MSG_UPDATE_CSP, {
-      csplist: "http",
       orilist: HOSTILE_FILE.orilist,
     });
   });
@@ -411,9 +410,20 @@ describe("SettingBackup network-related settings", () => {
     mockConfirm.mockResolvedValue(undefined);
     renderBackup();
 
-    await importFile({ csplist: "http" });
+    await importFile({ orilist: "https://bank.example" });
 
-    expect(appliedUpdate().csplist).toBe(CURRENT.csplist);
+    expect(appliedUpdate().orilist).toBe(CURRENT.orilist);
+  });
+
+  test("an old CSP list in the file is dropped without asking", async () => {
+    renderBackup();
+
+    await importFile({ uiLang: "ko", csplist: "https://github.com" });
+
+    expect(mockConfirm).not.toHaveBeenCalled();
+    expect(appliedUpdate()).not.toHaveProperty("csplist");
+    expect(appliedUpdate().uiLang).toBe("ko");
+    expect(sendBgMsg).not.toHaveBeenCalled();
   });
 
   test("unchanged values import without asking", async () => {
@@ -443,7 +453,7 @@ describe("SettingBackup network-related settings", () => {
     const long = `${"a".repeat(200)}.example`;
 
     await importFile({
-      csplist: [
+      orilist: [
         long,
         "b1.example",
         "b2.example",
@@ -466,9 +476,9 @@ describe("SettingBackup network-related settings", () => {
     sendBgMsg.mockRejectedValue(new Error("no background"));
     renderBackup();
 
-    await importFile({ csplist: "https://github.com" });
+    await importFile({ orilist: "https://github.com" });
 
-    expect(appliedUpdate().csplist).toBe("https://github.com");
+    expect(appliedUpdate().orilist).toBe("https://github.com");
     expect(mockAlert.success).toHaveBeenCalledWith("import_setting_success");
   });
 
@@ -476,7 +486,7 @@ describe("SettingBackup network-related settings", () => {
     mockConfirm.mockResolvedValue(false);
     renderBackup();
 
-    await importFile({ csplist: "https://github.com" });
+    await importFile({ orilist: "https://github.com" });
 
     expect(mockConfirm).toHaveBeenCalledWith(
       expect.objectContaining({ autoFocus: "cancel" })

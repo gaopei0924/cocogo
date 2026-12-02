@@ -97,20 +97,33 @@ describe("modelList", () => {
     });
   });
 
-  test("builds Gemini key query requests", () => {
+  test("sends the Gemini key in a header, never in the URL", () => {
+    const request = createModelListRequest({
+      apiType: OPT_TRANS_GEMINI,
+      modelListUrl: "https://generativelanguage.googleapis.com/v1beta/models",
+      key: "gemini-key",
+    });
+
+    expect(request).toEqual({
+      input: "https://generativelanguage.googleapis.com/v1beta/models",
+      init: {
+        method: "GET",
+        headers: {
+          "x-goog-api-key": "gemini-key",
+        },
+      },
+    });
+    expect(request.input).not.toContain("gemini-key");
+  });
+
+  test("only the first of several Gemini keys goes into the header", () => {
     expect(
       createModelListRequest({
         apiType: OPT_TRANS_GEMINI,
         modelListUrl: "https://generativelanguage.googleapis.com/v1beta/models",
-        key: "gemini-key",
-      })
-    ).toEqual({
-      input:
-        "https://generativelanguage.googleapis.com/v1beta/models?key=gemini-key",
-      init: {
-        method: "GET",
-      },
-    });
+        key: "first-key\nsecond-key",
+      }).init.headers
+    ).toEqual({ "x-goog-api-key": "first-key" });
   });
 
   test("uses key placeholder without extra authorization", () => {

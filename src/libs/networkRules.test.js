@@ -1,7 +1,6 @@
+import * as networkRules from "./networkRules";
 import {
-  CSP_REMOVE_HEADERS,
   MAX_NETWORK_RULE_ENTRIES,
-  buildCspRules,
   buildOriginRules,
   findIgnoredNetworkEntries,
   parseNetworkRuleList,
@@ -92,39 +91,16 @@ describe("the default lists keep working", () => {
     );
   });
 
-  test("the default CSP list is empty and adds no rule", () => {
-    expect(buildCspRules(DEFAULT_SETTING.csplist, 1)).toEqual({
-      rules: [],
-      invalid: [],
-      overflow: [],
-    });
-  });
-
-  test("a CSP entry removes the CSP headers on page and frame loads", () => {
-    const result = buildCspRules("https://github.com", 1);
-
-    expect(result.rules).toEqual([
-      {
-        id: 1,
-        action: {
-          type: "modifyHeaders",
-          responseHeaders: CSP_REMOVE_HEADERS.map((header) => ({
-            operation: "remove",
-            header,
-          })),
-        },
-        condition: {
-          urlFilter: "|https://github.com^",
-          resourceTypes: ["main_frame", "sub_frame"],
-        },
-      },
-    ]);
+  // 停用 CSP 名單 2026-12 拿掉：不再有任何會移除網站 CSP 回應標頭的規則
+  test("there is no longer a way to build rules that remove CSP headers", () => {
+    expect(networkRules).not.toHaveProperty("buildCspRules");
+    expect(networkRules).not.toHaveProperty("CSP_REMOVE_HEADERS");
   });
 });
 
 describe("valid entries become anchored filters", () => {
   test("a full URL matches only that origin", () => {
-    const result = buildCspRules("https://github.com/", 1);
+    const result = buildOriginRules("https://github.com/", 1);
 
     expect(filtersOf(result)).toEqual(["|https://github.com^"]);
     expect(matchesAny(result, "https://github.com/")).toBe(true);
@@ -153,7 +129,7 @@ describe("valid entries become anchored filters", () => {
   });
 
   test("a bare host matches that site and its subdomains over http and https", () => {
-    const result = buildCspRules("example.com", 1);
+    const result = buildOriginRules("example.com", 1);
 
     expect(filtersOf(result)).toEqual(["||example.com^"]);
     expect(matchesAny(result, "http://example.com/")).toBe(true);
@@ -177,7 +153,7 @@ describe("valid entries become anchored filters", () => {
   });
 
   test("ports, upper case and IDN hosts are normalised", () => {
-    const result = buildCspRules(
+    const result = buildOriginRules(
       ["HTTPS://Example.COM:8443", "localhost:3000", "https://例子.台灣"],
       1
     );
@@ -200,7 +176,7 @@ describe("valid entries become anchored filters", () => {
   });
 
   test("duplicates collapse into one rule with consecutive ids", () => {
-    const result = buildCspRules(
+    const result = buildOriginRules(
       "https://a.example\nhttps://a.example/\nb.example",
       5
     );
@@ -219,7 +195,7 @@ describe("entries that worked before the update keep working", () => {
   ])(
     "%p (single-label host with a scheme, or underscores) is accepted",
     (entry, filter) => {
-      expect(filtersOf(buildCspRules([entry], 1))).toEqual([filter]);
+      expect(filtersOf(buildOriginRules([entry], 1))).toEqual([filter]);
     }
   );
 
@@ -240,7 +216,7 @@ describe("entries that worked before the update keep working", () => {
     ["https://example.com/*", "|https://example.com^"],
     ["*.example.com/api/*", "||example.com/api"],
   ])("the old wildcard form %p becomes %p", (entry, filter) => {
-    expect(filtersOf(buildCspRules([entry], 1))).toEqual([filter]);
+    expect(filtersOf(buildOriginRules([entry], 1))).toEqual([filter]);
   });
 });
 
@@ -257,7 +233,6 @@ describe("findIgnoredNetworkEntries (shown under the field in Options)", () => {
   });
 
   test("returns nothing for the default lists", () => {
-    expect(findIgnoredNetworkEntries(DEFAULT_SETTING.csplist)).toEqual([]);
     expect(findIgnoredNetworkEntries(DEFAULT_SETTING.orilist)).toEqual([]);
   });
 });
@@ -297,24 +272,21 @@ describe("hostile or malformed entries are dropped", () => {
   ];
 
   test.each(HOSTILE)("%p adds no rule and is reported", (entry) => {
-    const csp = buildCspRules([entry], 1);
     const ori = buildOriginRules([entry], 10000);
 
-    expect(csp.rules).toEqual([]);
     expect(ori.rules).toEqual([]);
-    expect(csp.invalid).toEqual([entry]);
     expect(ori.invalid).toEqual([entry]);
   });
 
   test("dropping bad entries keeps the valid ones next to them", () => {
-    const result = buildCspRules(["http", "https://github.com", "*"], 1);
+    const result = buildOriginRules(["http", "https://github.com", "*"], 1);
 
     expect(filtersOf(result)).toEqual(["|https://github.com^"]);
     expect(result.invalid).toEqual(["http", "*"]);
   });
 
   test("no produced filter can match an unrelated site", () => {
-    const result = buildCspRules(HOSTILE, 1);
+    const result = buildOriginRules(HOSTILE, 1);
 
     expect(result.rules).toEqual([]);
     expect(matchesAny(result, "https://bank.example/")).toBe(false);

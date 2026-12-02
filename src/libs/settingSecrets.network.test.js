@@ -26,7 +26,6 @@ const RULES_URL = "https://rules.example/cocogo-rules_v2.json";
 
 const current = {
   uiLang: "zh_TW",
-  csplist: "",
   orilist: "https://dict.youdao.com",
   subrulesList: [
     { url: RULES_URL, selected: true },
@@ -41,7 +40,6 @@ const valuesOf = (change) => change.entries.map((entry) => entry.value);
 describe("findNetworkSettingChanges", () => {
   test("covers the DNR lists, rule subscriptions and API destinations", () => {
     expect(NETWORK_SETTING_KEYS).toEqual([
-      "csplist",
       "orilist",
       "subrulesList",
       "transApis",
@@ -56,7 +54,7 @@ describe("findNetworkSettingChanges", () => {
   test("malformed values passed in directly are ignored, not thrown on", () => {
     expect(
       findNetworkSettingChanges(
-        { csplist: 1, subrulesList: "x", transApis: { a: 1 } },
+        { orilist: 1, subrulesList: "x", transApis: { a: 1 } },
         null
       )
     ).toEqual([]);
@@ -66,7 +64,8 @@ describe("findNetworkSettingChanges", () => {
     expect(findNetworkSettingChanges({ uiLang: "en" }, current)).toEqual([]);
   });
 
-  test("lists CSP and Origin entries the file adds", () => {
+  // 「停用 CSP 名單」2026-12 拿掉：匯入檔裡的值不算變動，解析時就丟掉（見 parseSettingImport 的測試）
+  test("lists Origin entries the file adds; an old CSP list is not a change", () => {
     const changes = findNetworkSettingChanges(
       {
         csplist: "http",
@@ -75,15 +74,14 @@ describe("findNetworkSettingChanges", () => {
       current
     );
 
-    expect(keysOf(changes)).toEqual(["csplist", "orilist"]);
-    expect(valuesOf(changes[0])).toEqual(["http"]);
-    expect(valuesOf(changes[1])).toEqual(["https://bank.example"]);
+    expect(keysOf(changes)).toEqual(["orilist"]);
+    expect(valuesOf(changes[0])).toEqual(["https://bank.example"]);
   });
 
   test("removing entries or writing the same site differently is not a change", () => {
     expect(
       findNetworkSettingChanges(
-        { orilist: "https://dict.youdao.com/", csplist: "" },
+        { orilist: "https://dict.youdao.com/" },
         current
       )
     ).toEqual([]);
@@ -91,17 +89,14 @@ describe("findNetworkSettingChanges", () => {
   });
 
   test("an older setting without the lists is compared with the defaults", () => {
-    const { csplist, orilist, ...legacy } = current;
+    const { orilist, ...legacy } = current;
 
     expect(
-      findNetworkSettingChanges(
-        { csplist: DEFAULT_SETTING.csplist, orilist: DEFAULT_SETTING.orilist },
-        legacy
-      )
+      findNetworkSettingChanges({ orilist: DEFAULT_SETTING.orilist }, legacy)
     ).toEqual([]);
     expect(
       valuesOf(
-        findNetworkSettingChanges({ csplist: "evil.example" }, legacy)[0]
+        findNetworkSettingChanges({ orilist: "evil.example" }, legacy)[0]
       )
     ).toEqual(["evil.example"]);
   });
@@ -198,7 +193,6 @@ describe("findNetworkSettingChanges", () => {
 describe("keepCurrentNetworkSettings", () => {
   const imported = {
     uiLang: "en",
-    csplist: "http",
     orilist: "",
     subrulesList: [{ url: "https://evil.example/rules.json", selected: true }],
     transApis: [
@@ -215,7 +209,6 @@ describe("keepCurrentNetworkSettings", () => {
     const kept = keepCurrentNetworkSettings(imported, current);
 
     expect(kept.uiLang).toBe("en");
-    expect(kept).not.toHaveProperty("csplist");
     expect(kept).not.toHaveProperty("subrulesList");
     // 只移除項目的名單比原本更嚴格，照常匯入
     expect(kept.orilist).toBe("");
@@ -267,9 +260,16 @@ describe("parseSettingImport drops malformed network settings", () => {
   const parse = (setting) => parseSettingImport(JSON.stringify(setting));
 
   test("lists must be text, other settings are kept", () => {
-    expect(parse({ uiLang: "en", csplist: 1, orilist: ["a.example"] })).toEqual(
-      { uiLang: "en" }
-    );
+    expect(parse({ uiLang: "en", orilist: ["a.example"] })).toEqual({
+      uiLang: "en",
+    });
+  });
+
+  // 「停用 CSP 名單」2026-12 拿掉：舊版匯出檔帶的值直接丟掉，不存進設定
+  test("an old CSP list in the file is dropped", () => {
+    expect(
+      parse({ uiLang: "en", csplist: "https://github.com", orilist: "" })
+    ).toEqual({ uiLang: "en", orilist: "" });
   });
 
   test("subscriptions and APIs must be lists of objects", () => {

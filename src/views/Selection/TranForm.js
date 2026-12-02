@@ -22,7 +22,10 @@ import {
   OPT_SUG_MAP,
   PROMPT_MODE_FOLLOW_API,
   findPromptBySlug,
+  hasThirdPartyConsent,
+  isThirdPartyConsentPending,
 } from "../../config";
+import { useSetting } from "../../hooks/Setting";
 import { useState, useMemo, useEffect, useRef } from "react";
 import TranCont from "./TranCont";
 import DictCont from "./DictCont";
@@ -35,7 +38,7 @@ import { publishAddWord } from "../../libs/addWordChannel";
 import { kissLog } from "../../libs/log";
 import { tryDetectLang } from "../../libs/detect";
 import { ignoreSelectAutofill } from "../../libs/trustedEvent";
-import { localizeLangOptions } from "../../libs/langOptions";
+import { localizeLangOptions, shortLangName } from "../../libs/langOptions";
 
 /**
  * 翻译交互核心表单组件 (集成源/目标语言选择、多引擎翻译、词典展示、汉典展示、语言检测与文本输入)
@@ -59,6 +62,9 @@ export default function TranForm({
   isPlaygound = false,
 }) {
   const i18n = useI18n();
+  // Bing／有道字典、漢典與輸入建議都是使用者沒有選的第三方服務：同意後才查（見 config/setting.js）
+  const { setting } = useSetting();
+  const allowLookups = hasThirdPartyConsent(setting);
 
   // 当前是否处于文本框获取焦点的编辑提交模式
   const [editMode, setEditMode] = useState(false);
@@ -174,6 +180,10 @@ export default function TranForm({
 
   // 原文語言選項：「auto」顯示成「自動偵測」（i18n 每次渲染都是新函式，不用 useMemo）
   const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
+  // 三個選單排成一列，選好的語言只顯示名稱前半段（「繁體中文 - Traditional Chinese」→「繁體中文」），
+  // 不然會被截成「繁體中文 - Traditi…」；下拉清單裡仍是完整名稱
+  const renderLangValue = (options) => (value) =>
+    shortLangName(options.find(([lang]) => lang === value)?.[1] ?? value);
 
   const isWord = useMemo(() => isValidWord(text), [text]);
   const xs = useMemo(() => (isPlaygound ? 6 : 4), [isPlaygound]);
@@ -185,8 +195,12 @@ export default function TranForm({
   }, [apiSlugs, optApis]);
 
   // 默认词典覆盖英文单词和单个汉字：英文走 Bing/有道，单字走汉典。
-  const defaultDictAvailable =
+  const wantsDefaultDict =
     (isWord && OPT_DICT_MAP.has(enDict)) || isSingleChineseChar(text);
+  const defaultDictAvailable = allowLookups && wantsDefaultDict;
+  // 還沒問過使用者時說一聲字典為什麼沒出現；明確拒絕過就不再提
+  const showLookupPausedNotice =
+    wantsDefaultDict && isThirdPartyConsentPending(setting);
   const aiDictApiSetting = useMemo(() => {
     if (!aiDictApiSlug || aiDictApiSlug === "-") {
       return null;
@@ -272,7 +286,10 @@ export default function TranForm({
               <Grid item xs={xs} md={md}>
                 <TextField
                   select
-                  SelectProps={{ MenuProps: { disablePortal: !isPlaygound } }}
+                  SelectProps={{
+                    MenuProps: { disablePortal: !isPlaygound },
+                    renderValue: renderLangValue(fromLangOptions),
+                  }}
                   fullWidth
                   size="small"
                   name="fromLang"
@@ -293,7 +310,10 @@ export default function TranForm({
               <Grid item xs={xs} md={md}>
                 <TextField
                   select
-                  SelectProps={{ MenuProps: { disablePortal: !isPlaygound } }}
+                  SelectProps={{
+                    MenuProps: { disablePortal: !isPlaygound },
+                    renderValue: renderLangValue(OPT_LANGS_TO),
+                  }}
                   fullWidth
                   size="small"
                   name="toLang"
@@ -578,8 +598,17 @@ export default function TranForm({
         </Box>
       )}
 
-      {/* 3. 如果是合法的英文单词且启用了输入建议，渲染联想建议组件 */}
-      {isWord && OPT_SUG_MAP.has(enSug) && (
+      {showLookupPausedNotice && (
+        <Box
+          role="note"
+          sx={{ fontSize: "0.8125rem", color: "text.secondary" }}
+        >
+          {i18n("third_party_lookup_paused")}
+        </Box>
+      )}
+
+      {/* 3. 如果是合法的英文单词且启用了输入建议，渲染联想建议组件（同樣要先同意使用第三方服務） */}
+      {allowLookups && isWord && OPT_SUG_MAP.has(enSug) && (
         <SugCont text={text} enSug={enSug} />
       )}
     </Stack>

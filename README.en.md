@@ -1,218 +1,80 @@
-# KISS Translator
+# Cocogo
 
-[English](README.en.md) | [中文](README.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
+[繁體中文](README.md) | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-A simple, open source [bilingual translation extension & Greasemonkey script](https://github.com/fishjar/kiss-translator).
+Cocogo is a Chrome extension that turns foreign-language web pages into a bilingual view: one original line, then one translated line. Traditional Chinese (Taiwan) is the default target language.
 
-[kiss-translator.webm](https://github.com/fishjar/kiss-translator/assets/1157624/f7ba8a5c-e4a8-4d5a-823a-5c5c67a0a47f)
+Cocogo is based on [KISS Translator](https://github.com/fishjar/kiss-translator) by Gabe and is released under the GPL-3.0. It is maintained independently by gaopei0924 and is not an official KISS Translator release.
 
 ## Features
 
-- [x] Keep it simple, smart
-- [x] Open source
-- [x] Adapt to common browsers
-  - [x] Chrome/Edge
-  - [x] Firefox
-  - [x] Kiwi (Android)
-  - [x] Orion (iOS)
-  - [x] Safari
-  - [x] Thunderbird
-- [x] Supports multiple translation services
-  - [x] Google/Microsoft
-  - [x] Tencent/Volcengine
-  - [x] OpenAI/Gemini/Claude/Ollama/DeepSeek/OpenRouter
-  - [x] DeepL/DeepLX
-  - [x] AzureAI / CloudflareAI
-  - [x] Chrome built-in AI translation (BuiltinAI)
-- [x] Covers common translation scenarios
-  - [x] Webpage bilingual translation
-  - [x] Input-box translation
-    - Instantly translate text in input fields into other languages via shortcut keys
-  - [x] Text selection translation
-    - [x] Open translation popup on any page, support multiple translation services for comparison
-    - [x] English dictionary lookup
-    - [x] Save vocabulary
-  - [x] Hover translation
-  - [x] YouTube subtitle translation
-    - Support translating video subtitles with any translation service and display bilingually
-    - Built-in basic subtitle merging and sentence-splitting algorithm to improve translation quality
-    - Supports AI-powered sentence segmentation for even better translation
-    - Custom subtitle style
-- [x] Supports diverse translation modes
-  - [x] Supports both automatic text recognition and manual rule modes
-    - Automatic text recognition mode allows most sites to be translated fully without writing rules
-    - Manual rule mode enables extreme optimization for specific sites
-  - [x] Custom translation styling
-  - [x] Supports rich-text translation and rendering, preserving links and other text styles where possible
-  - [x] Option to show only translation (hide original text)
-- [x] Advanced translation API features
-  - [x] With custom API support, theoretically works with any translation service
-  - [x] Batch aggregation of translation requests
-  - [x] Supports streaming for real-time translation results
-  - [x] Supports AI conversation context memory to improve translation quality
-  - [x] Custom AI terminology dictionary
-  - [x] All APIs support hooks and custom parameters for advanced usage
-- [x] Cross-client data synchronization
-  - [x] KISS-Worker（cloudflare/docker）
-  - [x] WebDAV
-- [x] Custom translation rules
-  - [x] Rule subscription/rule sharing
-  - [x] Customized terminology
-- [x] Custom shortcut keys
-  - `Alt+Q` Toggle Translation
-  - `Alt+C` Toggle Styles
-  - `Alt+K` Open Setting Popup
-  - `Alt+S` Open Translate Popup / Translate Selected Text
-  - `Alt+O` Open Options Page
-  - `Alt+I` Input Box Translation
+- **Whole-page bilingual view**: turn it on with Alt+Q, the toolbar button, the right-click menu or the floating button on the page. Paragraphs are translated as you scroll to them.
+- **Web e-book readers**: read paragraph by paragraph in web-based readers.
+- **Selection translation**: select text and click the translate button (or press Alt+S) to see the translation in a small box, optionally from several services side by side.
+- **Hover translation**: hold the left Ctrl key and point at a paragraph.
+- **Input-box translation**: press Alt+I in a text box. Password fields are never sent.
+- **Bilingual subtitles for YouTube™**: turn on captions to see both languages, with optional AI sentence segmentation.
+- **Site rules, display styles, saved words and keyboard shortcuts.**
+- **Optional sync** through your own WebDAV or other server; data is encrypted in your browser before upload.
+
+## Translation services
+
+OpenAI, Claude, Gemini, DeepSeek, OpenRouter, Azure AI, Cloudflare AI, DeepL, DeepLX, Ollama, Chrome's built-in AI and more, plus compatible services you host yourself. OpenAI is the default and needs your own API key.
+
+## Privacy
+
+- The developer collects no data, runs no server that receives page content, and uses no analytics or ads.
+- Text goes straight from your browser to the service you chose. API keys are stored only in your browser.
+- Without a key, nothing is sent.
+- Features that use services you did not choose (Google Translate when a service has no key, online dictionaries, input suggestions, subtitle word lookup) are explained the first time you open the settings page and stay off until you agree. You can change this later on the "Basic Setting" page. When Google Translate is used instead, the translation box, the Cocogo panel and the YouTube subtitle menu show which service actually translates.
+- No code downloaded from the internet is ever run, and code fields in site rules or service settings are not run either.
+- The translation cache stays on your computer and is deleted after 7 days.
+
+See the full [privacy policy](https://gaopei0924.github.io/cocogo-rules/privacy.html).
 
 ## Install
 
-> Note: For the following reasons, it is recommended to use browser extensions first
->
-> - Browser extensions have more complete functions (local language recognition, context menu, etc.)
-> - Grease Monkey script will encounter more usage problems (cross domain issues, script conflicts, etc.)
+- Chrome Web Store: link coming once the listing is published.
+- Build it yourself: see the next section.
 
-- [x] Browser extension
-  - [x] Chrome [Installation address](https://chrome.google.com/webstore/detail/kiss-translator/bdiifdefkgmcblbcghdlonllpjhhjgof?hl=en)
-    - [x] Kiwi (Android)
-    - [x] Orion (iOS)
-  - [x] Edge [Installation address](https://microsoftedge.microsoft.com/addons/detail/%E7%AE%80%E7%BA%A6%E7%BF%BB%E8%AF%91/jemckldkclkinpjighnoilpbldbdmmlh?hl=en)
-  - [x] Firefox [Installation address](https://addons.mozilla.org/en-US/firefox/addon/kiss-translator/)
-  - [ ] Safari
-    - [ ] Safari (Mac)
-    - [ ] Safari (iOS)
-  - [x] Thunderbird [Download address](https://github.com/fishjar/kiss-translator/releases)
-- [x] GreaseMonkey Script
-  - [x] Chrome/Edge/Firefox ([Tampermonkey](https://www.tampermonkey.net/)/[Violentmonkey](https://violentmonkey.github.io/)) [Installation link](https://fishjar.github.io/kiss-translator/kiss-translator.user.js)
-    - [Greasy Fork](https://greasyfork.org/zh-CN/scripts/472840-kiss-translator)
-  - [x] iOS Safari ([Userscripts Safari](https://github.com/quoid/userscripts)) [Installation link](https://fishjar.github.io/kiss-translator/kiss-translator-ios-safari.user.js)
+## Build from source
 
-## Associated Projects
-
-- Data synchronization service: [https://github.com/fishjar/kiss-worker](https://github.com/fishjar/kiss-worker)
-  - Data synchronization service available for this project.
-  - Can also be used to share personal private rule lists.
-  - Deploy by yourself, manage by yourself, data is private.
-- Community subscription rules: [https://github.com/fishjar/kiss-rules](https://github.com/fishjar/kiss-rules)
-  - Provides the latest and most complete list of subscription rules maintained by the community.
-  - Help with rules-related issues.
-
-## Frequently Asked Questions
-
-### How to Set Keyboard Shortcuts
-
-Set this in the extension management page, for example:
-
-- chrome [chrome://extensions/shortcuts](chrome://extensions/shortcuts)
-- firefox [about:addons](about:addons)
-
-### What is the priority order of rule settings?
-
-Personal Rules > Subscription Rules > Global Rules
-
-Among these, Global Rules have the lowest priority but are very important as they serve as the default rules.
-
-### API (Ollama, etc.) Test Failure
-
-Common reasons for API test failures include:
-
-- Incorrect address:
-  - For example, `Ollama` has a native API address and an `Openai`-compatible address. This plugin currently supports the `Openai`-compatible address and does not support the `Ollama` native API address.
-- Some AI models do not support batch translation:
-  - In this case, you can choose to disable batch translation or use a custom API.
-  - Alternatively, you can use a custom API. For details, please refer to: [Custom API Example Documentation](https://github.com/fishjar/kiss-translator/blob/master/custom-api_v2.md)
-- Some AI models have inconsistent parameters:
-  - For example, the parameters of the `Gemini` native API are highly inconsistent. Some model versions do not support certain parameters, leading to errors.
-  - In this case, you can modify the request body using a `Hook`, or replace it with `Gemini2` (an OpenAI-compatible address).
-- The server restricts cross-origin access, returning a 403 error:
-  - For example, `Ollama` requires adding the environment variable `OLLAMA_ORIGINS=*` when starting. See: https://github.com/fishjar/kiss-translator/issues/174
-
-### Custom API doesn't work in Tampermonkey scripts
-
-Tampermonkey scripts require adding domains to the whitelist; otherwise, requests cannot be sent.
-
-### How to set up a hook function for a custom API
-
-Custom APIs are very powerful and flexible, and can theoretically connect to any translation API.
-
-Example reference: [custom-api_v2.md](https://github.com/fishjar/kiss-translator/blob/master/custom-api_v2.md)
-
-### How to directly access the Tampermonkey script settings page
-
-Settings page address: https://fishjar.github.io/kiss-translator/options.html
-
-## Future Plans 
-
- This is a side project with no strict timeline. Community contributions are welcome. The following are preliminary feature directions:
-
-- [x] **Batch Text Requests**: Optimize request strategy to reduce translation API calls and improve performance.
-- [x] **Enhanced Rich Text Translation**: Support accurate translation of complex page structures and rich text content.
-- [x] **Advanced Custom/AI Interfaces**: Add support for streaming, context memory, multi-turn conversations, and other advanced AI features.
-- [x] **Fallback English Dictionary**: When translation services fail, fall back to a local dictionary lookup.
-- [x] **Improved YouTube Subtitle Support**: Enhance merging and translation experience for streaming subtitles, reducing sentence fragmentation.
-- [ ] **Upgraded Rule Collaboration System**: Introduce more flexible rule sharing, version management, and community review processes.
-
- If you're interested in any of these directions, feel free to discuss in [Issues](https://github.com/fishjar/kiss-translator/issues) or submit a PR!
-
-## Development Guidelines
+You need Node.js and pnpm (built with Node.js 25 and pnpm 10 in December 2026).
 
 ```sh
-git clone https://github.com/fishjar/kiss-translator.git
-cd kiss-translator
-git checkout dev # Submit a PR suggestion to push to the dev branch
+git clone https://github.com/gaopei0924/cocogo.git
+cd cocogo
 pnpm install
-pnpm build
+pnpm build:chrome   # output in build/chrome
 ```
 
-## Discussion
+Open `chrome://extensions`, turn on "Developer mode", click "Load unpacked" and pick the `build/chrome` folder.
 
-- Join [Telegram Group](https://t.me/+RRCu_4oNwrM2NmFl)
+- Unit tests: `pnpm test`
+- End-to-end tests and store screenshots: see [e2e/README.md](e2e/README.md)
+- Store zip: `pnpm zip`
 
-## Appreciate
+The repository still contains KISS Translator's build scripts for Firefox, Edge, Thunderbird and the userscript. Cocogo currently ships and tests the Chrome version only.
 
-![appreciate](https://github.com/fishjar/kiss-translator/assets/1157624/ebaecabe-2934-4172-8085-af236f5ee399)
+## Differences from KISS Translator
 
-## Sponsors
+See [CHANGELOG.md](CHANGELOG.md) and [NOTICE](NOTICE) for the full list. The main ones:
 
-<p align="center">
-<a href="https://platform.ephone.ai/" target="_blank">
-<img src="https://platform.ephone.ai/logo-e.png" width="96" /><br />
-<b>ePhone AI</b><br />
-An AI model API relay and aggregation platform for developers, supporting multiple large models such as OpenAI, Claude, Gemini, DeepSeek, and GLM.
-</a>
-</p>
+- New name and logo; Traditional Chinese (Taiwan) by default.
+- Features that run code were removed (the Sval interpreter and the hooks in site rules and service settings), as the Chrome Web Store requires.
+- Third-party services are explained and need your consent first; without a key, nothing is sent.
+- Web pages cannot trigger Cocogo themselves; imported, synced and subscribed data is checked before use.
+- Better bilingual reading in web e-book readers.
 
 ## License
 
-This project (Cocogo) is released under the **GNU General Public License v3.0 (GPL-3.0-only)**. The full text is in [`LICENSE`](LICENSE).
+GPL-3.0, see [LICENSE](LICENSE). The original copyright and the list of changes are in [NOTICE](NOTICE); third-party licenses are in `public/THIRD-PARTY-LICENSES.txt`.
 
-**Derived from KISS Translator**
+## Contact
 
-Cocogo is a modified version (derivative work) of [KISS Translator](https://github.com/fishjar/kiss-translator), originally authored by **Gabe \<yugang2002@gmail.com\>**.
+- Issues: [GitHub Issues](https://github.com/gaopei0924/cocogo/issues)
+- Email: support@wowgaopei.com
 
-```
-Copyright (C) 2023-2026 Gabe <yugang2002@gmail.com>
-Copyright (C) 2026 Cocogo (modifications only)
-```
+## Trademarks
 
-Cocogo is not an original work: the original design and the overwhelming majority of the implementation are the work of the original author and the KISS Translator contributors, with thanks. Modifications began on **2026-07-30**; the complete list of modifications, the copyright notice and the warranty disclaimer are in [`NOTICE`](NOTICE).
-
-**Obtaining the source code**
-
-- Source for this work: `<SOURCE_REPO_URL>`
-- Upstream original source: <https://github.com/fishjar/kiss-translator>
-
-As required by the GPL-3.0, anyone who receives a binary of this work can obtain the complete, corresponding source code from the location above.
-
-**No warranty**
-
-This program is distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. The entire risk as to the quality and performance of the program is with you. See sections 15, 16 and 17 of [`LICENSE`](LICENSE).
-
-**Third-party licenses**
-
-Third-party dependencies used by this project are covered by their own licenses (MIT, Apache-2.0, BSD, ISC and others). A summary together with the full license texts is provided in [`public/THIRD-PARTY-LICENSES.txt`](public/THIRD-PARTY-LICENSES.txt).
-
-**Trademarks**
-
-The GPL-3.0 grants no trademark rights. "KISS Translator" is the name of the upstream project; it is referenced here solely to identify the origin of and attribution for this work, and does not imply any endorsement, sponsorship, or affiliation on the part of the original author.
+Google Translate and YouTube are trademarks of Google LLC. Other trademarks belong to their respective owners. Cocogo is not affiliated with, endorsed by or sponsored by any of these companies.

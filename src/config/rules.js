@@ -98,8 +98,10 @@ export const DEFAULT_RULE = {
   // skipLangs: [], // 不翻译的语言 (移回setting)
   // fixerSelector: "", // 修复函数选择器 (暂时作废)
   // fixerFunc: GLOBAL_KEY, // 修复函数 (暂时作废)
-  transStartHook: "", // 翻译事务启动时的 Hook 脚本 (通过 eval/Sval 执行)
-  transEndHook: "", // 翻译事务完成后的 Hook 脚本
+  // 舊版的翻譯開始／結束 Hook 腳本：2026-12 拿掉 Sval 後不再執行，設定頁也不再顯示；
+  // 保留欄位讓舊規則的形狀不變（遠端、匯入、執行期更新仍照樣剝除，見 libs/ruleSecurity.js）
+  transStartHook: "",
+  transEndHook: "",
   // transRemoveHook: "", // 钩子函数 (暂时作废)
   autoScan: GLOBAL_KEY, // 是否启用智能文本节点扫描 (扫描未匹配选择器的裸文本)
   hasRichText: GLOBAL_KEY, // 是否启用富文本(包含嵌套 HTML 标签)翻译而非仅纯文本
@@ -236,17 +238,35 @@ const COCOGO_ONLY_RULES_MAP = {
   //   與它載入的 JS／CSS（頁面標題「Kobo Reader v1.16.2」）。
   //   - <body> 底下是 div#root 與 div#splash-screen，外殼掛在 #root 底下。
   //   - 每一章是 .ReadingOrderView 裡的 div.ReadingItem，內含一個
-  //     sandbox="allow-same-origin allow-scripts"、scrolling="no" 的 iframe（與外殼同源）。
+  //     sandbox="allow-same-origin allow-scripts"、scrolling="no" 的 iframe（與外殼同源），
+  //     iframe 上有 data-chapterURL 屬性。
   //   - 章節不是 srcdoc：閱讀器先放進空的 iframe，再設定 src。內容經閱讀器處理過（解密、轉換）時
   //     包成 Blob，src 是 blob: 網址；程式也留了直接拿章節網址當 src 的路徑。
   //     Blob 的型別用書裡登記的型別，沒有才用 text/html；EPUB 內文是 application/xhtml+xml，
   //     所以章節很可能是 XML 文件（tagName 小寫、innerHTML 走 XML 解析，見 libs/xmlDocument.js）。
   //   - 程式裡有處理 span.koboSpan（Kobo 書籍每一句外面的定位標記，見 Translator.MARKER_SELECTOR）。
-  //   - 分頁用 CSS 多欄（column-width），頁數由章節內容量出來；主程式裡沒有監看章節內容的
-  //     MutationObserver／ResizeObserver，譯文插進去之後頁數會不會重算還不知道。
-  //   之前照第三方資料（castreader.com 的說明頁、GitHub rudolfolah/kobo-reader-extension）
-  //   寫成 srcdoc iframe 與 iframe[data-chapterurl]；v1.16.2 載入章節的主程式裡沒有這兩個字串。
-  // ⚠️ 還沒用真書確認：章節文件實際的型別與內容、翻譯後閱讀器的頁數會不會跟著更新。
+  //   - 分頁用 CSS 多欄：body 定高定寬加 column-width，內容往右排成一欄一欄。章節內容載入後量頁數
+  //     （內容的右邊界除以頁寬，連高度 0 的區塊也算），再把 .ReadingItem 與 iframe 的寬度定成
+  //     「頁數 x 頁寬」。iframe 不能捲動，之後才變長的內容（例如插入的譯文）超出這個寬度就看不到。
+  //     垂直捲動模式是同一套做法，只是定的是高度。
+  //   - 重新排版（relayout）會把已經載入的章節原地重量一次，不重新載入，譯文還在。會重新排版的時機：
+  //     改字級、字型、行距、字距、邊界、版面設定，或閱讀器容器的大小改變。主程式裡沒有監看章節內容的
+  //     MutationObserver／ResizeObserver，內容自己變長不會觸發。
+  //   之前照第三方資料（castreader.com 的說明頁）寫成 srcdoc iframe，v1.16.2 載入章節的主程式裡沒有
+  //   srcdoc。GitHub rudolfolah/kobo-reader-extension 用的 `.ReadingItem iframe[data-chapterurl]`
+  //   則和程式對得上。
+  // 再查證（2026-11-30，頁面標題變成「Kobo Reader v1.17.0」，一樣沒有登入、沒有開書）：
+  //   - 上面的結構沒變：章節 iframe 仍是 sandbox="allow-same-origin allow-scripts"，無障礙模式以外都設
+  //     scrolling="no"；多欄樣式是 body 定寬加 column-width，column-gap 是兩倍邊界，所以
+  //     column-width + column-gap 就是頁寬。量頁數取 body 內容範圍每個方塊的右邊界減掉 body 左緣。
+  //   - 頂層視窗的 resize 會重新排版，尺寸沒變也一樣：100ms 防抖後送出 app/windowResize，EPub 元件更新
+  //     size 狀態，副作用呼叫 updatePageSpread → forceSinglePageMode → bookView.relayout()，
+  //     200ms 後每個已載入的章節重設樣式、重新量頁數（已載入的不會重新載入），再跳回原本的閱讀位置。
+  //     垂直捲動模式例外：forceSinglePageMode 直接拒絕，尺寸沒變就不會重排。
+  //   所以譯文把章節撐長（或關掉翻譯讓它變短）之後，由章節 frame 對外殼送 resize 請它重排
+  //   （libs/hostRelayout.js，網站名單是下面的 HOST_RELAYOUT_ORIGINS）。
+  // ⚠️ 還沒用真書確認：章節文件實際的型別與內容；送 resize 之後真書的章節結尾翻不翻得到、畫面會不會閃、
+  //   閱讀位置與劃線有沒有跑掉。e2e 第 10 組在照程式重寫的仿製排版上確認得到。
   //   若章節文件裡也有 id="root" 的元素，內文會被整段忽略。
   "https://readnow.kobo.com/": {
     keepSelector: `code, cite, a:has(code)`,
@@ -295,3 +315,8 @@ export const COCOGO_ONLY_RULES = toRuleList(COCOGO_ONLY_RULES_MAP);
 // 建置時也輸出成 kiss-translator-rules.json（見 src/rules.js）。
 // 上游規則的 pattern 遠端都有，第一次同步後就以遠端為準，改這裡不會生效。
 export const BUILTIN_RULES = [...toRuleList(RULES_MAP), ...COCOGO_ONLY_RULES];
+
+// 章節 iframe 被譯文撐長（或縮短）之後，要請閱讀器重新排版的網站來源（見 libs/hostRelayout.js）。
+// 只列查證過「對頂層視窗送 resize 就會重新量頁數」的閱讀器（查證紀錄在上面的 Kobo 規則）。
+// 比對的是嵌入章節 iframe 的頁面來源，完全相同才算，不走規則的萬用字元比對。
+export const HOST_RELAYOUT_ORIGINS = ["https://readnow.kobo.com"];

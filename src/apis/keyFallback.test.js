@@ -5,9 +5,14 @@ jest.mock("../libs/log", () => ({
 
 import {
   API_TYPES_REQUIRING_KEY,
+  KEY_STATUS_FALLBACK,
+  KEY_STATUS_MISSING,
   adaptFallbackParams,
   adaptFallbackResult,
   apiDisplayName,
+  createMissingApiKeyError,
+  describeMissingKey,
+  formatMissingKeyLabel,
   getKeyFallbackInfo,
   hasApiKey,
   markKeyFallbackResult,
@@ -140,13 +145,27 @@ describe("needsKeyFallback", () => {
     ).toBe(true);
   });
 
-  test.each([
-    ["a custom header", { customHeader: '{"x-api-key":"abc"}' }],
-    ["a request hook", { reqHook: "async (args) => args.req" }],
-  ])("respects %s that may carry credentials", (_, update) => {
+  test("respects a custom header that may carry credentials", () => {
     expect(
-      needsKeyFallback(builtin(OPT_TRANS_OPENAI, { key: "", ...update }))
+      needsKeyFallback(
+        builtin(OPT_TRANS_OPENAI, {
+          key: "",
+          customHeader: '{"x-api-key":"abc"}',
+        })
+      )
     ).toBe(false);
+  });
+
+  // 請求 hook 2026-12 起不再執行（Sval 已移除），留在舊設定裡也帶不上金鑰
+  test("a request hook left in an old setting no longer counts as credentials", () => {
+    expect(
+      needsKeyFallback(
+        builtin(OPT_TRANS_OPENAI, {
+          key: "",
+          reqHook: "async (args) => args.req",
+        })
+      )
+    ).toBe(true);
   });
 
   test("ignores a missing setting", () => {
@@ -442,5 +461,102 @@ describe("Google 2 adaptation for serialized HTML", () => {
         TEXT_FORMAT_TEXT
       ).trText
     ).toBe("x<y");
+  });
+});
+
+// Popup、網頁內的 Cocogo 面板與 YouTube 字幕選單照這個標出「改用 Google」或「不送出」
+describe("describeMissingKey", () => {
+  const openai = (update = {}) =>
+    builtin(OPT_TRANS_OPENAI, { apiName: "OpenAI", key: "", ...update });
+
+  test("a service without a key falls back to Google when allowed", () => {
+    expect(describeMissingKey(openai(), true)).toEqual({
+      status: KEY_STATUS_FALLBACK,
+      fromApiSlug: openai().apiSlug,
+      fromApiName: "OpenAI",
+      apiSlug: DEFAULT_API_SETTING.apiSlug,
+      apiName: apiDisplayName(DEFAULT_API_SETTING),
+    });
+  });
+
+  test("without permission to use Google nothing is sent", () => {
+    expect(describeMissingKey(openai(), false)).toEqual({
+      status: KEY_STATUS_MISSING,
+      apiSlug: openai().apiSlug,
+      apiName: "OpenAI",
+    });
+  });
+
+  test.each([
+    ["a filled key", openai({ key: "sk-test" })],
+    ["a service that needs no key", builtin(OPT_TRANS_GOOGLE_2)],
+    ["a local AI service", builtin(OPT_TRANS_OLLAMA)],
+    ["a self-hosted URL", openai({ url: "https://proxy.example/v1" })],
+    ["no service at all", undefined],
+  ])("nothing to show for %s", (_, apiSetting) => {
+    expect(describeMissingKey(apiSetting, true)).toBeNull();
+    expect(describeMissingKey(apiSetting, false)).toBeNull();
+  });
+
+  test("agrees with getKeyFallbackInfo, the check the translation box uses", () => {
+    const { status, ...info } = describeMissingKey(openai(), true);
+    expect(status).toBe(KEY_STATUS_FALLBACK);
+    expect(info).toEqual(getKeyFallbackInfo(openai(), true));
+  });
+});
+
+describe("formatMissingKeyLabel", () => {
+  const i18n = (key) =>
+    ({
+      key_fallback_service: "Google 翻譯（{name} 尚未設定金鑰）",
+      key_missing_service: "{name} 尚未設定金鑰，不會送出翻譯",
+    })[key] || key;
+
+  test("names the service the user picked", () => {
+    expect(
+      formatMissingKeyLabel(i18n, {
+        status: KEY_STATUS_FALLBACK,
+        fromApiName: "OpenAI",
+        apiName: "Google 2",
+      })
+    ).toBe("Google 翻譯（OpenAI 尚未設定金鑰）");
+    expect(
+      formatMissingKeyLabel(i18n, {
+        status: KEY_STATUS_MISSING,
+        apiName: "OpenAI",
+      })
+    ).toBe("OpenAI 尚未設定金鑰，不會送出翻譯");
+  });
+
+  test("keeps $ patterns in a user-chosen name as plain text", () => {
+    expect(
+      formatMissingKeyLabel(i18n, {
+        status: KEY_STATUS_MISSING,
+        apiName: "My $& AI",
+      })
+    ).toBe("My $& AI 尚未設定金鑰，不會送出翻譯");
+  });
+
+  test("is empty when there is nothing to show", () => {
+    expect(formatMissingKeyLabel(i18n, null)).toBe("");
+  });
+});
+
+describe("createMissingApiKeyError", () => {
+  test("says whether turning on the Google fallback would help", () => {
+    const setting = builtin(OPT_TRANS_OPENAI, { apiName: "OpenAI" });
+
+    expect(createMissingApiKeyError(setting)).toMatchObject({
+      name: "MissingApiKeyError",
+      apiName: "OpenAI",
+      canFallback: true,
+    });
+    expect(
+      createMissingApiKeyError(setting, { canFallback: false })
+    ).toMatchObject({
+      name: "MissingApiKeyError",
+      apiName: "OpenAI",
+      canFallback: false,
+    });
   });
 });

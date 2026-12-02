@@ -156,13 +156,21 @@ describe("hasConfiguredAiService agrees with the translation engine", () => {
     ).toBe(true);
   });
 
-  test.each([
-    ["a custom header", { customHeader: '{"Authorization":"Bearer abc"}' }],
-    ["a request hook", { reqHook: "async (args) => args.req" }],
-  ])("counts %s that carries the credentials", (_, update) => {
-    expect(hasConfiguredAiService([{ ...openai, key: "", ...update }])).toBe(
-      true
-    );
+  test("counts a custom header that carries the credentials", () => {
+    expect(
+      hasConfiguredAiService([
+        { ...openai, key: "", customHeader: '{"Authorization":"Bearer abc"}' },
+      ])
+    ).toBe(true);
+  });
+
+  // 請求 hook 不再執行（Sval 已移除），不能算是設定好了
+  test("does not count a request hook left in an old setting", () => {
+    expect(
+      hasConfiguredAiService([
+        { ...openai, key: "", reqHook: "async (args) => args.req" },
+      ])
+    ).toBe(false);
   });
 
   test.each([",\n", " , \n , ", "\n\n"])(

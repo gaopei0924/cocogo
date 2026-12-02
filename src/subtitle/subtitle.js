@@ -3,7 +3,8 @@ import { isMatch } from "../libs/utils.js";
 import { DEFAULT_API_SETTING } from "../config/api.js";
 import {
   DEFAULT_SUBTITLE_SETTING,
-  isKeyFallbackEnabled,
+  hasThirdPartyConsent,
+  isKeyFallbackActive,
 } from "../config/setting.js";
 import { logger } from "../libs/log.js";
 import { injectJs, INJECTOR } from "../injectors/index.js";
@@ -57,8 +58,10 @@ export function runSubtitle({ href, setting }) {
         transApis,
         prompts: setting.prompts,
         uiLang: setting.uiLang,
-        // 字幕逐句翻譯也要跟著「沒有金鑰時改用 Google 翻譯」的開關
-        fallbackOnMissingKey: isKeyFallbackEnabled(setting),
+        // 字幕逐句翻譯也要跟著「沒有金鑰時改用 Google 翻譯」的開關，而且要使用者同意使用第三方服務
+        fallbackOnMissingKey: isKeyFallbackActive(setting),
+        // 滑鼠停在字幕單字上會向 Bing 字典查詢：同意使用第三方服務才開（見 BilingualSubtitleManager）
+        allowThirdPartyLookups: hasThirdPartyConsent(setting),
       });
     }
   } catch (err) {
