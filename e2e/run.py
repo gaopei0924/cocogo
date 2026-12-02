@@ -939,6 +939,69 @@ async def scenario_paged_layout(playwright, opts):
     await env["context"].close()
 
 
+# 個人規則的全域規則（pattern "*"）打開「掃描全部節點」：Shadow DOM 裡的段落要靠注入頁面的腳本通知
+ENABLE_SCAN_ALL = """async (prefix) => {
+  const all = await chrome.storage.local.get(null);
+  const key = Object.keys(all).find((name) => name.startsWith(prefix));
+  if (!key) return null;
+  const raw = all[key];
+  const rules = typeof raw === "string" ? JSON.parse(raw) : raw;
+  const next = rules.map((rule) => (rule.pattern === "*" ? { ...rule, scanAll: "true" } : rule));
+  await chrome.storage.local.set({ [key]: typeof raw === "string" ? JSON.stringify(next) : next });
+  return next.filter((rule) => rule.scanAll === "true").length;
+}"""
+
+SHADOW_STATE = """() => {
+  const host = document.getElementById("host");
+  const inner = host && host.shadowRoot && host.shadowRoot.getElementById("inner");
+  const wrapper = inner && inner.querySelector("cocogo-t");
+  return {
+    inner: !!inner,
+    translated: wrapper ? wrapper.innerText.trim() : "",
+    patched: !Element.prototype.attachShadow.toString().includes("[native code]"),
+  };
+}"""
+
+
+async def scenario_shadow_root(playwright, opts):
+    print("11. Shadow DOM 與網站偵測")
+    env = await start(playwright, opts, "ok", False)
+    page, worker = env["page"], env["worker"]
+    options = find_options_page(env["context"])
+    count = await options.evaluate(ENABLE_SCAN_ALL, "Cocogo_rules_v")
+    check("全域規則打開了「掃描全部節點」", count == 1, count)
+
+    url = URLS["web"] + "/shadow.html"
+    await page.goto(url)
+    await asyncio.sleep(1.0)
+    await send_action(worker, URLS["web"], "toggle_translate")
+
+    async def shadow_translated():
+        state = await page.evaluate(SHADOW_STATE)
+        return state if state["translated"].startswith("譯：") else None
+
+    state = (await until(shadow_translated, timeout=12)) or await page.evaluate(SHADOW_STATE)
+    check("注入頁面的腳本有執行（attachShadow 已換成會通知的版本）", state["patched"], state)
+    check("之後才建立的 Shadow DOM 裡的段落也翻到了", state["translated"].startswith("譯：A paragraph inside"), state)
+
+    # 🔒 網頁拿固定的擴充功能 ID 讀檔案：讀得到就能偵測有沒有裝 Cocogo。manifest 用了 use_dynamic_url，
+    #    只有擴充功能自己（runtime.getURL）拿得到每次啟動都不同的網址
+    probe = await page.evaluate(
+        """async (id) => {
+          try {
+            const res = await fetch(`chrome-extension://${id}/injector-shadowroot.js`);
+            return "loaded " + res.status;
+          } catch (err) {
+            return "blocked";
+          }
+        }""",
+        env["ext_id"],
+    )
+    check("網頁用固定的擴充功能網址讀不到 Cocogo 的檔案", probe == "blocked", probe)
+    check("頁面沒有 JS 錯誤", not env["errors"], env["errors"])
+    await env["context"].close()
+
+
 SCENARIOS = {
     "1": scenario_page_translation,
     "2": scenario_skipped_segment,
@@ -950,6 +1013,7 @@ SCENARIOS = {
     "8": scenario_trans_only_while_pending,
     "9": scenario_stale_rules_cache,
     "10": scenario_paged_layout,
+    "11": scenario_shadow_root,
 }
 
 

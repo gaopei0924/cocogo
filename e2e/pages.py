@@ -26,6 +26,19 @@ ARTICLE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>T
 </body></html>"""
 
 
+# Shadow DOM 的頁面：載入 1.5 秒後才建立 shadow root（擴充功能要先換掉 attachShadow 才收得到通知）
+SHADOW = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Shadow</title></head><body>
+<p id="outer">A paragraph outside any shadow root.</p>
+<div id="host"></div>
+<script>
+  setTimeout(() => {
+    const root = document.getElementById("host").attachShadow({ mode: "open" });
+    root.innerHTML = '<p id="inner">A paragraph inside a shadow root.</p>';
+  }, 1500);
+</script>
+</body></html>"""
+
+
 GIF = "data:image/gif;base64,R0lGODlhAQABAAAAACw="
 
 # 一章裡會出現的譯文容器數：標題、兩句的 div、單句的 p、註腳、圖片各一個，
@@ -242,7 +255,13 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        body = (ARTICLE if self.path.startswith("/article") else "<p>404</p>").encode()
+        if self.path.startswith("/article"):
+            body = ARTICLE
+        elif self.path.startswith("/shadow"):
+            body = SHADOW
+        else:
+            body = "<p>404</p>"
+        body = body.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
