@@ -2,6 +2,15 @@
 
 Cocogo 是 [KISS Translator](https://github.com/fishjar/kiss-translator)（作者 Gabe，GPL-3.0）的修改版。最上方是 Cocogo 自己的修改，由新到舊排列；每次修改都在最上方新增一個 `## ` 段落（release workflow 啟用後，會拿第一個 `## ` 段落當 GitHub Release 的說明）。下方保留上游原專案的變更紀錄，內容未經改動。
 
+## Cocogo 2.2.2 Kobo 先翻好下一頁、商店版不提示手動更新（2026-12-04）
+
+接在 2.2.1 後面（同一個分支 `feat/ux-polish`），版本號 2.2.1 → 2.2.2（`.env`、`package.json` 與三份 manifest）。沒有改 manifest 的權限，沒有新增遠端程式碼或第三方網址。
+
+- Kobo 網頁閱讀器先翻好下一頁：閱讀器把一章排成一欄一欄、左右翻頁，外殼只露出目前這一頁。捲動翻譯的 rootMargin 只放大最外層的視窗範圍，中間被外殼裁掉的部分不算，所以下一頁的段落要翻過去才開始翻，每翻一頁都先看到原文、再等譯文。改成在閱讀器的章節 iframe（有版面監看的 frame，見 `libs/hostRelayout.js`）裡，畫面上的段落處理完之後，照文件順序再先翻後面差不多一個畫面的段落（`libs/readAhead.js`）。份量是畫面上段落的原文字數（不算譯文），最少 600、最多 6,000 字；已經翻過或正在翻的段落也算進份量，所以只會保持領先大約一個畫面，不會一路翻到章節結尾。由右往左排的書一樣適用（照文件順序，不看下一頁在哪一邊）。一般網頁不變。代價是沒翻過去的那一頁也先翻了：停下來不讀時，最多多翻一個畫面。
+- 新版本提示只給未封裝載入的 Cocogo：從商店（或管理政策）安裝的會由 Chrome 自動更新，設定頁不再顯示「請手動下載更新」，也不去讀版本檔（`libs/versionCheck.js` 的 `updatesItself`，看 `chrome.management.getSelf()` 的 `installType`，這個方法不需要 management 權限）。未封裝載入的照舊：版本檔（cocogo-rules 的 `version.txt`）比目前的新就提示。商店版通常比版本檔舊（新版本先給未封裝的電腦、之後才送審），提示了也沒有地方可以更新。已經送審的商店版 2.1.0 沒有這個判斷：版本檔改成比 2.1.0 新之後，用商店版 2.1.0 的電腦也會看到提示，直到商店有新版。`VERSION_MANAGEMENT.md` 的說明與發布清單一起改。
+- E2E 第 10 組（仿閱讀器的分頁排版）新增兩項：第一頁翻完時，再下一頁也已經翻好（雙語對照時第一頁的譯文會撐到下一頁，所以看再下一頁）；每次翻頁之前，下一頁都已經翻好。用 2.2.1 的建置跑，這兩項都會失敗（翻 8 次頁有 4 次下一頁還沒翻好）。
+- 測試：Jest 206 個測試檔、3,394 個測試全過；E2E 11 組 66 項全過；從 2.2.1（`4ed6f85c`）升上來的升級測試 12 項全過。改到的原始碼 ESLint 0 個問題、Prettier 格式一致；`pnpm build:chrome` 沒有警告。在 Chrome for Testing 151 確認：沒有 management 權限時 `chrome.management` 只有 `getSelf`、`uninstallSelf`、`getPermissionWarningsByManifest` 三個方法，未封裝載入的 `installType` 是 `development`，版本檔比目前新時照樣提示。還沒用真的 Kobo 書確認。
+
 ## Cocogo 2.2.1 省 AI 費用（2026-12-04）
 
 接在 2.2.0 後面（同一個分支 `feat/ux-polish`），版本號 2.2.0 → 2.2.1（`.env`、`package.json` 與三份 manifest）。沒有改 manifest 的權限，沒有新增遠端程式碼或第三方網址。
