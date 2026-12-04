@@ -65,7 +65,10 @@ import {
   getStreamError,
   createStreamError,
 } from "../libs/stream";
-import { collectRequestSecrets } from "../libs/httpError";
+import {
+  collectRequestSecrets,
+  shouldSkipStreamFallback,
+} from "../libs/httpError";
 import { createSubtitleIndexAligner } from "../libs/subtitleIndexAlign";
 import { kissLog } from "../libs/log";
 import { fetchData, fetchStream } from "../libs/fetch";
@@ -115,16 +118,21 @@ const withFriendlyApiError = async (request, apiSetting) => {
 };
 
 /**
- * 串流失敗時判斷要不要改走非串流：模型已停用時重送只會得到同樣的錯誤，直接丟出提示。
+ * 串流失敗時判斷要不要改走非串流：模型已停用時重送只會得到同樣的錯誤，直接丟出提示；
+ * 金鑰不正確、需要付款、沒有權限或額度用完時重送也只會再失敗一次，還多用一次額度，
+ * 直接丟出原本的錯誤（見 libs/httpError.js 的 shouldSkipStreamFallback）。
  *
  * @param {Error} err 串流錯誤
  * @param {Object} apiSetting 本次使用的翻譯服務設定
  * @returns {Promise<void>} 可以降級時正常結束
  */
-const throwIfModelUnavailable = async (err, apiSetting) => {
+const throwIfStreamFallbackPointless = async (err, apiSetting) => {
   const friendly = await toFriendlyApiError(err, apiSetting);
   if (friendly !== err) {
     throw friendly;
+  }
+  if (shouldSkipStreamFallback(err)) {
+    throw err;
   }
 };
 
@@ -150,7 +158,7 @@ const throwIfProviderError = (json, input, init) => {
 /**
  * 非串流回應內容版本：同樣丟出服務商夾帶的錯誤，但先經過 toFriendlyApiError，
  * 讓「模型已停用」與串流路徑一樣顯示可操作的提示，而不是一串 JSON。
- * 串流迴圈不能用這個：那裡的錯誤要原樣交給 throwIfModelUnavailable 判斷要不要降級。
+ * 串流迴圈不能用這個：那裡的錯誤要原樣交給 throwIfStreamFallbackPointless 判斷要不要降級。
  *
  * @param {*} json 非串流的回應內容
  * @param {string} input 請求網址
@@ -1716,7 +1724,7 @@ export const handleDict = async ({
       if (err?.name === "AbortError") {
         throw err;
       }
-      await throwIfModelUnavailable(err, apiSetting);
+      await throwIfStreamFallbackPointless(err, apiSetting);
 
       kissLog("dictionary stream failed, fallback to non-stream", err);
     }
@@ -1912,7 +1920,7 @@ export async function* handleTranslate(
       if (err?.name === "AbortError") {
         throw err;
       }
-      await throwIfModelUnavailable(err, apiSetting);
+      await throwIfStreamFallbackPointless(err, apiSetting);
       kissLog("translate stream failed, fallback to non-stream", err);
     }
 
@@ -2150,7 +2158,7 @@ export const handleSubtitle = async ({
       if (err?.name === "AbortError") {
         throw err;
       }
-      await throwIfModelUnavailable(err, apiSetting);
+      await throwIfStreamFallbackPointless(err, apiSetting);
       kissLog("subtitle stream failed, fallback to non-stream", err);
     }
 

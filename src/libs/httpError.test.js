@@ -4,6 +4,7 @@ import {
   extractProviderMessage,
   isModelUnavailableError,
   parseHttpError,
+  shouldSkipStreamFallback,
 } from "./httpError";
 
 const jsonResponse = (body, status, statusText = "") =>
@@ -357,5 +358,56 @@ describe("extractProviderMessage", () => {
 
     expect(message).toHaveLength(PROVIDER_MESSAGE_MAX_LENGTH);
     expect(message.endsWith("…")).toBe(true);
+  });
+});
+
+describe("shouldSkipStreamFallback", () => {
+  const httpError = (status, response = "") =>
+    new Error(JSON.stringify({ url: "", status, statusText: "", response }));
+
+  test.each([401, 402, 403])(
+    "skips the non-stream retry for HTTP %i",
+    (status) => {
+      expect(shouldSkipStreamFallback(httpError(status))).toBe(true);
+    }
+  );
+
+  test("skips the retry when the quota is used up", () => {
+    const error = httpError(429, {
+      error: {
+        message: "You exceeded your current quota",
+        type: "insufficient_quota",
+        code: "insufficient_quota",
+      },
+    });
+
+    expect(shouldSkipStreamFallback(error)).toBe(true);
+  });
+
+  test("skips the retry for a 400 that says the API key is invalid", () => {
+    const error = httpError(400, {
+      error: { message: "API key not valid. Please pass a valid API key." },
+    });
+
+    expect(shouldSkipStreamFallback(error)).toBe(true);
+  });
+
+  test.each([
+    [
+      "a 400 about the request itself",
+      httpError(400, { error: { message: "stream is not supported" } }),
+    ],
+    ["a server error", httpError(500, "upstream exploded")],
+    // 一般限流：改走一般請求時請求池會照 Retry-After 等一下再送
+    [
+      "a temporary rate limit",
+      httpError(429, { error: { message: "Rate limit reached" } }),
+    ],
+    ["a missing model", httpError(404, { error: { code: "model_not_found" } })],
+    ["a network failure", new TypeError("Failed to fetch")],
+    ["an error frame without a status", new Error("Rate limit reached")],
+    ["no error at all", undefined],
+  ])("keeps the non-stream retry for %s", (_, error) => {
+    expect(shouldSkipStreamFallback(error)).toBe(false);
   });
 });

@@ -460,3 +460,52 @@ export const extractProviderMessage = (response) => {
     ? `${text.slice(0, PROVIDER_MESSAGE_MAX_LENGTH - 1)}…`
     : text;
 };
+
+// Gemini 等服務金鑰錯誤回 400，只能從服務商訊息認出來
+export const API_KEY_MESSAGE_RE = /api[\s_-]?key/i;
+
+// OpenAI（與照它格式回錯誤的相容服務）額度用完時回 429 與這個代碼
+const QUOTA_EXHAUSTED_CODE = "insufficient_quota";
+
+/**
+ * 額度用完：狀態碼和一般限流一樣是 429，但等多久都不會恢復，重送幾次都一樣。
+ *
+ * @param {{status: number, response: *}|null|undefined} detail parseHttpError 的結果
+ * @returns {boolean}
+ */
+export const isQuotaExhausted = (detail) => {
+  const apiError = detail?.response?.error;
+  return (
+    apiError?.code === QUOTA_EXHAUSTED_CODE ||
+    apiError?.type === QUOTA_EXHAUSTED_CODE
+  );
+};
+
+// 金鑰不正確（401）、需要付款或餘額用完（402）、沒有權限（403）
+const NO_STREAM_FALLBACK_STATUSES = new Set([401, 402, 403]);
+
+/**
+ * 串流失敗後，改用一般（非串流）請求重送也不會成功的錯誤：金鑰不正確、需要付款、沒有權限、
+ * 額度用完，以及服務商訊息提到金鑰的 400。這些情況重送只會再失敗一次，還多用一次額度。
+ * 一般的限流（429）不算：改走一般請求時，請求池會照 Retry-After 等一下再送，限流過了就能翻完。
+ * 讀不到狀態碼的錯誤（連線中斷、資料框格式不對）也照樣重送。
+ *
+ * @param {Error|string|null|undefined} error 串流請求丟出的錯誤
+ * @returns {boolean} true 表示不要改用非串流重送
+ */
+export const shouldSkipStreamFallback = (error) => {
+  const detail = parseHttpError(error);
+  if (!detail) {
+    return false;
+  }
+  if (
+    NO_STREAM_FALLBACK_STATUSES.has(detail.status) ||
+    isQuotaExhausted(detail)
+  ) {
+    return true;
+  }
+  return (
+    detail.status === 400 &&
+    API_KEY_MESSAGE_RE.test(extractProviderMessage(detail.response))
+  );
+};

@@ -457,3 +457,132 @@ describe("provider errors inside a successful response", () => {
     });
   });
 });
+
+// 金鑰錯誤、需要付款、限流或額度用完時，改用非串流重送只會再失敗一次、多用一次額度
+describe("stream errors that a non-stream retry cannot fix", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const invalidKey = () =>
+    httpError(401, { error: { message: "Incorrect API key provided" } });
+
+  test.each([
+    [
+      "an invalid key",
+      401,
+      { error: { message: "Incorrect API key provided" } },
+    ],
+    [
+      "a payment requirement",
+      402,
+      { error: { message: "Insufficient credits" } },
+    ],
+    ["a forbidden request", 403, { error: { message: "Forbidden" } }],
+    [
+      "an exhausted quota",
+      429,
+      {
+        error: {
+          message: "You exceeded your current quota",
+          code: "insufficient_quota",
+        },
+      },
+    ],
+    [
+      "a 400 about the API key",
+      400,
+      { error: { message: "API key not valid. Please pass a valid API key." } },
+    ],
+  ])(
+    "handleTranslate does not resend after %s",
+    async (_, status, response) => {
+      const original = httpError(status, response);
+      fetchStream.mockReturnValueOnce(failingStream(original));
+
+      await expect(translate(openAiSetting())).rejects.toBe(original);
+      expect(fetchStream).toHaveBeenCalledTimes(1);
+      expect(fetchData).not.toHaveBeenCalled();
+    }
+  );
+
+  // 一般限流照舊改走一般請求：請求池會照 Retry-After 等一下再送，限流過了就能翻完
+  test("handleTranslate still falls back after a temporary rate limit", async () => {
+    fetchStream.mockReturnValueOnce(
+      failingStream(
+        httpError(429, { error: { message: "Rate limit reached" } })
+      )
+    );
+    fetchData.mockResolvedValueOnce({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify([{ text: "哈囉", sourceLanguage: "en" }]),
+          },
+        },
+      ],
+    });
+
+    await expect(translate(openAiSetting())).resolves.toEqual([
+      { id: 0, result: ["哈囉", "en"] },
+    ]);
+    expect(fetchData).toHaveBeenCalledTimes(1);
+  });
+
+  test("handleTranslate does not resend after an error frame with 402", async () => {
+    async function* creditsFrame() {
+      yield JSON.stringify({
+        error: {
+          code: 402,
+          message: "Insufficient credits. Add more using the billing page.",
+        },
+      });
+    }
+    fetchStream.mockReturnValueOnce(creditsFrame());
+
+    await expect(
+      translate(
+        openAiSetting({
+          useBatchFetch: false,
+          nobatchPrompt: "Translate {{text}}.",
+          streamRenderMode: "disabled",
+        })
+      )
+    ).rejects.toThrow("Insufficient credits");
+    expect(fetchData).not.toHaveBeenCalled();
+  });
+
+  test("handleDict does not resend after an invalid key", async () => {
+    const original = invalidKey();
+    fetchStream.mockReturnValueOnce(failingStream(original));
+
+    await expect(
+      handleDict({
+        text: "library",
+        from: "English",
+        to: "Traditional Chinese",
+        fromLang: "en",
+        toLang: "zh-TW",
+        apiSetting: openAiSetting(),
+        onStreamChunk: jest.fn(),
+      })
+    ).rejects.toBe(original);
+    expect(fetchData).not.toHaveBeenCalled();
+  });
+
+  test("handleSubtitle does not resend after an invalid key", async () => {
+    const original = invalidKey();
+    fetchStream.mockReturnValueOnce(failingStream(original));
+
+    await expect(
+      handleSubtitle({
+        events: [{ start: 0, end: 1000, text: "hello" }],
+        from: "en",
+        to: "zh-TW",
+        apiSetting: openAiSetting(),
+        onSubtitleChunk: jest.fn(),
+      })
+    ).rejects.toBe(original);
+    expect(fetchData).not.toHaveBeenCalled();
+  });
+});

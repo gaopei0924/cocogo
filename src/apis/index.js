@@ -16,6 +16,7 @@ import {
   URL_CACHE_CONTEXT,
   OPT_LANGS_TO_CODE,
   TRANS_CACHE_REVISIONS,
+  TRANS_CACHE_VERSION,
   defaultNobatchUserPrompt,
   defaultDictUserPrompt,
 } from "../config";
@@ -594,10 +595,9 @@ const translateWithApi = async ({
   }
 
   // REVIEW: 极其精妙的缓存 Key (cacheOpts) 构造。
-  // 特别是将项目的 REACT_APP_VERSION 版本号（仅前两位小版本）加入了缓存 key。
-  // 这可以确保用户在升级扩展插件后，旧版本的翻译缓存会被自动作废，防止旧的翻译 Prompt/规则影响新版效果。
+  // 鍵裡的版本固定為 TRANS_CACHE_VERSION（"2.2"）：升版不再讓譯文快取作廢、AI 服務重新計費。
+  // 提示詞或術語表改了由 promptSig 區分，個別引擎的請求改了由 TRANS_CACHE_REVISIONS 區分（見 config/api.js）。
   // 此外，如果当前是视频字幕翻译，还会缓存前 50 字符的上下文视频摘要信息，使上下文关联缓存更智能。
-  const [v1, v2] = process.env.REACT_APP_VERSION.split(".");
   const promptSig = await getPromptCacheSig(
     apiSetting,
     getTranslatePromptCacheScope(apiSetting),
@@ -608,7 +608,7 @@ const translateWithApi = async ({
     text,
     fromLang,
     toLang,
-    version: [v1, v2].join("."),
+    version: TRANS_CACHE_VERSION,
     promptSig,
     ...(TRANS_CACHE_REVISIONS[apiType] && {
       rev: TRANS_CACHE_REVISIONS[apiType],
@@ -860,7 +860,6 @@ export const apiDict = async ({
     throw new Error(`The target lang: ${toLang} not support`);
   }
 
-  const [v1, v2] = process.env.REACT_APP_VERSION.split(".");
   const effectiveDocInfo = docInfo || getDocInfo();
   // 缓存需要区分页面信息和选区段落，否则同一个词在不同语境下会错误复用释义。
   const contextSig = await getCacheDigest(
@@ -877,7 +876,7 @@ export const apiDict = async ({
     text,
     fromLang,
     toLang,
-    version: [v1, v2].join("."),
+    version: TRANS_CACHE_VERSION,
     promptSig: await getPromptCacheSig(apiSetting, PROMPT_CACHE_SCOPE_DICT),
     contextSig: contextSig.slice(0, 16),
   };

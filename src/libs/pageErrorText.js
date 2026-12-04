@@ -7,6 +7,7 @@
 
 import { newI18n } from "../config";
 import {
+  API_KEY_MESSAGE_RE,
   MISSING_API_KEY_ERROR,
   MODEL_UNAVAILABLE_ERROR,
   PROVIDER_MESSAGE_MAX_LENGTH,
@@ -75,9 +76,6 @@ const pickPlainMessage = (error) => {
   }
   return "";
 };
-
-// Gemini 等服務金鑰錯誤回 400，只能從服務商訊息認出來
-const API_KEY_MESSAGE_RE = /api[\s_-]?key/i;
 
 // 常見失敗的下一步：狀態碼對應一句白話說明，放在標題下面
 const httpHintKey = (status, providerMessage) => {

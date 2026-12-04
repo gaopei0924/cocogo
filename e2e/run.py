@@ -70,7 +70,7 @@ async def until(probe, timeout=12.0, interval=0.25):
 async def launch(playwright, opts, profile=None):
     """啟動 Chrome 並載入擴充功能，回傳 (context, service worker, 擴充功能 ID)。
 
-    profile 不給就用全新的設定檔；升級測試（upgrade.py）會指定同一個資料夾開兩次。
+    profile 不給就用全新的設定檔；升級測試（upgrade.py）把設定檔放在自己的暫存資料夾，結束時一起刪掉。
     """
     args = [
         f"--disable-extensions-except={opts.ext}",
@@ -375,8 +375,8 @@ async def scenario_rate_limit(playwright, opts):
     await asyncio.sleep(2.5)  # 留時間給可能的重試（不該有）
     log = mock("/__log")
     check(
-        "401 不會重試轟炸（每批最多串流與非串流各一次）",
-        all(i["retry"] for i in items) and len(log) <= 4,
+        "401 不會重試轟炸（每批只送一次串流請求，不再改用非串流重送）",
+        all(i["retry"] for i in items) and 1 <= len(log) <= 2,
         f"requests={len(log)}",
     )
     await env["context"].close()

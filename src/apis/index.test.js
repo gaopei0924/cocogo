@@ -577,6 +577,51 @@ describe("apiTranslate cache key settings", () => {
       `promptSig=${fakeDigest("plain").slice(0, 16)}`
     );
   });
+
+  // 升版不能讓讀過的頁面重新翻譯、重新計費：鍵裡的版本固定是 2.2.0 用的「2.2」，
+  // 2.2.0 存下的快取也繼續有效
+  describe("app version", () => {
+    const realVersion = process.env.REACT_APP_VERSION;
+
+    afterEach(() => {
+      process.env.REACT_APP_VERSION = realVersion;
+    });
+
+    test("a version bump keeps the translation cache key", async () => {
+      const keyAt = async (appVersion) => {
+        process.env.REACT_APP_VERSION = appVersion;
+        return (await translateWith({ model: "model-a" })).cacheUrl;
+      };
+
+      const at220 = await keyAt("2.2.0");
+      expect(at220).toContain("&version=2.2&");
+      expect(await keyAt("2.2.1")).toBe(at220);
+      expect(await keyAt("2.3.0")).toBe(at220);
+      expect(await keyAt("3.0.0")).toBe(at220);
+    });
+
+    test("a version bump keeps the AI dictionary cache key", async () => {
+      const keyAt = async (appVersion) => {
+        process.env.REACT_APP_VERSION = appVersion;
+        handleDict.mockResolvedValueOnce("## library");
+        await apiDict({
+          text: "library",
+          fromLang: "en",
+          toLang: "zh-TW",
+          apiSetting: {
+            ...getOpenAiApiSetting("batch prompt"),
+            dictPrompt: "dictionary prompt",
+          },
+          docInfo: { title: "Doc" },
+        });
+        return getHttpCachePolyfill.mock.calls.at(-1)[0];
+      };
+
+      const at220 = await keyAt("2.2.0");
+      expect(at220).toContain("&version=2.2&");
+      expect(await keyAt("2.3.0")).toBe(at220);
+    });
+  });
 });
 
 // 整頁翻譯每一段都要用提示詞簽章；http:// 網頁每算一次就是一趟背景頁往返，同一份設定只算一次

@@ -620,6 +620,15 @@ export const TRANS_CACHE_REVISIONS = {
   [OPT_TRANS_DEEPL]: 1,
 };
 
+/**
+ * 翻譯與 AI 詞典快取鍵裡的版本，2.2.1 起固定為 "2.2"。
+ * 上游放的是擴充功能的主、次版本號，每次升版（例如 2.2 → 2.3）讀過的頁面都要重新翻譯，
+ * AI 服務也要重新計費。會影響譯文的設定已經在鍵裡（服務、語言、提示詞簽章，以及上面各引擎的
+ * TRANS_CACHE_REVISIONS），要讓全部快取一起作廢時（例如快取內容的格式改了）才改這個值。
+ * 維持 "2.2"：2.2.0 已經存下的快取繼續有效，不會因為這次修改再作廢一次。
+ */
+export const TRANS_CACHE_VERSION = "2.2";
+
 export const defaultNobatchPrompt = `You are a professional literary translator. Produce natural, fluent, idiomatic translations that preserve the author's tone, register, and readability — never stiff or word-for-word. When translating to Chinese, output Traditional Chinese using Taiwan conventions and vocabulary (臺灣繁體中文用語).`;
 export const defaultNobatchUserPrompt = `# Context
 Title: ${INPUT_PLACE_TITLE}

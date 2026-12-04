@@ -1,6 +1,6 @@
 import { DEFAULT_FETCH_INTERVAL, DEFAULT_FETCH_LIMIT } from "../config";
 import { kissLog } from "./log";
-import { parseHttpError } from "./httpError";
+import { isQuotaExhausted, parseHttpError } from "./httpError";
 
 // 金鑰錯、權限不足、請求格式錯、模型不存在：再送幾次結果都一樣，只會多花錢、晚兩秒才看到錯誤
 // 402（Payment Required）：OpenRouter、DeepSeek 等餘額用完時回這個，儲值前重送幾次都一樣
@@ -21,17 +21,8 @@ const RATE_LIMIT_BASE_DELAY = 2000; // 沒有 Retry-After 時依序等 2、4、8
 const RATE_LIMIT_MIN_DELAY = 1000;
 const RATE_LIMIT_MAX_DELAY = 60000;
 
-// OpenAI（與照它格式回錯誤的相容服務）額度用完時也回 429，但等多久都不會恢復：
+// OpenAI（與照它格式回錯誤的相容服務）額度用完時也回 429，但等多久都不會恢復（isQuotaExhausted）：
 // 當成金鑰錯誤那類，不重試、也不讓整個請求池冷卻，錯誤才會馬上出現
-const QUOTA_EXHAUSTED_CODE = "insufficient_quota";
-
-const isQuotaExhausted = (detail) => {
-  const apiError = detail?.response?.error;
-  return (
-    apiError?.code === QUOTA_EXHAUSTED_CODE ||
-    apiError?.type === QUOTA_EXHAUSTED_CODE
-  );
-};
 
 // 重送幾次結果都一樣的 HTTP 錯誤
 const isHopelessHttpError = (detail) =>
