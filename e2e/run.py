@@ -846,10 +846,18 @@ async def scenario_paged_layout(playwright, opts):
     await asyncio.sleep(1.5)  # 再等一下，確認沒有繼續往後翻
     reader = await reader_state()
     state = (await chapter_state(reader["page"])) or {}
+    # 雙語對照時，這一頁的段落翻好會撐到下一頁，所以看再下一頁：沒有先翻的話，那裡是還沒翻的段落
+    ahead = (await chapter_state(reader["page"] + 2)) or {}
     check(
         "只翻目前這一頁附近的段落，不是整章一次送出",
         0 < state.get("translated", 0) < state.get("total", 0),
         {key: state.get(key) for key in ("translated", "total")},
+    )
+    # 閱讀器的章節照文件順序先翻後面差不多一個畫面（src/libs/readAhead.js）：翻過去不用再等
+    check(
+        "後面的段落也先翻好了（這一頁的譯文撐到下一頁之後，再下一頁也已經翻好）",
+        ahead.get("untranslatedHere") == 0,
+        {"再下一頁還沒翻的段落": ahead.get("untranslatedHere"), "第一段沒翻的": ahead.get("nextId")},
     )
     check("擴充功能沒有捲動章節文件", state.get("scroll") == [0, 0, 0, 0], state.get("scroll"))
     check(
@@ -859,13 +867,17 @@ async def scenario_paged_layout(playwright, opts):
          "重排": reader["relayouts"]},
     )
 
-    # 一頁一頁翻到閱讀器量到的最後一頁
+    # 一頁一頁翻到閱讀器量到的最後一頁；每次翻之前先看下一頁是不是已經翻好
     turned = 0
     stalled = None
+    not_ready = []
     for _ in range(4 * original_pages + 10):
         reader = await reader_state()
         if reader["page"] >= reader["pages"] - 1:
             break
+        upcoming = (await chapter_state(reader["page"] + 1)) or {}
+        if upcoming.get("untranslatedHere") != 0:
+            not_ready.append((reader["page"] + 1, upcoming.get("untranslatedHere")))
         await page.evaluate("(n) => window.gotoPage(n)", reader["page"] + 1)
         turned += 1
         await asyncio.sleep(0.3)
@@ -875,6 +887,11 @@ async def scenario_paged_layout(playwright, opts):
     reader = await reader_state()
     state = (await chapter_state(reader["page"])) or {}
     check("翻頁之後新出現的段落接著翻，每一頁都等得到", stalled is None, stalled)
+    check(
+        "每次翻頁之前，下一頁都已經先翻好（翻過去不用看原文等譯文）",
+        not not_ready,
+        {"翻頁": turned, "沒先翻好的頁（頁碼, 沒翻的段落數）": not_ready},
+    )
     check(
         "翻到閱讀器量到的最後一頁：每一段都翻到，最後一段落在量到的範圍內",
         state.get("translated") == state.get("total")

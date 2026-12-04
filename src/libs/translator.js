@@ -45,6 +45,7 @@ import { tryDetectLang } from "./detect";
 import { trustedTypesHelper } from "./trustedTypes";
 import { setElementHtml } from "./xmlDocument";
 import { createHostRelayout } from "./hostRelayout";
+import { pickReadAhead } from "./readAhead";
 import { injectJs, INJECTOR } from "../injectors";
 import { injectInternalCss } from "./injector";
 import { isExt } from "./client";
@@ -1137,7 +1138,10 @@ export class Translator {
     const flush = debounceLeading(() => {
       // 同一批段落的變動（切換僅顯示譯文、調整譯文位置、放上載入中的容器）只量一次版面
       this.#withViewportAnchor(
-        () => pending.forEach((node) => this.#performSyncNode(node)),
+        () => {
+          pending.forEach((node) => this.#performSyncNode(node));
+          this.#translateAhead();
+        },
         { batch: true }
       );
       pending.clear();
@@ -1157,6 +1161,32 @@ export class Translator {
       },
       { threshold: 0.01, rootMargin: `${rootMargin}px 0px ${rootMargin}px 0px` }
     );
+  }
+
+  // 閱讀器的章節 iframe（Kobo）：畫面上的段落處理完，照文件順序再先翻後面差不多一個畫面的段落，
+  // 翻到下一頁時譯文已經在了（為什麼不用 rootMargin、份量怎麼算，見 libs/readAhead.js）。
+  // 一般網頁不做：上下捲動的頁面靠 rootMargin 就會先翻好。
+  #translateAhead() {
+    if (!this.#hostRelayout || !this.#enabled) return;
+
+    const ahead = pickReadAhead({
+      visible: this.#viewNodes,
+      root: document,
+      isUnit: (el) => this.#observedNodes.has(el),
+      isDone: (el) => this.#processedNodes.has(el),
+      textLength: (el) => this.#originalTextLength(el),
+      skip: (el) => el.localName === this.#translationTagName,
+    });
+    ahead.forEach((node) => this.#processNode(node));
+  }
+
+  // 段落的原文字數：不算已經放進段落裡的譯文
+  #originalTextLength(node) {
+    let length = node.textContent?.length || 0;
+    node.querySelectorAll?.(this.#translationTagName).forEach((el) => {
+      length -= el.textContent?.length || 0;
+    });
+    return Math.max(0, length);
   }
 
   // 监控页面动态变化
