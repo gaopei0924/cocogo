@@ -24,7 +24,13 @@ import { resolveApiPromptSettings } from "../config/prompt";
 import { pickRuntimeRulePatch } from "./ruleSecurity";
 
 import { clearFetchPool } from "./pool";
-import { debounce, scheduleIdle, genEventName, parseAITerms } from "./utils";
+import {
+  debounce,
+  debounceLeading,
+  scheduleIdle,
+  genEventName,
+  parseAITerms,
+} from "./utils";
 import { escapeHTML } from "./html";
 import { apiTranslate } from "../apis";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "../apis/textFormat";
@@ -401,8 +407,13 @@ export class Translator {
   #rescanQueue = new Set(); // “脏容器”队列
   #isQueueProcessing = false; // 队列处理状态标志
 
+  // 進行中的視口錨點保護（見 #withViewportAnchor），巢狀呼叫共用這一份
+  #viewportAnchorScope = null;
+
   // 获取当前视口中的稳定锚点，用于 DOM 高度/结构发生改变（如插入译文）后保持滚动条位置，防止页面视觉闪烁或滚动位置发生偏移
   #captureViewportAnchor() {
+    // 閱讀器的章節 iframe 不能捲動（scrolling="no"），還原時也補償不了，不必花力氣量版面
+    if (this.#hostRelayout) return null;
     if (!document.elementFromPoint || !window.scrollBy) return null;
 
     // 测试视口中部的三个不同纵坐标点（50%, 33%, 66%），确保抓取到一个有效的可视 DOM 节点
@@ -467,14 +478,36 @@ export class Translator {
 
   // 包装执行 DOM 修改的回调函数，并在前后自动完成视口滚动稳定保护。
   // 寫入或移除譯文都經過這裡，所以也在這裡通知章節 iframe 的版面監看（見 libs/hostRelayout.js）；
-  // temporary 是懸停時暫時顯示原文這類馬上會還原的變動，不請閱讀器重排
-  #withViewportAnchor(callback, { temporary = false } = {}) {
-    const anchor = this.#captureViewportAnchor();
+  // temporary 是懸停時暫時顯示原文這類馬上會還原的變動，不請閱讀器重排。
+  // 可以巢狀呼叫：外層已在保護時只執行變動，由最外層量一次、還原一次、通知一次，
+  // 一次改很多段（清掉整頁譯文、切換僅顯示譯文）就不會每段都強迫瀏覽器重新排版。
+  // batch 給這類整批工作的外層用：等到裡面第一個變動之前才量，整批沒有變動就完全不量
+  #withViewportAnchor(callback, { temporary = false, batch = false } = {}) {
+    const outer = this.#viewportAnchorScope;
+    if (outer) {
+      if (!batch) {
+        if (!outer.captured) {
+          outer.captured = true;
+          outer.anchor = this.#captureViewportAnchor();
+        }
+        // 外層是暫時的變動也一樣：裡面有真正的變動，結束時就要請閱讀器重排
+        if (!temporary) outer.relayout = true;
+      }
+      return callback();
+    }
+
+    const scope = {
+      captured: !batch,
+      anchor: batch ? null : this.#captureViewportAnchor(),
+      relayout: !batch && !temporary,
+    };
+    this.#viewportAnchorScope = scope;
     try {
       return callback();
     } finally {
-      this.#restoreViewportAnchor(anchor);
-      if (!temporary) {
+      this.#viewportAnchorScope = null;
+      this.#restoreViewportAnchor(scope.anchor);
+      if (scope.relayout) {
         this.#hostRelayout?.schedule();
       }
     }
@@ -1098,9 +1131,15 @@ export class Translator {
     const { transInterval } = this.#setting;
     const rootMargin = this.#rootMargin;
 
+    // 第一批進入畫面的段落馬上處理（同一輪回呼的段落一起），
+    // 接著連續捲進來的段落再照 transInterval 合併
     const pending = new Set();
-    const flush = debounce(() => {
-      pending.forEach((node) => this.#performSyncNode(node));
+    const flush = debounceLeading(() => {
+      // 同一批段落的變動（切換僅顯示譯文、調整譯文位置、放上載入中的容器）只量一次版面
+      this.#withViewportAnchor(
+        () => pending.forEach((node) => this.#performSyncNode(node)),
+        { batch: true }
+      );
       pending.clear();
     }, transInterval);
 
@@ -1347,7 +1386,11 @@ export class Translator {
     if (!this.#isQueueProcessing) {
       this.#isQueueProcessing = true;
       scheduleIdle(() => {
-        this.#rescanQueue.forEach((t) => this.#rescanContainer(t));
+        // 這一批容器一起重掃：清掉舊譯文、放上載入中的容器只量一次版面
+        this.#withViewportAnchor(
+          () => this.#rescanQueue.forEach((t) => this.#rescanContainer(t)),
+          { batch: true }
+        );
         this.#rescanQueue.clear();
         this.#isQueueProcessing = false;
       }, 100);
@@ -2280,30 +2323,30 @@ export class Translator {
       // 再安全地写入 inner.innerHTML，这完全符合现代高 CSP 标准站点的规范，非常专业。
       const trustedHTML = trustedTypesHelper.createHTML(htmlString);
 
+      // 等回應的期間可能切換過「僅顯示譯文」，而切換只處理得到已經完成的譯文
+      // （見 #toggleTranslationOnly）。所以這裡看目前的規則，不用送出請求當時的 hideOrigin，
+      // 分隔用的 <br>／空白也對齊一次，否則這一段會停在舊的顯示方式
+      const hideNow = this.#rule.transOnly === "true";
+
+      // 寫入譯文、對齊分隔、收起原文都在同一次錨點保護裡，只量一次版面。
       // 不直接寫 inner.innerHTML：XML 文件（例如 XHTML 的電子書章節）的 innerHTML 走 XML 解析，
       // 譯文裡只要有 <br>、<img> 就會丟 SyntaxError，整段變成重試圖示（見 libs/xmlDocument.js）
       this.#withViewportAnchor(() => {
         setElementHtml(inner, trustedHTML);
         inner.removeAttribute("aria-busy");
-      });
 
-      // 等回應的期間可能切換過「僅顯示譯文」，而切換只處理得到已經完成的譯文
-      // （見 #toggleTranslationOnly）。所以這裡看目前的規則，不用送出請求當時的 hideOrigin，
-      // 分隔用的 <br>／空白也對齊一次，否則這一段會停在舊的顯示方式
-      const hideNow = this.#rule.transOnly === "true";
-      const separator = wrapper.querySelector(
-        `:scope > br, :scope > span.${Translator.KISS_CLASS.space}`
-      );
-      if (separator) separator.hidden = hideNow;
-      this.#translationNodes.set(wrapper, {
-        nodes,
-        isHide: hideNow,
-      });
-      if (hideNow) {
-        this.#withViewportAnchor(() => {
-          this.#removeNodes(nodes, wrapper);
+        const separator = wrapper.querySelector(
+          `:scope > br, :scope > span.${Translator.KISS_CLASS.space}`
+        );
+        if (separator) separator.hidden = hideNow;
+        this.#translationNodes.set(wrapper, {
+          nodes,
+          isHide: hideNow,
         });
-      }
+        if (hideNow) {
+          this.#removeNodes(nodes, wrapper);
+        }
+      });
 
       // 附加样式
       this.#appendCssText(hostNode, selectStyle, "selectStyle");
@@ -2861,22 +2904,35 @@ overflow-wrap: anywhere !important;`;
   }
 
   // 清理所有插入的译文dom
+  // 以下三個清理都是整批移除，共用一次錨點保護（見 #withViewportAnchor）
   #cleanupAllNodes() {
-    this.#rootNodes.forEach((root) => this.#cleanupAllTranslations(root));
+    this.#withViewportAnchor(
+      () =>
+        this.#rootNodes.forEach((root) => this.#cleanupAllTranslations(root)),
+      { batch: true }
+    );
   }
 
   // 清理节点下面所有译文dom
   #cleanupAllTranslations(root) {
-    root
-      .querySelectorAll(`.${Translator.KISS_CLASS.warpper}`)
-      .forEach((el) => this.#removeTranslationElement(el));
+    this.#withViewportAnchor(
+      () =>
+        root
+          .querySelectorAll(`.${Translator.KISS_CLASS.warpper}`)
+          .forEach((el) => this.#removeTranslationElement(el)),
+      { batch: true }
+    );
   }
 
   // 清理子节点译文dom
   #cleanupDirectTranslations(node) {
-    this.#findTranslationWrappers(node).forEach((el) => {
-      this.#removeTranslationElement(el);
-    });
+    this.#withViewportAnchor(
+      () =>
+        this.#findTranslationWrappers(node).forEach((el) => {
+          this.#removeTranslationElement(el);
+        }),
+      { batch: true }
+    );
   }
 
   #collectExistingTranslationNodes(wrapper) {

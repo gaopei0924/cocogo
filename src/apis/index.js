@@ -128,6 +128,20 @@ function getPromptCacheSettingFields(apiSetting, promptScope, glossary) {
   ];
 }
 
+// 提示詞簽章：同一份輸入記住雜湊的 Promise。整頁翻譯每一段都要算一次，
+// http:// 網頁沒有 Web Crypto，每次都得請背景頁代算（見 libs/cacheDigest.js）。
+// 最多記 PROMPT_SIG_MEMO_SIZE 份，滿了先丟最早記的；算失敗的不記，下次重算
+const PROMPT_SIG_MEMO_SIZE = 50;
+const promptSigMemo = new Map();
+
+/**
+ * 清掉記住的提示詞簽章（測試用：各測試換了雜湊的替身，不能沿用前一個測試算的結果）。
+ */
+export const clearPromptCacheSigMemo = () => promptSigMemo.clear();
+
+const digestPromptText = async (promptText) =>
+  (await getCacheDigest(promptText, PROMPT_CACHE_SALT)).slice(0, 16);
+
 async function getPromptCacheSig(apiSetting = {}, promptScope, glossary) {
   const promptText = [
     promptScope,
@@ -135,7 +149,20 @@ async function getPromptCacheSig(apiSetting = {}, promptScope, glossary) {
     ...getPromptCacheSettingFields(apiSetting, promptScope, glossary),
   ].join("\n");
 
-  return (await getCacheDigest(promptText, PROMPT_CACHE_SALT)).slice(0, 16);
+  let sig = promptSigMemo.get(promptText);
+  if (!sig) {
+    sig = digestPromptText(promptText);
+    if (promptSigMemo.size >= PROMPT_SIG_MEMO_SIZE) {
+      promptSigMemo.delete(promptSigMemo.keys().next().value);
+    }
+    promptSigMemo.set(promptText, sig);
+    sig.catch(() => {
+      if (promptSigMemo.get(promptText) === sig) {
+        promptSigMemo.delete(promptText);
+      }
+    });
+  }
+  return sig;
 }
 
 /**

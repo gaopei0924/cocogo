@@ -472,6 +472,52 @@ describe("TranslatorManager SPA lifecycle", () => {
     );
   });
 
+  describe("answering a rule query from the extension", () => {
+    const SECRET_SETTING = { transApis: [{ key: "sk-test-top-frame-secret" }] };
+    const RULE = {
+      transOpen: "true",
+      transOnly: "false",
+      apiSlug: "openai",
+      selector: "p",
+    };
+
+    const ask = (message) => {
+      const manager = createManager({ rule: RULE, setting: SECRET_SETTING });
+      manager.start();
+      const runtimeHandler =
+        browser.runtime.onMessage.addListener.mock.calls[0][0];
+      const sendResponse = jest.fn();
+      const keepOpen = runtimeHandler(message, {}, sendResponse);
+      expect(keepOpen).toBe(true);
+      expect(sendResponse).toHaveBeenCalledTimes(1);
+      return sendResponse.mock.calls[0][0];
+    };
+
+    // 背景頁替新的子 frame 問頂層開關，只用得到這兩個欄位，不必每次都傳整份設定
+    test("a state-only query gets just the two on/off flags", () => {
+      const reply = ask({ action: "trans-getrule", args: { stateOnly: true } });
+
+      expect(reply).toEqual({
+        rule: { transOpen: "true", transOnly: "false" },
+      });
+      expect(JSON.stringify(reply)).not.toContain("sk-test");
+    });
+
+    // Popup 要顯示整份規則與設定
+    test("a plain query still gets the full rule and setting", () => {
+      const reply = ask({ action: "trans-getrule" });
+
+      expect(reply.rule).toEqual(expect.objectContaining(RULE));
+      expect(reply.setting).toEqual(expect.objectContaining(SECRET_SETTING));
+    });
+
+    test("stateOnly does not trim the reply to other actions", () => {
+      const reply = ask({ action: "trans-toggle", args: { stateOnly: true } });
+
+      expect(reply.setting).toEqual(expect.objectContaining(SECRET_SETTING));
+    });
+  });
+
   test("frame-relayed actions are applied by iframes as background commands", () => {
     const { sendBgMsg } = require("./msg");
     const manager = createManager({ isIframe: true });

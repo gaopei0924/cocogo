@@ -233,6 +233,59 @@ const mergeRules = (baseRule, overrideRule) => {
 };
 
 /**
+ * 執行讀取並把結果或錯誤收成物件，回傳的 Promise 不會 reject（同步丟出的錯誤也收起來）。
+ * @param {Function} read
+ * @returns {Promise<{ok: true, value: *}|{ok: false, error: *}>}
+ */
+const settle = async (read) => {
+  try {
+    return { ok: true, value: await read() };
+  } catch (error) {
+    return { ok: false, error };
+  }
+};
+
+/**
+ * 取出 settle 收起來的結果；讀取失敗時在這裡才丟出原本的錯誤。
+ * @param {{ok: boolean, value?: *, error?: *}} result
+ * @returns {*}
+ */
+const unwrapSettled = (result) => {
+  if (!result.ok) {
+    throw result.error;
+  }
+  return result.value;
+};
+
+/**
+ * 同時開始讀選中訂閱的規則與它的停用清單（兩者都只看訂閱網址，彼此不相依）。
+ * 回傳的 Promise 不會 reject：每一項的結果或錯誤都收起來，交給 matchRule 照原本的先後順序取用與記錄。
+ * @param {Array<Object>} subrulesList 設定中的訂閱清單
+ * @returns {Promise<{selected: {ok: boolean, value?: string, error?: *}, subRules?: Object, disabled?: Object}>}
+ */
+const readSelectedSubRules = async (subrulesList) => {
+  // 同步找出選中的訂閱，下面兩個讀取才會和個人規則在同一輪開始
+  let selected;
+  try {
+    selected = {
+      ok: true,
+      value: subrulesList.find((item) => item.selected)?.url,
+    };
+  } catch (error) {
+    selected = { ok: false, error };
+  }
+  if (!selected.ok || !selected.value) {
+    return { selected };
+  }
+  const url = selected.value;
+  const [subRules, disabled] = await Promise.all([
+    settle(() => loadOrFetchSubRules(url)),
+    settle(() => getDisabledSubRules(url)),
+  ]);
+  return { selected, subRules, disabled };
+};
+
+/**
  * 根据href匹配规则
  * 合并匹配到的个人规则、订阅规则、全局规则
  * 优先级：个人规则 > 订阅规则 > 全局规则
@@ -241,8 +294,13 @@ const mergeRules = (baseRule, overrideRule) => {
  * @returns
  */
 export const matchRule = async (href, { injectRules, subrulesList }) => {
-  // 获取个人规则
-  const personalRules = await getRulesWithDefault();
+  // 個人規則、訂閱規則與停用清單彼此不相依，同時開始讀，不必一個等一個。
+  // 訂閱這兩項的結果先收著（見 readSelectedSubRules），下面照原本的順序取用：
+  // 優先順序、錯誤記錄與退回全域規則的方式都不變。個人規則讀不到時照舊整個丟出錯誤
+  const [personalRules, subRead] = await Promise.all([
+    getRulesWithDefault(),
+    injectRules ? readSelectedSubRules(subrulesList) : null,
+  ]);
 
   // 获取全局规则
   const globalRule = {
@@ -257,9 +315,9 @@ export const matchRule = async (href, { injectRules, subrulesList }) => {
   let matchedSubRule = null;
   if (injectRules) {
     try {
-      const selectedSub = subrulesList.find((item) => item.selected);
-      if (selectedSub?.url) {
-        const subRules = await loadOrFetchSubRules(selectedSub.url);
+      const selectedUrl = unwrapSettled(subRead.selected);
+      if (selectedUrl) {
+        const subRules = unwrapSettled(subRead.subRules);
         // 🔒 安全邊界：遠端訂閱規則一律剝除可執行腳本欄位。
         //    這些欄位以前會被 Sval 直譯器執行（transStartHook / transEndHook / injectJs），
         //    等同讓訂閱來源的持有者在使用者造訪的任何網頁執行任意 JS。
@@ -268,7 +326,7 @@ export const matchRule = async (href, { injectRules, subrulesList }) => {
         matchedSubRule = sanitizeRemoteRule(findMatchingRule(subRules, href));
         // If the matched subscribed rule is disabled by user for this source, ignore it
         try {
-          const disabled = await getDisabledSubRules(selectedSub.url);
+          const disabled = unwrapSettled(subRead.disabled);
           if (matchedSubRule && disabled.includes(matchedSubRule.pattern)) {
             matchedSubRule = null;
           }

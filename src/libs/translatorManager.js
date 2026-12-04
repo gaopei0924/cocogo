@@ -597,12 +597,30 @@ export default class TranslatorManager {
     }
 
     const result = this.#processActions(message, true);
-    const response = result || {
-      rule: this._translator?.rule || this.#rule,
-      setting: this._translator?.setting || this.#setting,
-    };
+    const response = result || this.#ruleReply(message);
     sendResponse(response);
     return true;
+  }
+
+  /**
+   * 回覆背景頁或 Popup 目前的規則與設定。
+   * 背景頁替新的子 frame 問頂層開關時（MSG_TRANS_GETRULE 帶 args.stateOnly，見 background.js 的
+   * queryTopFrameStateForSender）只用得到 transOpen 與 transOnly，就只回這兩個，
+   * 不必每個 iframe 啟動都把整份設定（約 30 KB）序列化傳過去。Popup 等其他呼叫端照舊拿完整內容。
+   * @param {{action?: string, args?: {stateOnly?: boolean}}} message
+   * @returns {{rule: Object, setting?: Object}}
+   */
+  #ruleReply(message) {
+    const rule = this._translator?.rule || this.#rule;
+    if (
+      message?.action === MSG_TRANS_GETRULE &&
+      message.args?.stateOnly === true
+    ) {
+      return {
+        rule: { transOpen: rule?.transOpen, transOnly: rule?.transOnly },
+      };
+    }
+    return { rule, setting: this._translator?.setting || this.#setting };
   }
 
   /**

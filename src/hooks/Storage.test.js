@@ -37,7 +37,9 @@ jest.mock("../libs/log", () => ({
   kissLog: jest.fn(),
 }));
 
-function createHookHost() {
+// 不給 defaultVal 時每次 render 都傳入新的預設值物件（載入 effect 會重跑）；
+// 給的話整個測試共用同一個物件，和正式程式用模組常數當預設值一樣
+function createHookHost(defaultVal) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -46,7 +48,11 @@ function createHookHost() {
   function TestComponent() {
     Object.assign(
       hookResult,
-      useStorage("local-setting", { local: true }, "kiss-setting_v2.json")
+      useStorage(
+        "local-setting",
+        defaultVal ?? { local: true },
+        "kiss-setting_v2.json"
+      )
     );
     return null;
   }
@@ -224,6 +230,105 @@ describe("useStorage remote sync", () => {
     await flushEffects();
 
     expect(storage.setObj).not.toHaveBeenCalled();
+
+    host.unmount();
+  });
+});
+
+// 設定約 30 KB，每個 frame、Popup、設定頁都會載入；剛讀到的值不必寫回，設定頁也不必排程同步
+describe("useStorage does not write back what it just loaded", () => {
+  const DEFAULT = { local: true, isDefault: true };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+    globalThis.__KISS_CONTEXT__ = "options";
+    storage.getObj.mockResolvedValue({ stored: true });
+    storage.setObj.mockResolvedValue(undefined);
+    storage.del.mockResolvedValue(undefined);
+    syncDataPolyfill.mockResolvedValue(undefined);
+    isOptions.mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    delete globalThis.__KISS_CONTEXT__;
+    jest.useRealTimers();
+  });
+
+  const loadAndWait = async (host) => {
+    host.render();
+    await waitForLoaded(host.hookResult);
+    await flushEffects();
+    expect(host.hookResult.isLoading).toBe(false);
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    await flushEffects();
+  };
+
+  test("a stored value is neither written back nor synced after loading", async () => {
+    const host = createHookHost(DEFAULT);
+    await loadAndWait(host);
+
+    expect(host.hookResult.data).toEqual({ stored: true });
+    expect(storage.setObj).not.toHaveBeenCalled();
+    expect(syncDataPolyfill).not.toHaveBeenCalled();
+
+    host.unmount();
+  });
+
+  test("the default is written once when nothing is stored, and not synced", async () => {
+    storage.getObj.mockResolvedValue(null);
+    const host = createHookHost(DEFAULT);
+    await loadAndWait(host);
+
+    expect(storage.setObj).toHaveBeenCalledTimes(1);
+    expect(storage.setObj).toHaveBeenCalledWith("local-setting", DEFAULT);
+    expect(syncDataPolyfill).not.toHaveBeenCalled();
+
+    host.unmount();
+  });
+
+  test("an update() migration right after loading is still saved and synced", async () => {
+    const host = createHookHost(DEFAULT);
+    await loadAndWait(host);
+
+    await act(async () => {
+      host.hookResult.update({ migrated: true });
+    });
+    await flushEffects();
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    await flushEffects();
+
+    const migrated = { stored: true, migrated: true };
+    expect(storage.setObj).toHaveBeenCalledTimes(1);
+    expect(storage.setObj).toHaveBeenCalledWith("local-setting", migrated);
+    expect(syncDataPolyfill).toHaveBeenCalledWith(
+      "kiss-setting_v2.json",
+      migrated
+    );
+
+    host.unmount();
+  });
+
+  test("switching back to the loaded object after a change is saved again", async () => {
+    const host = createHookHost(DEFAULT);
+    await loadAndWait(host);
+    const loaded = host.hookResult.data;
+
+    await act(async () => {
+      host.hookResult.save({ changed: true });
+    });
+    await flushEffects();
+    await act(async () => {
+      host.hookResult.save(loaded);
+    });
+    await flushEffects();
+
+    expect(storage.setObj).toHaveBeenCalledTimes(2);
+    expect(storage.setObj).toHaveBeenLastCalledWith("local-setting", loaded);
 
     host.unmount();
   });

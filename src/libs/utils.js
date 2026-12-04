@@ -105,6 +105,58 @@ export const debounce = (func, delay = 200) => {
 };
 
 /**
+ * 先跑一次的防抖：閒置時第一次呼叫，等這一輪事件跑完（microtask）就執行，
+ * 同一輪裡的其他呼叫會一起處理；之後 delay 毫秒內的呼叫再合併成最後一次。
+ * 用在「一批東西進來就處理」的地方，例如網頁捲動時進入畫面的段落：
+ * 第一批不必先空等 delay，連續進來的仍然合併處理。
+ * @param {Function} func 要执行的函数（不帶參數）
+ * @param {number} delay 合併後續呼叫的時間（毫秒）
+ * @returns {Function} 包装后的函数，带 cancel 方法
+ */
+export const debounceLeading = (func, delay = 200) => {
+  let timer = null;
+  let leadingQueued = false;
+  let trailingPending = false;
+  let cancelled = false;
+
+  const arm = () => {
+    timer && clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      if (trailingPending) {
+        trailingPending = false;
+        func();
+      }
+    }, delay);
+  };
+
+  const debouncedFunc = () => {
+    cancelled = false;
+    if (!timer && !leadingQueued) {
+      leadingQueued = true;
+      Promise.resolve().then(() => {
+        leadingQueued = false;
+        if (!cancelled) {
+          func();
+        }
+      });
+    } else if (!leadingQueued) {
+      trailingPending = true;
+    }
+    arm();
+  };
+
+  debouncedFunc.cancel = () => {
+    cancelled = true;
+    trailingPending = false;
+    timer && clearTimeout(timer);
+    timer = null;
+  };
+
+  return debouncedFunc;
+};
+
+/**
  * 函数节流（Throttle）
  * @param {Function} func 要执行的函数
  * @param {number} delay 节流周期时间（毫秒）

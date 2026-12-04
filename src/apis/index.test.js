@@ -63,6 +63,7 @@ import {
   apiSubtitle,
   apiSummarizeContext,
   apiTranslate,
+  clearPromptCacheSigMemo,
 } from "./index";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "./textFormat";
 import {
@@ -83,6 +84,11 @@ import {
   OPT_TRANS_DEEPL,
   OPT_TRANS_OPENAI,
 } from "../config";
+
+// 提示詞簽章會記住雜湊結果；各測試換了雜湊的替身，每個測試都從頭算
+beforeEach(() => {
+  clearPromptCacheSigMemo();
+});
 
 const getOpenAiApiSetting = (systemPrompt) => ({
   ...DEFAULT_API_LIST.find((api) => api.apiType === OPT_TRANS_OPENAI),
@@ -325,6 +331,8 @@ describe("apiTranslate prompt queue isolation", () => {
       },
       useCache: false,
     });
+    // 簽章會記住；清掉才看得到第二次送去雜湊的內容
+    clearPromptCacheSigMemo();
     await apiTranslate({
       text: "world",
       fromLang: "en",
@@ -356,6 +364,8 @@ describe("apiTranslate prompt queue isolation", () => {
       },
       useCache: false,
     });
+    // 簽章會記住；清掉才看得到第二次送去雜湊的內容
+    clearPromptCacheSigMemo();
     await apiTranslate({
       text: "world",
       fromLang: "en",
@@ -566,6 +576,84 @@ describe("apiTranslate cache key settings", () => {
     expect(getHttpCachePolyfill.mock.calls[0][0]).toContain(
       `promptSig=${fakeDigest("plain").slice(0, 16)}`
     );
+  });
+});
+
+// 整頁翻譯每一段都要用提示詞簽章；http:// 網頁每算一次就是一趟背景頁往返，同一份設定只算一次
+describe("apiTranslate prompt signature memo", () => {
+  const { createHash } = require("crypto");
+  const fakeDigest = (text) => createHash("sha256").update(text).digest("hex");
+
+  beforeEach(() => {
+    mockGetCacheDigest.mockImplementation(async (text) => fakeDigest(text));
+    getBatchQueue.mockImplementation(() => ({
+      addTask: jest.fn().mockResolvedValue(["譯文", ""]),
+    }));
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const translate = (systemPrompt, glossary, text = "hello") =>
+    apiTranslate({
+      text,
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: getOpenAiApiSetting(systemPrompt),
+      glossary,
+      useCache: false,
+    });
+  const queueKeys = () => getBatchQueue.mock.calls.map(([key]) => key);
+
+  test("the same settings are hashed once for every paragraph", async () => {
+    await translate("prompt A", undefined, "first paragraph");
+    await translate("prompt A", undefined, "second paragraph");
+    await Promise.all([
+      translate("prompt A", undefined, "third paragraph"),
+      translate("prompt A", undefined, "fourth paragraph"),
+    ]);
+
+    expect(mockGetCacheDigest).toHaveBeenCalledTimes(1);
+    expect(new Set(queueKeys()).size).toBe(1);
+  });
+
+  test("a different prompt or glossary still gives a new signature", async () => {
+    await translate("prompt A");
+    await translate("prompt B");
+    await translate("prompt A", { Frodo: "佛羅多" });
+    await translate("prompt A", { Frodo: "福多" });
+    await translate("prompt A");
+
+    expect(mockGetCacheDigest).toHaveBeenCalledTimes(4);
+    const [a, b, glossaryA, glossaryB, againA] = queueKeys();
+    expect(new Set([a, b, glossaryA, glossaryB]).size).toBe(4);
+    expect(againA).toBe(a);
+  });
+
+  test("a failed hash is not remembered", async () => {
+    mockGetCacheDigest.mockRejectedValueOnce(new Error("digest failed"));
+
+    await expect(translate("prompt A")).rejects.toThrow("digest failed");
+    await translate("prompt A");
+
+    expect(mockGetCacheDigest).toHaveBeenCalledTimes(2);
+    expect(queueKeys()[0]).toContain(
+      fakeDigest(mockGetCacheDigest.mock.calls[1][0]).slice(0, 16)
+    );
+  });
+
+  test("keeps at most 50 signatures and drops the oldest first", async () => {
+    for (let i = 0; i <= 50; i += 1) {
+      await translate(`prompt ${i}`);
+    }
+    expect(mockGetCacheDigest).toHaveBeenCalledTimes(51);
+
+    await translate("prompt 50");
+    expect(mockGetCacheDigest).toHaveBeenCalledTimes(51);
+
+    await translate("prompt 0");
+    expect(mockGetCacheDigest).toHaveBeenCalledTimes(52);
   });
 });
 

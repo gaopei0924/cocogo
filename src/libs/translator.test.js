@@ -26,6 +26,8 @@ const { Translator } = require("./translator");
 
 const flushAsync = async () => {
   jest.runOnlyPendingTimers();
+  // 進入畫面的第一批段落在 microtask 裡處理（debounceLeading），多等一輪
+  await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
 };

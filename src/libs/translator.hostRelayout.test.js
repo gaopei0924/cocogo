@@ -195,4 +195,24 @@ describe("Translator notifies the chapter layout watcher", () => {
 
     expect(mockStop).toHaveBeenCalledTimes(1);
   });
+
+  // 章節 iframe 不能捲動，量了視口錨點也補償不了，每段都量只是白白強迫重新排版
+  test("章節 iframe 不量視口錨點，照樣通知版面監看", async () => {
+    const anchor = document.createElement("div");
+    anchor.getBoundingClientRect = () => ({ top: 10, width: 100, height: 20 });
+    document.body.prepend(anchor);
+    document.elementFromPoint = jest.fn(() => anchor);
+    try {
+      const translator = await translateOnce();
+      translator.toggleTransOnly();
+      await flushAsync();
+      translator.disable();
+
+      expect(document.querySelector("cocogo-t")).toBeNull();
+      expect(mockSchedule).toHaveBeenCalled();
+      expect(document.elementFromPoint).not.toHaveBeenCalled();
+    } finally {
+      delete document.elementFromPoint;
+    }
+  });
 });

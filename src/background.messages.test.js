@@ -465,15 +465,26 @@ describe("a new iframe asks for the top frame's on/off state", () => {
     browser.tabs.sendMessage.mockResolvedValue(TOP_REPLY);
   });
 
-  test("asks frame 0 of the sender's tab for its rule", async () => {
+  // 只要兩個開關，請頂層別把整份設定（約 30 KB）傳過來
+  test("asks frame 0 of the sender's tab for just its on/off flags", async () => {
     await dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME);
 
     expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(1);
     expect(browser.tabs.sendMessage).toHaveBeenCalledWith(
       7,
-      { action: MSG_TRANS_GETRULE },
+      { action: MSG_TRANS_GETRULE, args: { stateOnly: true } },
       { frameId: 0 }
     );
+  });
+
+  test("works with the slim reply that carries only the two flags", async () => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { transOpen: "true", transOnly: "false" },
+    });
+
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME)
+    ).resolves.toEqual({ transOpen: "true", transOnly: "false" });
   });
 
   test("🔒 returns only the on/off flag, never the settings with keys", async () => {

@@ -11,11 +11,16 @@ import {
  *
  * @param {Function} taskFn - 执行批处理翻译的函数
  * @param {object} options - 批处理配置项
- * @param {number} [options.batchInterval] - 触发批处理的最大延迟等待时间（毫秒）
+ * @param {number} [options.batchInterval] - 触发批处理的最大延迟等待时间（毫秒）。
+ *   一波任務停止進來超過 QUIET_INTERVAL 毫秒就先送出，不必等滿這段時間。
  * @param {number} [options.batchSize] - 触发批处理的最大任务条数上限
  * @param {number} [options.batchLength] - 整个批次中所有文本内容的最大字符长度上限，防止超长报错
  * @returns {object} 返回具有 addTask 和 destroy 方法的实例对象
  */
+// 同一波段落（整頁翻譯的一次捲動、劃詞翻譯的一段文字）通常在幾毫秒內陸續進佇列，
+// 安靜超過這段時間就當作這一波到齊，先送出；batchInterval 只當作最長等待時間。
+export const QUIET_INTERVAL = 50;
+
 const BatchQueue = (
   taskFn,
   {
@@ -28,6 +33,8 @@ const BatchQueue = (
   let isProcessing = false; // 当前队列是否正在处理中
   let timer = null; // 用于延迟处理任务的定时器
   let destroyed = false; // 銷毀後不再接收或處理任務（移植上游 9afcf27）
+  const maxWait = Math.max(0, Number(batchInterval) || 0);
+  const quietWait = Math.min(QUIET_INTERVAL, maxWait);
 
   /**
    * 处理当前队列中的任务
@@ -164,12 +171,20 @@ const BatchQueue = (
   };
 
   /**
-   * 安排下一次队列的延迟防抖执行
+   * 安排下一次队列的延迟防抖执行：
+   * 新任務進來就重新等 quietWait；但從最早那筆任務算起，最多只等 maxWait。
+   * 上一批送出期間累積的任務通常已等超過 maxWait，批次結束後會立刻接著送。
    */
   const scheduleProcessing = () => {
-    if (!destroyed && !isProcessing && !timer && queue.length > 0) {
-      timer = setTimeout(processQueue, batchInterval);
+    if (destroyed || isProcessing || queue.length === 0) {
+      return;
     }
+    if (timer) {
+      clearTimeout(timer);
+    }
+    const waited = Date.now() - queue[0].addedAt;
+    const delay = Math.max(0, Math.min(quietWait, maxWait - waited));
+    timer = setTimeout(processQueue, delay);
   };
 
   /**
@@ -185,7 +200,7 @@ const BatchQueue = (
     }
     return new Promise((resolve, reject) => {
       const payload = data;
-      queue.push({ payload, resolve, reject, args });
+      queue.push({ payload, resolve, reject, args, addedAt: Date.now() });
 
       // 如果当前积压的任务量已达批处理阈值，则立即开始处理
       if (queue.length >= batchSize) {

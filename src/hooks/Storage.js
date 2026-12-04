@@ -52,6 +52,10 @@ export function useStorage(key, defaultVal = null, syncKey = "") {
   const [isLoading, setIsLoading] = useState(true);
   const [data, setData] = useState(defaultVal);
   const skipRemoteSyncValueRef = useRef();
+  // 剛從儲存讀到（或剛寫入的預設值）的物件，包成 { value }。資料還是這個物件時，寫盤 effect
+  // 不寫回、也不排程雲端同步：設定約 30 KB，每個 frame、Popup、設定頁載入時都會讀一次。
+  // 存檔與 update() 的遷移都會產生新物件，照常寫入與同步
+  const loadedValueRef = useRef();
 
   // 首次挂载时从本地存储异步加载初始数据
   useEffect(() => {
@@ -63,7 +67,9 @@ export function useStorage(key, defaultVal = null, syncKey = "") {
         if (storedVal === undefined || storedVal === null) {
           // 如果存储中没有该值，写入初始默认值
           await storage.setObj(key, defaultVal);
+          loadedValueRef.current = { value: defaultVal };
         } else if (isMounted) {
+          loadedValueRef.current = { value: storedVal };
           setData(storedVal);
         }
       } catch (err) {
@@ -106,6 +112,16 @@ export function useStorage(key, defaultVal = null, syncKey = "") {
     if (data === null) {
       return;
     }
+
+    // 還是剛載入的那個物件：儲存裡本來就是它，不必再寫一次或同步
+    if (
+      loadedValueRef.current &&
+      Object.is(loadedValueRef.current.value, data)
+    ) {
+      return;
+    }
+    // 改過一次就不再比對：之後就算又換回原本那個物件，也要照常寫入
+    loadedValueRef.current = undefined;
 
     storage.setObj(key, data).catch((err) => {
       kissLog(`storage save error for key: ${key}`, err);

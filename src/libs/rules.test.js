@@ -3,6 +3,7 @@ import { getDisabledSubRules, getRulesWithDefault, setRules } from "./storage";
 import { loadOrFetchSubRules } from "./subRules";
 import { trySyncRules } from "./sync";
 import { trySyncRulesPolyfill } from "./syncPolyfill";
+import { kissLog } from "./log";
 
 jest.mock("./storage", () => ({
   getRulesWithDefault: jest.fn(),
@@ -255,6 +256,144 @@ describe("remote rule sanitisation", () => {
     });
 
     expect(rule.transStartHook).toBe("");
+  });
+});
+
+// 每個頁面（每個 frame）啟動都要比對規則：三個讀取同時開始，結果、優先順序與錯誤處理照舊
+describe("matchRule reads personal rules, subscription rules and the disabled list together", () => {
+  const HREF = "https://example.com/post";
+  const SUB_URL = "https://rules.example/main.json";
+  const SUBS = [{ url: SUB_URL, selected: true }];
+  const PERSONAL = [
+    { pattern: "example.com", selector: "article" },
+    { pattern: "*", selector: "p", toLang: "ja" },
+  ];
+  const SUB_RULES = [
+    { pattern: "example.com", selector: ".sub", transOnly: "true" },
+  ];
+
+  const deferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getRulesWithDefault.mockResolvedValue(PERSONAL);
+    loadOrFetchSubRules.mockResolvedValue(SUB_RULES);
+    getDisabledSubRules.mockResolvedValue([]);
+  });
+
+  test("starts all three reads before any of them finishes; precedence is unchanged", async () => {
+    const personal = deferred();
+    const sub = deferred();
+    const disabled = deferred();
+    getRulesWithDefault.mockReturnValue(personal.promise);
+    loadOrFetchSubRules.mockReturnValue(sub.promise);
+    getDisabledSubRules.mockReturnValue(disabled.promise);
+
+    const pending = matchRule(HREF, { injectRules: true, subrulesList: SUBS });
+
+    expect(getRulesWithDefault).toHaveBeenCalledTimes(1);
+    expect(loadOrFetchSubRules).toHaveBeenCalledWith(SUB_URL);
+    expect(getDisabledSubRules).toHaveBeenCalledWith(SUB_URL);
+
+    // 倒過來的順序回來，結果仍是個人規則 > 訂閱規則 > 全域規則
+    disabled.resolve([]);
+    sub.resolve(SUB_RULES);
+    personal.resolve(PERSONAL);
+    const rule = await pending;
+
+    expect(rule.pattern).toBe("example.com");
+    expect(rule.selector).toBe("article");
+    expect(rule.transOnly).toBe("true");
+    expect(rule.toLang).toBe("ja");
+  });
+
+  test("a subscription rule on the disabled list is still ignored", async () => {
+    getDisabledSubRules.mockResolvedValue(["example.com"]);
+
+    const rule = await matchRule(HREF, {
+      injectRules: true,
+      subrulesList: SUBS,
+    });
+
+    expect(rule.selector).toBe("article");
+    expect(rule.transOnly).not.toBe("true");
+  });
+
+  test("a failed subscription read is logged once and falls back; a failed disabled list is then not logged", async () => {
+    const err = new Error("subscription unavailable");
+    loadOrFetchSubRules.mockRejectedValue(err);
+    getDisabledSubRules.mockRejectedValue(new Error("disabled list broken"));
+    getRulesWithDefault.mockResolvedValue([{ pattern: "*", selector: "p" }]);
+
+    const rule = await matchRule(HREF, {
+      injectRules: true,
+      subrulesList: SUBS,
+    });
+
+    expect(rule.pattern).toBe("*");
+    expect(rule.selector).toBe("p");
+    expect(kissLog).toHaveBeenCalledTimes(1);
+    expect(kissLog).toHaveBeenCalledWith("load injectRules", err);
+  });
+
+  test("a failed disabled list is logged and the matched subscription rule is kept", async () => {
+    const err = new Error("disabled list broken");
+    getDisabledSubRules.mockRejectedValue(err);
+    getRulesWithDefault.mockResolvedValue([{ pattern: "*", selector: "p" }]);
+
+    const rule = await matchRule(HREF, {
+      injectRules: true,
+      subrulesList: SUBS,
+    });
+
+    expect(rule.selector).toBe(".sub");
+    expect(kissLog).toHaveBeenCalledTimes(1);
+    expect(kissLog).toHaveBeenCalledWith("getDisabledSubRules", err);
+  });
+
+  test("a broken subscription list is logged and reads nothing remote", async () => {
+    const rule = await matchRule(HREF, {
+      injectRules: true,
+      subrulesList: undefined,
+    });
+
+    expect(rule.selector).toBe("article");
+    expect(loadOrFetchSubRules).not.toHaveBeenCalled();
+    expect(getDisabledSubRules).not.toHaveBeenCalled();
+    expect(kissLog).toHaveBeenCalledTimes(1);
+    expect(kissLog.mock.calls[0][0]).toBe("load injectRules");
+  });
+
+  test("subscriptions are not read at all when they are turned off", async () => {
+    const rule = await matchRule(HREF, {
+      injectRules: false,
+      subrulesList: SUBS,
+    });
+
+    expect(rule.selector).toBe("article");
+    expect(loadOrFetchSubRules).not.toHaveBeenCalled();
+    expect(getDisabledSubRules).not.toHaveBeenCalled();
+  });
+
+  test("a failed personal rules read still rejects, without logging the subscription", async () => {
+    const err = new Error("storage unavailable");
+    getRulesWithDefault.mockRejectedValue(err);
+    loadOrFetchSubRules.mockRejectedValue(
+      new Error("subscription unavailable")
+    );
+
+    await expect(
+      matchRule(HREF, { injectRules: true, subrulesList: SUBS })
+    ).rejects.toBe(err);
+    expect(kissLog).not.toHaveBeenCalled();
   });
 });
 

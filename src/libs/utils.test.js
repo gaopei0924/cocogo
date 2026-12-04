@@ -1,4 +1,5 @@
 import {
+  debounceLeading,
   extractJson,
   isMatch,
   limitFloat,
@@ -183,5 +184,71 @@ describe("truncateWords", () => {
   test("不是字串時回傳空字串", () => {
     expect(truncateWords(null)).toBe("");
     expect(truncateWords(123)).toBe("");
+  });
+});
+
+describe("debounceLeading", () => {
+  const flushMicrotasks = () => Promise.resolve();
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test("the first call runs right after the current event, without waiting", async () => {
+    const fn = jest.fn();
+    const run = debounceLeading(fn, 100);
+
+    run();
+    run(); // 同一輪的呼叫一起處理
+    expect(fn).not.toHaveBeenCalled();
+    await flushMicrotasks();
+    expect(fn).toHaveBeenCalledTimes(1);
+
+    jest.advanceTimersByTime(100);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  test("calls that keep coming are merged into one trailing run", async () => {
+    const fn = jest.fn();
+    const run = debounceLeading(fn, 100);
+
+    run();
+    await flushMicrotasks();
+    for (let i = 0; i < 5; i += 1) {
+      jest.advanceTimersByTime(30);
+      run();
+    }
+    expect(fn).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(99);
+    expect(fn).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  test("after a quiet period the next call runs right away again", async () => {
+    const fn = jest.fn();
+    const run = debounceLeading(fn, 100);
+
+    run();
+    await flushMicrotasks();
+    jest.advanceTimersByTime(100);
+    run();
+    await flushMicrotasks();
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  test("cancel drops both the queued first run and the trailing run", async () => {
+    const fn = jest.fn();
+    const run = debounceLeading(fn, 100);
+
+    run();
+    run.cancel();
+    await flushMicrotasks();
+    jest.advanceTimersByTime(200);
+    expect(fn).not.toHaveBeenCalled();
   });
 });

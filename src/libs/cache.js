@@ -16,6 +16,39 @@ import { isBg } from "./browser";
 import { sendBgMsg } from "./msg";
 import { parseResponse } from "./response";
 
+// 背景頁記住的 Cache 物件（開啟中的 Promise），每次查快取不必再 caches.open 一次。
+// 擴充功能裡只有背景頁直接用 caches（前台都經訊息請背景頁代查），清除快取也在背景頁，
+// 刪掉後這裡會重開。油猴與網頁版同一網站的分頁共用一份快取，別的分頁清掉時這裡不知道，照舊每次開
+let cacheHandle = null;
+
+/**
+ * 開啟翻譯快取。背景頁共用同一個 Cache 物件；開啟失敗不記住，下次重開。
+ * @returns {Promise<Cache>}
+ */
+const openHttpCache = () => {
+  if (!(isExt && isBg())) {
+    return caches.open(CACHE_NAME);
+  }
+  if (!cacheHandle) {
+    const opening = caches.open(CACHE_NAME);
+    cacheHandle = opening;
+    opening.catch(() => {
+      if (cacheHandle === opening) {
+        cacheHandle = null;
+      }
+    });
+  }
+  return cacheHandle;
+};
+
+/**
+ * 丟掉記住的 Cache 物件。快取被刪掉後舊物件指向已刪除的那一份（讀到舊譯文、寫入也會消失），
+ * 存取出錯時也丟掉，下次重開。
+ */
+const resetHttpCacheHandle = () => {
+  cacheHandle = null;
+};
+
 /**
  * 清除翻译网络请求的本地缓存
  * @returns {Promise<boolean>} 清除成功（或本來就沒有快取）時為 true；失敗時記錄錯誤並回傳 false
@@ -26,7 +59,11 @@ export const tryClearCaches = async () => {
       // 背景頁執行的也是這個函式，回傳值就是它清除的結果
       return (await sendBgMsg(MSG_CLEAR_CACHES)) === true;
     }
-    await caches.delete(CACHE_NAME);
+    try {
+      await caches.delete(CACHE_NAME);
+    } finally {
+      resetHttpCacheHandle();
+    }
     return true;
   } catch (err) {
     kissLog("clean caches", err);
@@ -96,7 +133,7 @@ export const isCacheEntryExpired = (
 export const getHttpCache = async ({ input, init, expect }) => {
   try {
     const request = await newCacheReq(input, init);
-    const cache = await caches.open(CACHE_NAME);
+    const cache = await openHttpCache();
     const response = await cache.match(request);
     if (response) {
       if (isCacheEntryExpired(response)) {
@@ -107,10 +144,14 @@ export const getHttpCache = async ({ input, init, expect }) => {
       return res;
     }
   } catch (err) {
+    resetHttpCacheHandle();
     kissLog("get cache", err);
   }
   return null;
 };
+
+// 整批清理時一次同時查幾筆：比一筆等一筆快很多，也不會一次把幾千個請求塞給瀏覽器
+const PRUNE_CHUNK_SIZE = 50;
 
 /**
  * 把過期的快取整批刪掉（背景頁啟動與更新時呼叫）。沒人再讀的舊譯文與網頁原文也不會一直留在電腦裡。
@@ -129,17 +170,27 @@ export const pruneExpiredHttpCache = async ({
     if (!(await caches.has(CACHE_NAME))) {
       return 0;
     }
-    const cache = await caches.open(CACHE_NAME);
-    let removed = 0;
-    for (const request of await cache.keys()) {
+    const cache = await openHttpCache();
+    const requests = await cache.keys();
+    // 瀏覽器啟動時執行，正是恢復的分頁開始查快取的時候：分批同時處理，早點清完
+    const pruneOne = async (request) => {
       const response = await cache.match(request);
       if (!response || isCacheEntryExpired(response, { now, maxAge })) {
         await cache.delete(request);
-        removed += 1;
+        return 1;
       }
+      return 0;
+    };
+    let removed = 0;
+    for (let i = 0; i < requests.length; i += PRUNE_CHUNK_SIZE) {
+      const results = await Promise.all(
+        requests.slice(i, i + PRUNE_CHUNK_SIZE).map(pruneOne)
+      );
+      removed += results.reduce((sum, count) => sum + count, 0);
     }
     return removed;
   } catch (err) {
+    resetHttpCacheHandle();
     kissLog("prune cache", err);
     return 0;
   }
@@ -160,7 +211,7 @@ export const putHttpCache = async ({
 }) => {
   try {
     const req = await newCacheReq(input, init);
-    const cache = await caches.open(CACHE_NAME);
+    const cache = await openHttpCache();
     const res = new Response(JSON.stringify(data), {
       status: 200,
       headers: {
@@ -172,6 +223,7 @@ export const putHttpCache = async ({
     });
     await cache.put(req, res);
   } catch (err) {
+    resetHttpCacheHandle();
     kissLog("put cache", err);
   }
 };

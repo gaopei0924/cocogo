@@ -299,18 +299,29 @@ export async function run(isUserscript = false) {
       setting.mouseHoverSetting.useMouseHover = false;
     }
 
-    // 7. 匹配当前网页专用的规则 (三级规则合并：个人 > 订阅 > 内置全局)
+    // 7. 規則、頂層的翻譯開關、浮動按鈕設定互不相依：同時開始讀，不必一趟等完再等下一趟
+    //    （Kobo 翻頁時新章節 iframe 要等這幾趟 storage／背景頁來回，才開始翻譯）。
+    //    queryTopFrameState 自己會吞掉錯誤；浮動按鈕設定先掛一個空的 catch，
+    //    避免還沒輪到 await 就被當成沒處理的拒絕，真正的錯誤在下面 await 時照樣丟出。
+    const topStatePromise =
+      isIframe && !isUserscript ? queryTopFrameState() : null;
+    const fabPromise = getFabWithDefault();
+    fabPromise.catch(() => {});
+
+    // 7.1. 匹配当前网页专用的规则 (三级规则合并：个人 > 订阅 > 内置全局)
     let rule = await matchRule(ruleHref, setting);
 
-    // 7.1. 擴充功能模式的 iframe 沿用分頁目前的翻譯開關（見 libs/frameState.js）：
+    // 7.2. 擴充功能模式的 iframe 沿用分頁目前的翻譯開關（見 libs/frameState.js）：
     //      Kobo 等閱讀器翻頁時才建立的章節 iframe，才會跟頂層一起翻譯或不翻；
     //      頂層在翻譯時連「僅顯示譯文」也一起沿用，在建立 Translator 前就寫進規則。
     //      頂層 frame 與油猴模式（沒有背景頁）照舊只看自己的規則。
-    if (isIframe && !isUserscript) {
-      rule = applyTopFrameState(rule, await queryTopFrameState());
+    if (topStatePromise) {
+      rule = applyTopFrameState(rule, await topStatePromise);
     }
-    const favWords = await getFavWords(rule);
-    const fabConfig = await getFabWithDefault();
+    const [favWords, fabConfig] = await Promise.all([
+      getFavWords(rule),
+      fabPromise,
+    ]);
 
     // 8. 创建翻译调度器管理器并启动
     const translatorManager = new TranslatorManager({

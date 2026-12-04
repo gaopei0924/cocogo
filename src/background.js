@@ -728,7 +728,8 @@ const updateIconForSender = (isActive, sender) => {
  * 子 frame 啟動時問同分頁頂層 frame（frameId 0）目前是否在翻譯（見 libs/frameState.js）。
  *
  * 只接受分頁裡子 frame 的內容腳本送來的請求：頂層 frame 不必問自己，沒有分頁的擴充功能頁面也不適用。
- * 🔒 頂層 frame 回覆 MSG_TRANS_GETRULE 時會帶上整份設定（含 API 金鑰），這裡只取出
+ * 請頂層 frame 只回兩個開關（args.stateOnly，見 translatorManager.js），每個 iframe 啟動才不必傳整份設定。
+ * 🔒 不認得 stateOnly 的回覆仍會帶上整份設定（含 API 金鑰），所以這裡照樣只取出
  *    rule.transOpen 與 rule.transOnly（僅顯示譯文），回傳 {transOpen, transOnly?}；
  *    兩者都必須剛好是字串 "true" 或 "false"，transOnly 不合格就不帶。
  *    設定與規則的其他欄位絕不轉給子 frame（可能是任何網站嵌入的跨源 iframe）。
@@ -749,7 +750,7 @@ const queryTopFrameStateForSender = async (sender) => {
   try {
     const reply = await browser.tabs.sendMessage(
       tabId,
-      { action: MSG_TRANS_GETRULE },
+      { action: MSG_TRANS_GETRULE, args: { stateOnly: true } },
       { frameId: 0 }
     );
     const isRuleFlag = (value) => value === "true" || value === "false";
