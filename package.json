@@ -1,7 +1,7 @@
 {
   "name": "cocogo",
   "description": "Cocogo — bilingual side-by-side reading for the web. Read the original with the translation right beside it.",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "author": "Cocogo",
   "private": true,
   "dependencies": {

@@ -1,6 +1,7 @@
 /**
  * @file versionCheck.js
- * @description 設定頁「有新版本」提示用的版本檢查：讀取遠端版本檔、驗證內容、比較新舊。
+ * @description 設定頁「有新版本」提示用的版本檢查：讀取遠端版本檔、驗證內容、比較新舊，
+ * 以及判斷這份 Cocogo 會不會自己更新（會的話不提示）。
  */
 
 import { kissLog } from "./log";
@@ -44,6 +45,32 @@ export function isNewerVersion(remote, local) {
     if (r !== l) return r > l;
   }
   return false;
+}
+
+/**
+ * 這份 Cocogo 會不會自己更新。從商店（或管理政策）安裝的會由 Chrome 自動更新，
+ * 不必提示「請手動下載更新」，也不用去讀版本檔；只有未封裝載入的（開發人員模式，
+ * installType 是 development）要靠提示。商店版本常常比版本檔舊（新版本先給未封裝的電腦、
+ * 之後才送審），提示了也沒有地方可以更新。
+ * chrome.management.getSelf 不需要 management 權限。讀不到安裝方式（網頁版設定頁沒有這個 API、
+ * 呼叫出錯）時回傳 false，照舊提示。
+ *
+ * @param {Object} [management] 測試用的 chrome.management 替身
+ * @returns {Promise<boolean>} 會自己更新時回傳 true
+ */
+export async function updatesItself(
+  management = globalThis.chrome?.management
+) {
+  if (typeof management?.getSelf !== "function") return false;
+
+  try {
+    const self = await management.getSelf();
+    const installType = self?.installType;
+    return typeof installType === "string" && installType !== "development";
+  } catch (err) {
+    kissLog(`install type check failed: ${err?.message || err}`);
+    return false;
+  }
 }
 
 /**

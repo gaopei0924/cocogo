@@ -9,7 +9,11 @@ import { useTheme } from "@mui/material/styles";
 import Alert from "@mui/material/Alert";
 import Link from "@mui/material/Link";
 import { useI18n } from "../../hooks/I18n";
-import { fetchLatestVersion, isNewerVersion } from "../../libs/versionCheck";
+import {
+  fetchLatestVersion,
+  isNewerVersion,
+  updatesItself,
+} from "../../libs/versionCheck";
 
 /**
  * 设置中心后台页面的通风格子骨架布局组件 (Layout)
@@ -28,10 +32,15 @@ export default function Layout() {
 
   const releasesUrl = process.env.REACT_APP_RELEASES_URL;
 
-  // 版本檔網址留空就不檢查；只有遠端版本比目前的新才提示（相同、較舊、讀取失敗都不提示）
+  // 從商店安裝的會自己更新，不提示、也不讀版本檔；版本檔網址留空也不檢查。
+  // 只有遠端版本比目前的新才提示（相同、較舊、讀取失敗都不提示）
   useEffect(() => {
     let cancelled = false;
-    fetchLatestVersion(process.env.REACT_APP_VERSION_URL).then((remote) => {
+    (async () => {
+      if (await updatesItself()) return;
+      const remote = await fetchLatestVersion(
+        process.env.REACT_APP_VERSION_URL
+      );
       if (
         !cancelled &&
         remote &&
@@ -39,7 +48,7 @@ export default function Layout() {
       ) {
         setLatestVersion(remote);
       }
-    });
+    })();
     return () => {
       cancelled = true;
     };

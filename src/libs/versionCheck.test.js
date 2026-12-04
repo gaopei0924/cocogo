@@ -2,6 +2,7 @@ import {
   fetchLatestVersion,
   isNewerVersion,
   parseVersionText,
+  updatesItself,
 } from "./versionCheck";
 import { kissLog } from "./log";
 
@@ -145,5 +146,55 @@ describe("fetchLatestVersion", () => {
     ).resolves.toBeNull();
     expect(kissLog).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(kissLog.mock.calls)).toContain("offline");
+  });
+});
+
+describe("updatesItself", () => {
+  const management = (installType) => ({
+    getSelf: jest.fn(() => Promise.resolve({ id: "abc", installType })),
+  });
+
+  test.each(["normal", "admin", "sideload", "other"])(
+    "is true for an %s install (Chrome keeps it updated)",
+    async (installType) => {
+      await expect(updatesItself(management(installType))).resolves.toBe(true);
+    }
+  );
+
+  test("is false for an unpacked (development) install", async () => {
+    await expect(updatesItself(management("development"))).resolves.toBe(false);
+  });
+
+  test("is false when the install type is missing", async () => {
+    await expect(updatesItself(management(undefined))).resolves.toBe(false);
+  });
+
+  test("is false when the management API is not there (web options page)", async () => {
+    await expect(updatesItself(undefined)).resolves.toBe(false);
+    await expect(updatesItself({})).resolves.toBe(false);
+  });
+
+  test("is false and logs when getSelf fails", async () => {
+    const failing = {
+      getSelf: jest.fn(() => Promise.reject(new Error("no access"))),
+    };
+
+    await expect(updatesItself(failing)).resolves.toBe(false);
+    expect(kissLog).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(kissLog.mock.calls)).toContain("no access");
+  });
+
+  test("reads chrome.management by default", async () => {
+    const saved = globalThis.chrome;
+    globalThis.chrome = { management: management("normal") };
+    try {
+      await expect(updatesItself()).resolves.toBe(true);
+    } finally {
+      if (saved === undefined) {
+        delete globalThis.chrome;
+      } else {
+        globalThis.chrome = saved;
+      }
+    }
   });
 });

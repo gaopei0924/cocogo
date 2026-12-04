@@ -60,8 +60,9 @@ pnpm sync-version
 
 設定頁開啟時會讀取 `.env` 的 `REACT_APP_VERSION_URL`（目前是 cocogo-rules 的 `version.txt`），內容必須是單純的版本號，例如 `2.0.29`。
 
+- 只有未封裝載入的 Cocogo（開發人員模式，`chrome.management.getSelf()` 的 `installType` 是 `development`）會檢查。從商店或管理政策安裝的會由 Chrome 自動更新，不讀版本檔、不提示（2.2.2 起；送審的商店版 2.1.0 還沒有這個判斷，版本檔比 2.1.0 新時它也會提示）。
 - 只有遠端版本號**比目前版本新**時才顯示提示；相同、比較舊、讀取失敗（例如 404）或內容不是版本號時都不顯示。
-- 想讓已安裝的舊版看到提示：發布新版後，把 cocogo-rules 的 `version.txt` 改成新的版本號。
+- 想讓已安裝的舊版看到提示：給其他電腦的更新包做好之後，把 cocogo-rules 的 `version.txt` 改成那個版本號。版本檔不要比更新包新，不然提示了卻拿不到新版。cocogo-rules 推上去就是正式上線，推送前要先確認。
 - `REACT_APP_VERSION_URL` 留空就完全不檢查。
 - 提示裡的「下載更新」連結指向 `REACT_APP_RELEASES_URL`，留空時只顯示文字、不放連結。目前是留空的：cocogo-rules 的 Releases 頁沒有任何版本，`release.yml` 啟用後也是發布到主 repo，不會發布到那裡。有實際下載頁時再填入。
 
@@ -72,7 +73,7 @@ pnpm sync-version
 3. 在 `CHANGELOG.md` 最上方新增這次的 `## ` 段落
 4. 建置：`pnpm build:chrome`，到 `chrome://extensions` 重新載入並實際試用
 5. 提交並推送到 `origin dev`
-6. 需要時更新 cocogo-rules 的 `version.txt`，讓其他安裝看到新版提示
+6. 做好給其他電腦的更新包之後，更新 cocogo-rules 的 `version.txt`，讓其他安裝看到新版提示（推送前要先確認）
 
 ## 相關檔案
 

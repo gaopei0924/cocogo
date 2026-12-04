@@ -1,6 +1,7 @@
 /**
  * 設定頁外框的新版本提示：只有遠端版本比目前新才顯示；
  * 讀取失敗、404 頁面、版本檔網址留空時都不顯示；Releases 網址留空就不放「下載更新」連結。
+ * 從商店安裝（會自己更新）時不顯示，也不讀版本檔。
  */
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -46,6 +47,7 @@ const ENV_KEYS = [
 
 let savedEnv;
 let savedFetch;
+let savedChrome;
 let container;
 let root;
 
@@ -59,6 +61,7 @@ beforeEach(() => {
   process.env.REACT_APP_RELEASES_URL = RELEASES_URL;
   savedFetch = global.fetch;
   global.fetch = jest.fn();
+  savedChrome = globalThis.chrome;
   kissLog.mockReset();
 });
 
@@ -66,6 +69,11 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   global.fetch = savedFetch;
+  if (savedChrome === undefined) {
+    delete globalThis.chrome;
+  } else {
+    globalThis.chrome = savedChrome;
+  }
   ENV_KEYS.forEach((key) => {
     if (savedEnv[key] === undefined) {
       delete process.env[key];
@@ -168,5 +176,32 @@ describe("Options Layout update banner", () => {
     expect(container.querySelector('[role="alert"] a')).toBeNull();
     // 沒有連結時「下載更新」改成一般文字，句子才不會停在「請手動」
     expect(banner().textContent).toMatch(/請手動下載更新$/);
+  });
+
+  test("does not check or show the banner when installed from the store", async () => {
+    globalThis.chrome = {
+      management: {
+        getSelf: jest.fn(() => Promise.resolve({ installType: "normal" })),
+      },
+    };
+    global.fetch.mockImplementation(() => respond({ body: "9.9.9" }));
+    await renderLayout();
+
+    expect(globalThis.chrome.management.getSelf).toHaveBeenCalledTimes(1);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(banner()).toBeNull();
+  });
+
+  test("still checks for an unpacked install", async () => {
+    globalThis.chrome = {
+      management: {
+        getSelf: jest.fn(() => Promise.resolve({ installType: "development" })),
+      },
+    };
+    global.fetch.mockImplementation(() => respond({ body: "2.0.29" }));
+    await renderLayout();
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(banner().textContent).toContain("（v2.0.29）");
   });
 });
