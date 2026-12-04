@@ -213,6 +213,12 @@ export const buildThemeOptions = (palette, htmlFontSize) => {
     },
     components: {
       ...buildFocusRingOverrides(palette),
+      // 對話框按鈕列：和內文一樣留 24px 左右邊距、底部 16px，按鈕不會貼著邊框
+      MuiDialogActions: {
+        styleOverrides: {
+          root: { padding: "8px 24px 16px" },
+        },
+      },
       // 按钮：去大写、无重阴影、200ms 平滑过渡
       MuiButton: {
         defaultProps: { disableElevation: true },
@@ -441,8 +447,10 @@ export default function Theme({ children, options = {}, styles = {} }) {
 
   return (
     <ThemeProvider theme={theme}>
-      {/* CssBaseline 提供 Material UI 精简统一的基础样式重置 */}
-      <CssBaseline />
+      {/* CssBaseline 提供 Material UI 精简统一的基础样式重置；
+          enableColorScheme 讓 Popup 與設定頁的原生捲軸、下拉選單、日期欄位跟著深淺色走。
+          網頁裡的面板都掛在 Shadow DOM，html 選擇器碰不到網頁本身。 */}
+      <CssBaseline enableColorScheme />
       {/* 品牌基础全局样式：字型 / 滚动条 / 选取色 / 焦点环 / 减少动态偏好 */}
       <GlobalStyles styles={baseGlobalStyles} />
       {/* 允许传入全局样式 Styles */}

@@ -33,3 +33,23 @@ export const shortLangName = (name) => {
   const [head] = text.split(" - ");
   return head.trim() || text;
 };
+
+/**
+ * 給 MUI 下拉選單的 renderValue：已選的語言只顯示名稱前半段，下拉清單裡仍是完整名稱。
+ * 不然窄欄位會被截成「繁體中文 - Traditi…」。多選（陣列）時用逗號串起來。
+ * 不在清單裡的值（例如規則頁的「*」、「停用」用的「-」）交給 fallback，沒給就原樣顯示。
+ *
+ * @param {Array<[string, string]>} options 語言選項
+ * @param {(value: string) => string} [fallback] 找不到時要顯示的文字
+ * @returns {(value: string | string[]) => string}
+ */
+export const renderShortLang = (options, fallback) => (value) => {
+  const render = (code) => {
+    const found = options.find(([lang]) => lang === code);
+    if (found) {
+      return shortLangName(found[1]);
+    }
+    return fallback ? fallback(code) : String(code ?? "");
+  };
+  return Array.isArray(value) ? value.map(render).join(", ") : render(value);
+};

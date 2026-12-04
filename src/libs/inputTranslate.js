@@ -367,6 +367,12 @@ const formatMissingKeyNotice = (uiLang, apiSetting) =>
 // 主类：InputTranslator
 // ==========================================
 
+// 輸入框旁翻譯按鈕上的字：中文、日文各用自己的字（原本固定簡體「译」），
+// 其他介面語言用「文A」（常見的翻譯圖示寫法）
+const FLOAT_BTN_GLYPHS = { zh: "译", zh_TW: "譯", ja: "訳" };
+export const floatButtonGlyph = (uiLang) =>
+  FLOAT_BTN_GLYPHS[uiLang || "zh_TW"] || "文A";
+
 export class InputTranslator {
   #config;
   #unregisterShortcut = null;
@@ -582,7 +588,13 @@ export class InputTranslator {
         font-size: 13px; color: white;
         user-select: none; -webkit-user-select: none;
       `;
-    this.#floatBtn.innerText = "译";
+    const { uiLang } = this.#config;
+    this.#floatBtn.textContent = floatButtonGlyph(uiLang);
+    // 原本是沒有名稱的 div：螢幕閱讀器念不出用途，滑鼠停上去也沒有說明
+    const label = newI18n(uiLang)("translate");
+    this.#floatBtn.setAttribute("role", "button");
+    this.#floatBtn.setAttribute("aria-label", label);
+    this.#floatBtn.title = label;
 
     const preventFocusLoss = (e) => {
       e.preventDefault();

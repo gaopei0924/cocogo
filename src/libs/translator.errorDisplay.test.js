@@ -161,7 +161,7 @@ describe("Translator error display", () => {
     const panel = openRetryPanel();
     const message = panel.firstElementChild.textContent;
     expect(message).toBe(
-      "Translation failed (HTTP 401)\nProvider message: API key [REDACTED] is invalid."
+      "Translation failed (HTTP 401)\nThe API key is wrong or no longer valid. Check it under “API Settings” on the options page.\nProvider message: API key [REDACTED] is invalid."
     );
     expectNoLeak(document.body.innerHTML);
   });
@@ -242,7 +242,7 @@ describe("Translator error display", () => {
     await Promise.resolve();
 
     expect(writeText).toHaveBeenCalledWith(
-      "Translation failed (HTTP 401)\nProvider message: API key [REDACTED] is invalid."
+      "Translation failed (HTTP 401)\nThe API key is wrong or no longer valid. Check it under “API Settings” on the options page.\nProvider message: API key [REDACTED] is invalid."
     );
     delete navigator.clipboard;
   });
@@ -321,7 +321,7 @@ describe("Translator error display", () => {
       `.${Translator.KISS_CLASS.hoverBubble}`
     );
     expect(bubble.textContent).toBe(
-      "Translation failed (HTTP 401)\nProvider message: API key [REDACTED] is invalid."
+      "Translation failed (HTTP 401)\nThe API key is wrong or no longer valid. Check it under “API Settings” on the options page.\nProvider message: API key [REDACTED] is invalid."
     );
     expectNoLeak(document.body.innerHTML);
   });

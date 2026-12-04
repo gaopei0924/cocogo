@@ -26,7 +26,7 @@ import FormControlLabel from "@mui/material/FormControlLabel";
 import Switch from "@mui/material/Switch";
 import { useCallback, useMemo } from "react";
 import { limitNumber } from "../../libs/utils";
-import { localizeLangOptions } from "../../libs/langOptions";
+import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
 import { useTranbox } from "../../hooks/Tranbox";
 import { isExt } from "../../libs/client";
 import { useApiList } from "../../hooks/Api";
@@ -172,6 +172,7 @@ export default function Tranbox() {
                 select
                 size="small"
                 name="fromLang"
+                SelectProps={{ renderValue: renderShortLang(fromLangOptions) }}
                 value={fromLang}
                 label={i18n("from_lang")}
                 onChange={handleChange}
@@ -190,6 +191,7 @@ export default function Tranbox() {
                 select
                 size="small"
                 name="toLang"
+                SelectProps={{ renderValue: renderShortLang(OPT_LANGS_TO) }}
                 value={toLang}
                 label={i18n("to_lang")}
                 onChange={handleChange}
@@ -208,6 +210,11 @@ export default function Tranbox() {
                 select
                 size="small"
                 name="toLang2"
+                SelectProps={{
+                  renderValue: renderShortLang(OPT_LANGS_TO, () =>
+                    i18n("disable")
+                  ),
+                }}
                 value={toLang2}
                 label={i18n("to_lang2")}
                 helperText={i18n("to_lang2_helper")}

@@ -106,7 +106,7 @@ describe("AiDictCont error display", () => {
 
     const alert = mounted.container.querySelector('[role="alert"]');
     expect(alert.textContent).toBe(
-      `翻譯失敗（HTTP 503）\n服務商訊息：upstream rejected ${REDACTED}`
+      `翻譯失敗（HTTP 503）\n服務商暫時無法處理，請稍候再試。\n服務商訊息：upstream rejected ${REDACTED}`
     );
     expect(mounted.container.textContent).not.toContain(PATH_TOKEN);
     expect(mounted.container.textContent).not.toContain("llm-relay");

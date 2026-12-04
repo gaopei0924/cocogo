@@ -76,26 +76,82 @@ const pickPlainMessage = (error) => {
   return "";
 };
 
+// Gemini 等服務金鑰錯誤回 400，只能從服務商訊息認出來
+const API_KEY_MESSAGE_RE = /api[\s_-]?key/i;
+
+// 常見失敗的下一步：狀態碼對應一句白話說明，放在標題下面
+const httpHintKey = (status, providerMessage) => {
+  if (status === 401 || status === 403) {
+    return "page_error_hint_auth";
+  }
+  if (status === 400 && API_KEY_MESSAGE_RE.test(providerMessage)) {
+    return "page_error_hint_auth";
+  }
+  if (status === 402) {
+    return "page_error_hint_billing";
+  }
+  if (status === 404) {
+    return "page_error_hint_not_found";
+  }
+  if (status === 429) {
+    return "page_error_hint_rate";
+  }
+  if (status >= 500 && status <= 599) {
+    return "page_error_hint_server";
+  }
+  return "";
+};
+
+// 瀏覽器連不上服務時各家的訊息不同（Chrome：Failed to fetch；Firefox：NetworkError…；Safari：Load failed）
+const NETWORK_MESSAGE_RE = /failed to fetch|networkerror|load failed/i;
+
+const plainHintKey = (error, message) => {
+  if (error?.name === "TimeoutError") {
+    return "page_error_hint_timeout";
+  }
+  if (NETWORK_MESSAGE_RE.test(message)) {
+    return "page_error_hint_network";
+  }
+  return "";
+};
+
 // 金鑰要在截短前遮掉：截斷後的半把金鑰就對不上了
 const formatHttpLines = (detail, i18n, secrets) => {
   const head = fillTemplate(i18n("page_error_http"), { status: detail.status });
   const providerMessage = extractProviderMessage(
     redactErrorBody(detail.response, secrets)
   );
-  return providerMessage
-    ? [
-        head,
-        fillTemplate(i18n("page_error_provider"), { detail: providerMessage }),
-      ]
-    : [head];
+  const hintKey = httpHintKey(detail.status, providerMessage || "");
+  // 呼叫端自帶的 i18n 可能沒有提示文案（回傳空字串），那就不加這一行
+  const hint = hintKey ? i18n(hintKey) : "";
+  const lines = [head];
+  if (hint) {
+    lines.push(hint);
+  }
+  if (providerMessage) {
+    lines.push(
+      fillTemplate(i18n("page_error_provider"), { detail: providerMessage })
+    );
+  }
+  return lines;
 };
 
 const formatPlainLines = (error, i18n, secrets) => {
+  const rawMessage = pickPlainMessage(error);
   const message = truncate(
-    toOneLine(redactSecrets(hideUrls(pickPlainMessage(error)), secrets))
+    toOneLine(redactSecrets(hideUrls(rawMessage), secrets))
   );
   const head = i18n("page_error_generic");
-  return message && !looksLikeJson(message) ? [head, message] : [head];
+  const hintKey = plainHintKey(error, rawMessage);
+  const hint = hintKey ? i18n(hintKey) : "";
+  const lines = [head];
+  if (hint) {
+    lines.push(hint);
+  }
+  if (message && !looksLikeJson(message)) {
+    lines.push(message);
+  }
+  return lines;
 };
 
 const pageErrorLines = (error, i18n, secrets) => {

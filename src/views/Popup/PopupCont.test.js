@@ -165,11 +165,35 @@ describe("PopupCont", () => {
     view.unmount();
   });
 
+  test("asks first, and cancel keeps the cache", async () => {
+    const view = await render();
+
+    await act(async () => {
+      view.button("clear_all_cache").click();
+    });
+    expect(view.container.textContent).toContain("clear_cache_confirm");
+    expect(tryClearCaches).not.toHaveBeenCalled();
+    // 預設焦點在取消
+    expect(document.activeElement.textContent).toBe("cancel");
+
+    await act(async () => {
+      view.button("cancel").click();
+    });
+    await flush();
+
+    expect(tryClearCaches).not.toHaveBeenCalled();
+    expect(view.container.textContent).not.toContain("clear_cache_confirm");
+    view.unmount();
+  });
+
   test("confirms that the cache was cleared", async () => {
     const view = await render();
 
     await act(async () => {
-      view.button("clear_cache").click();
+      view.button("clear_all_cache").click();
+    });
+    await act(async () => {
+      view.button("clear_cache_confirm_action").click();
     });
     await flush();
 
@@ -183,7 +207,10 @@ describe("PopupCont", () => {
     const view = await render();
 
     await act(async () => {
-      view.button("clear_cache").click();
+      view.button("clear_all_cache").click();
+    });
+    await act(async () => {
+      view.button("clear_cache_confirm_action").click();
     });
     await flush();
 
@@ -527,6 +554,8 @@ describe("PopupCont service without an API key", () => {
     expect(button).toBeTruthy();
     act(() => button.click());
     expect(handleOpenApiSetting).toHaveBeenCalledTimes(1);
+    // 帶上缺金鑰的服務，設定頁才會直接選好它，不用在清單裡找
+    expect(handleOpenApiSetting).toHaveBeenCalledWith(openai().apiSlug);
     view.unmount();
   });
 

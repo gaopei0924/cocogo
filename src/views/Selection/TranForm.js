@@ -38,7 +38,13 @@ import { publishAddWord } from "../../libs/addWordChannel";
 import { kissLog } from "../../libs/log";
 import { tryDetectLang } from "../../libs/detect";
 import { ignoreSelectAutofill } from "../../libs/trustedEvent";
-import { localizeLangOptions, shortLangName } from "../../libs/langOptions";
+import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
+import { isMacPlatform } from "../../libs/shortcutLabel";
+
+// 原文欄位的送出快速鍵：Enter 單獨按是換行，Ctrl／⌘ + Enter 直接翻譯，不用移開游標或點勾勾
+const SUBMIT_HINT = isMacPlatform() ? "⌘ + Enter" : "Ctrl + Enter";
+const isSubmitKey = (e) =>
+  e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent?.isComposing;
 
 /**
  * 翻译交互核心表单组件 (集成源/目标语言选择、多引擎翻译、词典展示、汉典展示、语言检测与文本输入)
@@ -180,10 +186,6 @@ export default function TranForm({
 
   // 原文語言選項：「auto」顯示成「自動偵測」（i18n 每次渲染都是新函式，不用 useMemo）
   const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
-  // 三個選單排成一列，選好的語言只顯示名稱前半段（「繁體中文 - Traditional Chinese」→「繁體中文」），
-  // 不然會被截成「繁體中文 - Traditi…」；下拉清單裡仍是完整名稱
-  const renderLangValue = (options) => (value) =>
-    shortLangName(options.find(([lang]) => lang === value)?.[1] ?? value);
 
   const isWord = useMemo(() => isValidWord(text), [text]);
   const xs = useMemo(() => (isPlaygound ? 6 : 4), [isPlaygound]);
@@ -288,7 +290,7 @@ export default function TranForm({
                   select
                   SelectProps={{
                     MenuProps: { disablePortal: !isPlaygound },
-                    renderValue: renderLangValue(fromLangOptions),
+                    renderValue: renderShortLang(fromLangOptions),
                   }}
                   fullWidth
                   size="small"
@@ -312,7 +314,7 @@ export default function TranForm({
                   select
                   SelectProps={{
                     MenuProps: { disablePortal: !isPlaygound },
-                    renderValue: renderLangValue(OPT_LANGS_TO),
+                    renderValue: renderShortLang(OPT_LANGS_TO),
                   }}
                   fullWidth
                   size="small"
@@ -466,8 +468,18 @@ export default function TranForm({
                 },
               }}
               value={editText}
+              placeholder={i18n("tranbox_input_placeholder").replace(
+                "{0}",
+                SUBMIT_HINT
+              )}
               onChange={(e) => {
                 setEditText(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (isSubmitKey(e)) {
+                  e.preventDefault();
+                  setText(editText.trim());
+                }
               }}
               onFocus={() => {
                 setEditMode(true);
@@ -496,7 +508,14 @@ export default function TranForm({
                           setEditMode(false);
                           setText(editText.trim());
                         }}
-                        title={i18n("submit")}
+                        title={i18n("tranbox_submit").replace(
+                          "{0}",
+                          SUBMIT_HINT
+                        )}
+                        aria-label={i18n("tranbox_submit").replace(
+                          "{0}",
+                          SUBMIT_HINT
+                        )}
                       >
                         <DoneIcon fontSize="inherit" />
                       </IconButton>

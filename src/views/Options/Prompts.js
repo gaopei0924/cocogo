@@ -249,6 +249,7 @@ function PromptFields({
       message: i18n("delete_prompt_confirm", "确定删除这份提示词吗？"),
       confirmText: i18n("delete"),
       cancelText: i18n("cancel"),
+      danger: true,
     });
 
     if (isConfirmed) {

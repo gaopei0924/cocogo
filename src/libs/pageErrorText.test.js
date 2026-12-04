@@ -31,6 +31,32 @@ const modelUnavailable = () =>
   );
 
 describe("formatPageErrorText", () => {
+  test.each([
+    [402, "帳號額度不足或需要付款，請到服務商網站確認。"],
+    [403, "API 金鑰不正確或已失效，請到設定頁的「API 設定」檢查。"],
+    [404, "找不到服務網址或模型，請到設定頁的「API 設定」檢查網址與模型名稱。"],
+    [503, "服務商暫時無法處理，請稍候再試。"],
+  ])("adds a next-step hint for HTTP %s", (status, hint) => {
+    expect(
+      formatPageErrorText(legacyHttpError(status, ""), { uiLang: "zh_TW" })
+    ).toBe(`翻譯失敗（HTTP ${status}）\n${hint}`);
+  });
+
+  test("no hint for statuses without a clear next step", () => {
+    expect(
+      formatPageErrorText(legacyHttpError(400, "bad request"), {
+        uiLang: "zh_TW",
+      })
+    ).not.toContain("API 金鑰");
+  });
+
+  test("a timeout says the service took too long", () => {
+    const error = new DOMException("signal timed out", "TimeoutError");
+    expect(formatPageErrorText(error, { uiLang: "zh_TW" })).toBe(
+      "翻譯失敗\n翻譯服務太久沒有回應，請稍候再試；也可以到設定頁調高逾時時間。\nsignal timed out"
+    );
+  });
+
   test("shows only the status and the provider message for an HTTP error", () => {
     const text = formatPageErrorText(
       legacyHttpError(400, {
@@ -42,18 +68,28 @@ describe("formatPageErrorText", () => {
       { uiLang: "zh_TW" }
     );
 
+    // Gemini 的金鑰錯誤是 400，從服務商訊息認出來，一樣提示去檢查金鑰
     expect(text).toBe(
-      "翻譯失敗（HTTP 400）\n服務商訊息：API key not valid. Please pass a valid API key."
+      "翻譯失敗（HTTP 400）\nAPI 金鑰不正確或已失效，請到設定頁的「API 設定」檢查。\n服務商訊息：API key not valid. Please pass a valid API key."
     );
     expect(text).not.toContain(GEMINI_KEY);
     expect(text).not.toContain("generativelanguage");
   });
 
   test.each([
-    ["zh", "翻译失败（HTTP 500）"],
-    ["en", "Translation failed (HTTP 500)"],
-    ["ja", "翻訳に失敗しました（HTTP 500）"],
-    ["ko", "번역에 실패했습니다 (HTTP 500)"],
+    ["zh", "翻译失败（HTTP 500）\n服务商暂时无法处理，请稍后再试。"],
+    [
+      "en",
+      "Translation failed (HTTP 500)\nThe provider can't handle the request right now. Please try again later.",
+    ],
+    [
+      "ja",
+      "翻訳に失敗しました（HTTP 500）\nプロバイダーが一時的に処理できません。しばらくしてからもう一度お試しください。",
+    ],
+    [
+      "ko",
+      "번역에 실패했습니다 (HTTP 500)\n제공업체가 지금 요청을 처리할 수 없습니다. 잠시 후 다시 시도하세요.",
+    ],
   ])("formats the %s status line", (uiLang, expected) => {
     expect(formatPageErrorText(legacyHttpError(500, ""), { uiLang })).toBe(
       expected
@@ -71,7 +107,7 @@ describe("formatPageErrorText", () => {
     );
 
     expect(text).toBe(
-      `Translation failed (HTTP 401)\nProvider message: Incorrect API key provided: ${REDACTED}.`
+      `Translation failed (HTTP 401)\nThe API key is wrong or no longer valid. Check it under “API Settings” on the options page.\nProvider message: Incorrect API key provided: ${REDACTED}.`
     );
   });
 
@@ -107,7 +143,9 @@ describe("formatPageErrorText", () => {
       { uiLang: "en" }
     );
 
-    expect(text).toBe("Translation failed (HTTP 502)");
+    expect(text).toBe(
+      "Translation failed (HTTP 502)\nThe provider can't handle the request right now. Please try again later."
+    );
   });
 
   test("keeps the friendly model-unavailable message as is, without name or stack", () => {
@@ -176,7 +214,7 @@ describe("formatPageErrorText", () => {
     );
 
     expect(text).toBe(
-      `Translation failed\nFailed to fetch ${URL_PLACEHOLDER} with ${REDACTED}`
+      `Translation failed\nCan't reach the translation service. Check your internet connection.\nFailed to fetch ${URL_PLACEHOLDER} with ${REDACTED}`
     );
   });
 
@@ -437,7 +475,7 @@ describe("translation service errors in React views", () => {
     });
 
     expect(text).toBe(
-      `翻譯失敗（HTTP 429）\n服務商訊息：slow down ${REDACTED}`
+      `翻譯失敗（HTTP 429）\n請求太頻繁或額度已用完，請稍候再試。\n服務商訊息：slow down ${REDACTED}`
     );
     expect(text).not.toContain("PATHTOKEN42");
   });

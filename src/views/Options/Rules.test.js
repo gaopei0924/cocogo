@@ -50,8 +50,9 @@ jest.mock("../../hooks/Setting", () => ({
   }),
 }));
 
+const mockConfirm = jest.fn();
 jest.mock("../../hooks/Confirm", () => ({
-  useConfirm: () => jest.fn(),
+  useConfirm: () => mockConfirm,
 }));
 
 // 用真正的 OpenAI 設定與內建譯文樣式：規則表單的翻譯服務與譯文樣式選單才有預設值
@@ -265,6 +266,7 @@ describe("Options Rules subscription tab", () => {
         { url: "https://rules.example/old.json", selected: false },
       ],
     });
+    mockConfirm.mockResolvedValue(true);
     const view = renderRules();
     await openSubscribeTab(view);
 
@@ -278,6 +280,10 @@ describe("Options Rules subscription tab", () => {
     });
     await flushEffects();
 
+    // 先問過、而且是「危險操作」的確認
+    expect(mockConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ danger: true })
+    );
     expect(mockSubRules.delSub).toHaveBeenCalledWith(
       "https://rules.example/old.json"
     );
@@ -288,6 +294,33 @@ describe("Options Rules subscription tab", () => {
     expect(removeDisabledSubRules).toHaveBeenCalledWith(
       "https://rules.example/old.json"
     );
+
+    view.unmount();
+  });
+
+  test("cancelling the confirmation keeps the subscription", async () => {
+    mockSubRules = createSubRules({
+      subList: [
+        { url: "https://rules.example/main.json", selected: true },
+        { url: "https://rules.example/old.json", selected: false },
+      ],
+    });
+    mockConfirm.mockResolvedValue(false);
+    const view = renderRules();
+    await openSubscribeTab(view);
+
+    await act(async () => {
+      getButtonByLabel(
+        view.container,
+        "Delete subscription https://rules.example/old.json"
+      ).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await flushEffects();
+
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    expect(mockSubRules.delSub).not.toHaveBeenCalled();
+    expect(delSubRules).not.toHaveBeenCalled();
 
     view.unmount();
   });
@@ -324,6 +357,45 @@ describe("Options Rules personal tab", () => {
     expect(view.container.textContent).toContain("example.com");
     expect(switchInput).not.toBeNull();
     expect(switchInput.checked).toBe(true);
+    // 有個人規則時不顯示空白說明
+    expect(view.container.textContent).not.toContain("rules_empty");
+
+    view.unmount();
+  });
+
+  test("new personal rules show 'follow global rule' instead of a bare *", async () => {
+    const view = renderRules();
+    await openPersonalTab(view);
+
+    const addButton = Array.from(
+      view.container.querySelectorAll("button")
+    ).find((button) => button.textContent === "add");
+    await act(async () => {
+      addButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flushEffects();
+
+    const displays = Array.from(
+      view.container.querySelectorAll(".MuiSelect-select")
+    ).map((el) => el.textContent);
+    expect(displays.length).toBeGreaterThan(0);
+    expect(displays).toContain("follow_global_rule");
+    expect(displays).not.toContain("*");
+
+    view.unmount();
+  });
+
+  test("shows an explanation instead of a blank area when there are no personal rules", async () => {
+    useRules.mockReturnValue({
+      list: [{ pattern: "*", selector: "p" }],
+      put: mockPutRule,
+    });
+    const view = renderRules();
+    await openPersonalTab(view);
+
+    const status = view.container.querySelector('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status.textContent).toBe("rules_empty");
 
     view.unmount();
   });

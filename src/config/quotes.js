@@ -276,7 +276,7 @@ const quotes = [
   {
     en: "It is not the strongest of the species that survive, nor the most intelligent, but the one most responsive to change.",
     zh: "存活下来的物种不是最强壮的，也不是最聪明的，而是最能适应变化的。",
-    zh_TW: "存活下來的物種不是最强壯的，也不是最聰明的，而是最能適應變化的。",
+    zh_TW: "存活下來的物種不是最強壯的，也不是最聰明的，而是最能適應變化的。",
     ja: "生き残る種とは、最も強いものでも、最も知的なものでもない。最も変化に対応できるものである。",
     ko: "살아남는 종은 가장 강한 종도, 가장 지능이 높은 종도 아니다. 변화에 가장 잘 적응하는 종이다。",
   },

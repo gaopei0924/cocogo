@@ -76,7 +76,7 @@ export default function ThirdPartyConsentDialog() {
           </Typography>
         </Box>
       </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2 }}>
+      <DialogActions>
         <Button onClick={() => decide(THIRD_PARTY_CONSENT_DENIED)}>
           {i18n("third_party_consent_decline")}
         </Button>

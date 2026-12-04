@@ -74,7 +74,8 @@ export function AlertProvider({ children }) {
       {children}
       <Snackbar
         open={open}
-        autoHideDuration={5000} // 自动隐藏时间为 5 秒
+        // 一般訊息 5 秒；錯誤要讀完、照著做，留 10 秒
+        autoHideDuration={severity === "error" ? 10000 : 5000}
         onClose={handleClose}
         anchorOrigin={{ vertical, horizontal }}
       >

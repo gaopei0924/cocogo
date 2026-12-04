@@ -78,6 +78,10 @@ export function ConfirmProvider({ children }) {
   // if (resolveRef.current) resolveRef.current(false);
   // 以妥善完成外部可能正在 await 的异步任务。
 
+  const cancelFocused = dialogConfig?.autoFocus
+    ? dialogConfig.autoFocus === "cancel"
+    : Boolean(dialogConfig?.danger);
+
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
@@ -99,17 +103,16 @@ export function ConfirmProvider({ children }) {
               </DialogContentText>
             </DialogContent>
             <DialogActions>
-              {/* autoFocus: "cancel" 讓取消成為預設焦點（安全確認用），否則聚焦在確認 */}
-              <Button
-                onClick={handleClose}
-                autoFocus={dialogConfig.autoFocus === "cancel"}
-              >
+              {/* autoFocus: "cancel" 讓取消成為預設焦點（安全確認用），否則聚焦在確認。
+                  danger（刪除、清空這類無法復原的操作）預設聚焦取消，確認鈕用紅色，按 Enter 不會直接刪掉 */}
+              <Button onClick={handleClose} autoFocus={cancelFocused}>
                 {dialogConfig.cancelText}
               </Button>
               <Button
                 onClick={handleConfirm}
-                color="primary"
-                autoFocus={dialogConfig.autoFocus !== "cancel"}
+                variant="contained"
+                color={dialogConfig.danger ? "error" : "primary"}
+                autoFocus={!cancelFocused}
               >
                 {dialogConfig.confirmText}
               </Button>

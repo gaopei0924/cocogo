@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import Box from "@mui/material/Box";
 import Divider from "@mui/material/Divider";
 import { sendBgMsg, sendTopFrameMsg, getCurTab } from "../../libs/msg";
+import { OPTIONS_API_PATH, isLinkableApiSlug } from "../../libs/optionsLink";
 import { browser } from "../../libs/browser";
 import { useDocumentLang } from "../../hooks/I18n";
 import Header from "./Header";
@@ -243,10 +244,13 @@ export default function Popup() {
     browser?.runtime.openOptionsPage();
   }, []);
 
-  // 沒有金鑰的提示旁「填入金鑰」：由背景頁直接打開設定頁的 API 設定
-  const handleOpenApiSetting = useCallback(async () => {
+  // 沒有金鑰的提示旁「填入金鑰」：由背景頁直接打開設定頁的 API 設定，並先選好缺金鑰的服務
+  const handleOpenApiSetting = useCallback(async (apiSlug) => {
     try {
-      await sendBgMsg(MSG_OPEN_OPTIONS, { path: "/apis" });
+      await sendBgMsg(MSG_OPEN_OPTIONS, {
+        path: OPTIONS_API_PATH,
+        apiSlug: isLinkableApiSlug(apiSlug) ? apiSlug : undefined,
+      });
       window.close();
     } catch (err) {
       kissLog("open api setting", err);

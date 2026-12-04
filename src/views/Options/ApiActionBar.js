@@ -33,6 +33,9 @@ const MORE_ACTIONS_MENU_ID = "api-more-actions-menu";
  * @param {Function} props.onCopy 複製此服務
  * @param {Function} props.onReset 恢復預設（呼叫端負責確認）
  * @param {Function} props.onDelete 刪除（呼叫端負責確認）
+ * @param {boolean} [props.showUseForPages] 顯示「用這個服務翻譯網頁」（已在使用、已停用時不顯示）
+ * @param {boolean} [props.useForPagesDisabled] 有未儲存的修改時先不能切換
+ * @param {Function} [props.onUseForPages] 把網頁翻譯（全域規則）改用這個服務
  */
 export default function ApiActionBar({
   saveDisabled,
@@ -46,6 +49,9 @@ export default function ApiActionBar({
   onCopy,
   onReset,
   onDelete,
+  showUseForPages = false,
+  useForPagesDisabled = false,
+  onUseForPages,
 }) {
   const i18n = useI18n();
   const [menuAnchor, setMenuAnchor] = useState(null);
@@ -89,6 +95,27 @@ export default function ApiActionBar({
         {i18n("save")}
       </Button>
       {testButton}
+      {showUseForPages && (
+        // 停用的按鈕不會觸發滑鼠事件，外面包一層 span 提示才出得來
+        <Tooltip
+          title={
+            useForPagesDisabled
+              ? i18n("api_use_for_pages_save_first")
+              : i18n("api_use_for_pages_helper")
+          }
+        >
+          <span>
+            <Button
+              size="small"
+              variant="text"
+              onClick={onUseForPages}
+              disabled={useForPagesDisabled}
+            >
+              {i18n("api_use_for_pages")}
+            </Button>
+          </span>
+        </Tooltip>
+      )}
       <Box sx={{ flex: 1 }} />
       <FormControlLabel
         control={

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import useMediaQuery from "@mui/material/useMediaQuery";
-import CssBaseline from "@mui/material/CssBaseline";
 import Box from "@mui/material/Box";
 import Navigator from "./Navigator";
 import Header from "./Header";
@@ -58,8 +57,6 @@ export default function Layout() {
 
   return (
     <Box>
-      {/* 浏览器默认样式归一化 */}
-      <CssBaseline />
       {/* 设置页公共导航头部 */}
       <Header onDrawerToggle={handleDrawerToggle} />
       {/* 第一次打開設定頁：說明哪些功能會用到第三方服務，使用者選了才關掉 */}

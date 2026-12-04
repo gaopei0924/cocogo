@@ -4,6 +4,7 @@ import TextField from "@mui/material/TextField";
 import MenuItem from "@mui/material/MenuItem";
 import { useI18n } from "../../hooks/I18n";
 import {
+  DEFAULT_INPUT_SHORTCUT,
   OPT_LANGS_FROM_REVERSED as OPT_LANGS_FROM,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
   OPT_INPUT_TRANS_SIGNS,
@@ -19,7 +20,8 @@ import { useCallback } from "react";
 import Grid from "@mui/material/Grid";
 import { useApiList } from "../../hooks/Api";
 import ValidationInput from "../../hooks/ValidationInput";
-import { localizeLangOptions } from "../../libs/langOptions";
+import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
+import { formatShortcut, shortcutLabels } from "../../libs/shortcutLabel";
 
 /**
  * 网页输入框快捷输入翻译设置页面 (InputSetting)
@@ -112,6 +114,7 @@ export default function InputSetting() {
                 fullWidth
                 size="small"
                 name="fromLang"
+                SelectProps={{ renderValue: renderShortLang(fromLangOptions) }}
                 value={fromLang}
                 label={i18n("from_lang")}
                 onChange={handleChange}
@@ -130,6 +133,7 @@ export default function InputSetting() {
                 fullWidth
                 size="small"
                 name="toLang"
+                SelectProps={{ renderValue: renderShortLang(OPT_LANGS_TO) }}
                 value={toLang}
                 label={i18n("to_lang")}
                 onChange={handleChange}
@@ -173,7 +177,10 @@ export default function InputSetting() {
                 value={triggerShortcut}
                 onChange={handleShortcutInput}
                 label={i18n("trigger_trans_shortcut")}
-                helperText={i18n("trigger_trans_shortcut_help")}
+                helperText={i18n("trigger_trans_shortcut_help").replace(
+                  "{0}",
+                  formatShortcut(DEFAULT_INPUT_SHORTCUT, shortcutLabels(i18n))
+                )}
               />
             </Grid>
             {/* 需要连续按下几次快捷键触发翻译 */}

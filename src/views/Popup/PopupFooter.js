@@ -1,5 +1,6 @@
 import Stack from "@mui/material/Stack";
 import Button from "@mui/material/Button";
+import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import { useI18n } from "../../hooks/I18n";
 import { BRAND_STORE_REVIEW_URL, BRAND_SUPPORT_URL } from "../../config/brand";
 
@@ -22,15 +23,26 @@ export default function PopupFooter({
   supportUrl = BRAND_SUPPORT_URL,
 }) {
   const i18n = useI18n();
-  // 只剩「設定」一顆時，space-between 會把它擠到左邊；改成靠右，維持原本的位置
+  // 只剩「設定」一顆時（Cocogo 沒有評價與贊賞頁），改成整排的外框按鈕加齒輪圖示：
+  // 原本是靠右的一個小文字按鈕，單獨一行看起來像漏掉排版，也不容易找到
   const onlySetting = Boolean(onOpenSetting) && !reviewUrl && !supportUrl;
 
+  if (onlySetting) {
+    return (
+      <Button
+        fullWidth
+        variant="outlined"
+        size="small"
+        startIcon={<SettingsOutlinedIcon fontSize="small" />}
+        onClick={onOpenSetting}
+      >
+        {i18n("setting")}
+      </Button>
+    );
+  }
+
   return (
-    <Stack
-      direction="row"
-      justifyContent={onlySetting ? "flex-end" : "space-between"}
-      alignItems="center"
-    >
+    <Stack direction="row" justifyContent="space-between" alignItems="center">
       {reviewUrl && (
         <Button variant="text" onClick={() => openExternal(reviewUrl)}>
           {i18n("comment_support")}

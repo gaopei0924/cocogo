@@ -109,7 +109,7 @@ export default function MouseHoverSetting() {
               <ShortcutInput
                 value={mouseHoverKey2}
                 onChange={handleAltShortcutInput}
-                label={`${i18n("trigger_trans_shortcut")} (Alternative)`}
+                label={i18n("trigger_trans_shortcut_alt")}
                 helperText={i18n("mousehover_key_help")}
               />
             </Grid>

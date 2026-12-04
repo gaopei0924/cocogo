@@ -51,6 +51,22 @@ import UnsavedChangesDialog from "./UnsavedChangesDialog";
 import useInAppLinkGuard from "./useInAppLinkGuard";
 import { FILL_COLUMN_SX, FILL_ITEM_SX } from "./fillViewport";
 import {
+  pickInitialApiSlug,
+  readRequestedApiSlug,
+} from "../../libs/optionsLink";
+import {
+  debounceSyncMeta,
+  getRulesWithDefault,
+  setRules,
+} from "../../libs/storage";
+import { kissLog } from "../../libs/log";
+import {
+  formatServiceErrorLog,
+  formatServiceErrorText,
+} from "../../libs/pageErrorText";
+import {
+  GLOBAL_KEY,
+  KV_RULES_KEY,
   OPT_TRANS_DEEPLX,
   // OPT_TRANS_OLLAMA,
   OPT_TRANS_EPHONEAI,
@@ -208,7 +224,7 @@ function ApiProviderIcon({ apiType, disabled = false, sx = {} }) {
   );
 }
 
-function TestButton({ api }) {
+function TestButton({ api, isModified = false }) {
   const i18n = useI18n();
   const alert = useAlert();
   const { setting: { prompts, subtitleSetting, uiLang } = {} } = useSetting();
@@ -250,20 +266,20 @@ function TestButton({ api }) {
           <div>{i18n("test_success")}</div>
           <div>{text}</div>
           <div>{trText}</div>
+          {/* 測試用的是還沒儲存的表單內容，網頁翻譯還在用舊的設定 */}
+          {isModified && <div>{i18n("test_success_unsaved")}</div>}
         </>
       );
     } catch (err) {
-      // alert.error(`${i18n("test_failed")}: ${err.message}`);
-      let msg = err.message;
-      try {
-        msg = JSON.stringify(JSON.parse(err.message), null, 2);
-      } catch (err) {
-        // skip
-      }
+      // 跟網頁上的錯誤一樣：狀態碼、下一步提示與服務商的簡短訊息，金鑰遮掉；
+      // 原始回應（JSON、網址）只寫進記錄，不在畫面上倒出一整段
+      kissLog("api test", formatServiceErrorLog(err, { apiSetting: api }));
       alert.error(
         <>
           <div>{i18n("test_failed")}</div>
-          {msg === err.message ? <div>{msg}</div> : <pre>{msg}</pre>}
+          <Box component="div" sx={{ whiteSpace: "pre-line" }}>
+            {formatServiceErrorText(err, { i18n, apiSetting: api })}
+          </Box>
         </>
       );
     } finally {
@@ -313,12 +329,13 @@ function SensitiveTextField({ value = "", onChange, inputProps, ...props }) {
 }
 
 const ApiFields = forwardRef(function ApiFields(
-  { apiSlug, deleteApi, copyApi, onCollapse },
+  { apiSlug, deleteApi, copyApi, onCollapse, inUse = false, onUseForPages },
   ref
 ) {
   const { api, update, reset } = useApiItem(apiSlug);
   const { prompts } = usePromptList();
   const i18n = useI18n();
+  const alert = useAlert();
   const [formData, setFormData] = useState(() => api || {});
   const [performanceOpen, setPerformanceOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -417,6 +434,12 @@ const ApiFields = forwardRef(function ApiFields(
 
   const handleSave = () => {
     update(activeFormData);
+    alert.success(
+      i18n("api_saved").replace(
+        "{name}",
+        activeFormData?.apiName || activeFormData?.apiSlug || ""
+      )
+    );
     if (activeFormData.isDisabled || activeFormData.sortOrder === -1) {
       onCollapse?.();
     }
@@ -468,8 +491,13 @@ const ApiFields = forwardRef(function ApiFields(
 
   const handleDelete = async () => {
     const isConfirmed = await confirm({
+      message: i18n("delete_api_confirm").replace(
+        "{name}",
+        activeFormData?.apiName || apiSlug
+      ),
       confirmText: i18n("delete"),
       cancelText: i18n("cancel"),
+      danger: true,
     });
 
     if (isConfirmed) {
@@ -1229,7 +1257,7 @@ const ApiFields = forwardRef(function ApiFields(
       <ApiActionBar
         saveDisabled={!isModified}
         onSave={handleSave}
-        testButton={<TestButton api={activeFormData} />}
+        testButton={<TestButton api={activeFormData} isModified={isModified} />}
         isDisabled={isDisabled}
         isPinned={sortOrder === -1}
         onDisabledChange={handleChange}
@@ -1243,6 +1271,11 @@ const ApiFields = forwardRef(function ApiFields(
         onCopy={handleCopy}
         onReset={handleReset}
         onDelete={handleDelete}
+        showUseForPages={Boolean(onUseForPages) && !inUse && !isDisabled}
+        useForPagesDisabled={isModified}
+        onUseForPages={() =>
+          onUseForPages?.(apiSlug, activeFormData?.apiName || apiSlug)
+        }
       />
     </Stack>
   );
@@ -1251,6 +1284,7 @@ const ApiFields = forwardRef(function ApiFields(
 function ApiListItem({
   api,
   selected,
+  inUse,
   bulkMode,
   checked,
   dragging,
@@ -1275,6 +1309,7 @@ function ApiListItem({
   return (
     <ListItem
       disablePadding
+      data-api-slug={api.apiSlug}
       onDragOver={onDragOver}
       onDragEnter={onDragOver}
       onDrop={onDrop}
@@ -1353,6 +1388,15 @@ function ApiListItem({
           >
             {api.apiName || api.apiType}
           </Typography>
+          {inUse && (
+            <Chip
+              size="small"
+              color="primary"
+              variant="outlined"
+              label={i18n("api_in_use")}
+              sx={{ mt: 0.5, height: 20, fontSize: "0.75rem" }}
+            />
+          )}
           {isUnavailableApi(api.apiType) && (
             <Chip
               size="small"
@@ -1400,6 +1444,9 @@ export default function Apis() {
   });
   const detailPanelRef = useRef(null);
   const apiFieldsRef = useRef(null);
+  const apiListRef = useRef(null);
+  // 自動選好的服務（「填入金鑰」或正在用的）可能在清單很下面，選好後捲到看得見的位置一次
+  const scrollToSelectedRef = useRef(false);
 
   // 表單有未儲存的修改時，先詢問「儲存並繼續／捨棄／取消」，再執行會重載表單的操作
   const runAfterUnsavedCheck = useCallback((action, kind = "continue") => {
@@ -1473,6 +1520,60 @@ export default function Apis() {
   const allApisChecked =
     apiItems.length > 0 && checkedApiCount === apiItems.length;
 
+  // 一打開先選：網址指定的服務（「填入金鑰」帶來的 ?api=）> 全域規則正在用的 > 清單第一個。
+  // 全域規則從 storage 讀（一次、很快）；讀到之前除非網址有指定，先不選，避免先跳到第一個再跳走
+  const [requestedApiSlug] = useState(() =>
+    readRequestedApiSlug(window.location.hash)
+  );
+  const [inUseApiSlug, setInUseApiSlug] = useState(null);
+  const alert = useAlert();
+
+  // 「用這個服務翻譯網頁」：把全域規則（*）的翻譯服務換成這個；個人規則、訂閱規則不動
+  const handleUseForPages = useCallback(
+    async (apiSlug, apiName) => {
+      try {
+        const rules = (await getRulesWithDefault()) || [];
+        let found = false;
+        const next = rules.map((rule) => {
+          if (rule?.pattern !== GLOBAL_KEY) {
+            return rule;
+          }
+          found = true;
+          return { ...rule, apiSlug };
+        });
+        if (!found) {
+          throw new Error("global rule not found");
+        }
+        await setRules(next);
+        debounceSyncMeta(KV_RULES_KEY);
+        setInUseApiSlug(apiSlug);
+        alert.success(
+          i18n("api_use_for_pages_done").replace("{name}", apiName)
+        );
+      } catch (err) {
+        kissLog("use api for pages", err);
+        alert.error(i18n("api_use_for_pages_failed"));
+      }
+    },
+    [alert, i18n]
+  );
+  useEffect(() => {
+    let alive = true;
+    // 包一層 Promise：讀取同步丟錯或回傳非 Promise 時一樣走 catch，不會讓整頁壞掉
+    Promise.resolve()
+      .then(() => getRulesWithDefault())
+      .then((rules) => {
+        const globalRule = (rules || []).find(
+          (rule) => rule?.pattern === GLOBAL_KEY
+        );
+        alive && setInUseApiSlug(globalRule?.apiSlug || "");
+      })
+      .catch(() => alive && setInUseApiSlug(""));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (apiItems.length === 0) {
       setSelectedApiSlug("");
@@ -1482,11 +1583,34 @@ export default function Apis() {
     const selectedApiExists = apiItems.some(
       ({ api }) => api.apiSlug === selectedApiSlug
     );
-
-    if (!selectedApiExists) {
-      setSelectedApiSlug(apiItems[0].api.apiSlug);
+    if (selectedApiExists) {
+      return;
     }
-  }, [apiItems, selectedApiSlug]);
+    const requestedExists = apiSlugList.includes(requestedApiSlug);
+    if (inUseApiSlug === null && !requestedExists) {
+      return;
+    }
+    scrollToSelectedRef.current = true;
+    setSelectedApiSlug(
+      pickInitialApiSlug(apiSlugList, {
+        requested: requestedApiSlug,
+        inUse: inUseApiSlug || "",
+      })
+    );
+  }, [apiItems, apiSlugList, selectedApiSlug, requestedApiSlug, inUseApiSlug]);
+
+  useEffect(() => {
+    if (!scrollToSelectedRef.current || !selectedApiSlug) {
+      return;
+    }
+    scrollToSelectedRef.current = false;
+    const item = Array.from(
+      apiListRef.current?.querySelectorAll("[data-api-slug]") || []
+    ).find((el) => el.getAttribute("data-api-slug") === selectedApiSlug);
+    if (typeof item?.scrollIntoView === "function") {
+      item.scrollIntoView({ block: "nearest" });
+    }
+  }, [selectedApiSlug]);
 
   useEffect(() => {
     setCheckedApiSlugs((prev) => {
@@ -1593,6 +1717,7 @@ export default function Apis() {
       ).replace("{count}", checkedApiCount),
       confirmText: i18n("delete"),
       cancelText: i18n("cancel"),
+      danger: true,
     });
 
     if (isConfirmed) {
@@ -1658,6 +1783,14 @@ export default function Apis() {
     <Box sx={FILL_COLUMN_SX}>
       <Stack spacing={3} sx={FILL_ITEM_SX}>
         <Alert severity="info">
+          {/* 第一次來的人最需要的是步驟，放在最前面加粗；其餘是給進階使用者的補充 */}
+          <Typography
+            variant="body2"
+            component="p"
+            sx={{ fontWeight: 600, mb: 0.5 }}
+          >
+            {i18n("api_quick_start")}
+          </Typography>
           {i18n("about_api")}
           <br />
           {i18n("about_api_2")}
@@ -1812,12 +1945,13 @@ export default function Apis() {
               },
             })}
           >
-            <List disablePadding>
+            <List disablePadding ref={apiListRef}>
               {apiItems.map(({ api }) => (
                 <ApiListItem
                   key={api.apiSlug}
                   api={api}
                   selected={api.apiSlug === selectedApiSlug}
+                  inUse={api.apiSlug === inUseApiSlug}
                   bulkMode={bulkMode}
                   checked={checkedApiSlugSet.has(api.apiSlug)}
                   dragging={api.apiSlug === draggingApiSlug}
@@ -1855,6 +1989,10 @@ export default function Apis() {
                 apiSlug={selectedApiItem.api.apiSlug}
                 deleteApi={deleteApi}
                 copyApi={copyApi}
+                inUse={selectedApiItem.api.apiSlug === inUseApiSlug}
+                onUseForPages={
+                  inUseApiSlug === null ? undefined : handleUseForPages
+                }
               />
             )}
           </Box>

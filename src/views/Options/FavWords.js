@@ -23,6 +23,13 @@ import { isSingleChineseChar, isValidWord } from "../../libs/utils";
 import { kissLog } from "../../libs/log";
 import { useConfirm } from "../../hooks/Confirm";
 import { useSetting } from "../../hooks/Setting";
+import EmptyState from "./EmptyState";
+import {
+  exportColon,
+  exportLabels,
+  exportLine,
+  formatExportTime,
+} from "../../libs/wordExport";
 import { dictHandlers } from "../Selection/DictHandler";
 import {
   DEFAULT_SETTING,
@@ -260,8 +267,13 @@ export default function FavWords() {
   // 清空整个生词库的二次确认对话框
   const handleClearWords = async () => {
     const isConfirmed = await confirm({
-      confirmText: i18n("confirm_title"),
+      message: i18n("clear_words_confirm").replace(
+        "{count}",
+        (wordList || []).length
+      ),
+      confirmText: i18n("delete_all"),
       cancelText: i18n("cancel"),
+      danger: true,
     });
     if (isConfirmed) {
       clearWords();
@@ -283,9 +295,12 @@ export default function FavWords() {
       });
     }
 
+    // 標題與欄位名稱跟著介面語言（原本固定簡體中文）
+    const uiLang = setting?.uiLang;
+    const labels = exportLabels(i18n);
     const lines = [];
-    lines.push("生词本导出文件");
-    lines.push(`导出时间: ${new Date().toLocaleString("zh-CN")}`);
+    lines.push(labels.title);
+    lines.push(exportLine(labels.time, formatExportTime(uiLang), uiLang));
     lines.push("");
 
     fullWordData.forEach((item, index) => {
@@ -294,16 +309,20 @@ export default function FavWords() {
       // 提取并展示包裹方括号的干净音标
       const cleanPhonetic = item.phonetic;
       if (cleanPhonetic) {
-        lines.push(`   音标: [${cleanPhonetic}]`);
+        lines.push(
+          `   ${exportLine(labels.phonetic, `[${cleanPhonetic}]`, uiLang)}`
+        );
       }
 
       if (item.definition) {
-        lines.push(`   释义: ${item.definition}`);
+        lines.push(
+          `   ${exportLine(labels.definition, item.definition, uiLang)}`
+        );
       }
 
       // 如果有保存的例句，最多导出 2 条
       if (item.examples && item.examples.length > 0) {
-        lines.push("   例句:");
+        lines.push(`   ${labels.examples}${exportColon(uiLang)}`);
         item.examples.slice(0, 2).forEach((example, exIndex) => {
           lines.push(`   ${exIndex + 1}. ${example.eng}`);
           if (example.chs) {
@@ -316,7 +335,7 @@ export default function FavWords() {
       if (item.timestamp) {
         const totalSeconds = Math.floor(item.timestamp / 1000);
         const videoLink = `https://www.youtube.com/watch?t=${totalSeconds}`;
-        lines.push(`   视频链接: ${videoLink}`);
+        lines.push(`   ${exportLine(labels.videoLink, videoLink, uiLang)}`);
       }
 
       lines.push(""); // 空行分隔
@@ -379,7 +398,7 @@ export default function FavWords() {
     });
 
     const csvContent = [
-      `"生词本导出文件",,,,,,,`,
+      `"${exportLabels(i18n).title.replace(/"/g, '""')}",,,,,,,`,
       `,,,,,,,,`,
       header,
       ...rows,
@@ -403,9 +422,14 @@ export default function FavWords() {
       });
     }
 
+    const uiLang = setting?.uiLang;
+    const labels = exportLabels(i18n);
+    const colon = exportColon(uiLang);
     const lines = [];
-    lines.push("# 生词本导出文件");
-    lines.push(`_导出时间: ${new Date().toLocaleString("zh-CN")}_`);
+    lines.push(`# ${labels.title}`);
+    lines.push(
+      `_${exportLine(labels.time, formatExportTime(uiLang), uiLang)}_`
+    );
     lines.push("");
 
     fullWordData.forEach((item, index) => {
@@ -413,15 +437,15 @@ export default function FavWords() {
 
       const cleanPhonetic = item.phonetic;
       if (cleanPhonetic) {
-        lines.push(`   *音标 Phonetic:* [${cleanPhonetic}]`);
+        lines.push(`   *${labels.phonetic}${colon}* [${cleanPhonetic}]`);
       }
 
       if (item.definition) {
-        lines.push(`   *释义 Definition:* ${item.definition}`);
+        lines.push(`   *${labels.definition}${colon}* ${item.definition}`);
       }
 
       if (item.examples && item.examples.length > 0) {
-        lines.push("   *例句 Examples:*");
+        lines.push(`   *${labels.examples}${colon}*`);
         item.examples.slice(0, 2).forEach((example, exIndex) => {
           lines.push(`   ${exIndex + 1}. ${example.eng}`);
           if (example.chs) {
@@ -434,7 +458,7 @@ export default function FavWords() {
         const totalSeconds = Math.floor(item.timestamp / 1000);
         const videoLink = `https://www.youtube.com/watch?t=${totalSeconds}`;
         lines.push(
-          `   *视频链接 Video Link:* [跳转到视频时间点](${videoLink})`
+          `   *${labels.videoLink}${colon}* [${labels.jumpToTime}](${videoLink})`
         );
       }
 
@@ -535,6 +559,9 @@ export default function FavWords() {
             {i18n("clear_all")}
           </Button>
         </Stack>
+
+        {/* 還沒有收藏任何詞彙：說明怎麼收藏 */}
+        {favList.length === 0 && <EmptyState text={i18n("words_empty")} />}
 
         {/* 手风琴风折叠的生词列表区域 */}
         <Box>

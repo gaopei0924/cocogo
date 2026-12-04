@@ -95,16 +95,19 @@ describe("PopupFooter", () => {
     view.unmount();
   });
 
-  test("keeps the settings button on the right when it is the only button", () => {
+  test("shows one full-width settings button when it is the only button", () => {
+    const onOpenSetting = jest.fn();
     const view = render(
-      <PopupFooter reviewUrl="" supportUrl="" onOpenSetting={jest.fn()} />
+      <PopupFooter reviewUrl="" supportUrl="" onOpenSetting={onOpenSetting} />
     );
 
-    expect(textOf(view.buttons())).toEqual(["setting"]);
-    // 只剩「設定」時 space-between 會把它推到左邊，所以要靠右對齊
-    expect(getComputedStyle(view.container.firstChild).justifyContent).toBe(
-      "flex-end"
-    );
+    const buttons = view.buttons();
+    expect(textOf(buttons)).toEqual(["setting"]);
+    // 單獨一行的小文字按鈕看起來像漏掉排版：改成整排的外框按鈕，前面有齒輪圖示
+    expect(buttons[0].classList.contains("MuiButton-fullWidth")).toBe(true);
+    expect(buttons[0].querySelector("svg")).toBeTruthy();
+    act(() => buttons[0].click());
+    expect(onOpenSetting).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 

@@ -19,6 +19,16 @@ jest.mock("../../hooks/Audio", () => ({
   }),
 }));
 
+jest.mock("../../hooks/I18n", () => {
+  const { I18N } = jest.requireActual("../../config/i18n");
+  return {
+    useI18n:
+      () =>
+      (key, defaultText = "") =>
+        I18N[key]?.zh_TW ?? defaultText,
+  };
+});
+
 jest.mock("query-string", () => ({
   stringify: jest.fn(() => ""),
 }));
@@ -48,6 +58,18 @@ describe("BrowserTtsBtn", () => {
     const { container, root } = renderBrowserTtsBtn();
 
     expect(container.querySelector("button")).toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("has a readable name for screen readers and hover", () => {
+    const { container, root } = renderBrowserTtsBtn();
+    const button = container.querySelector("button");
+
+    expect(button.getAttribute("aria-label")).toBe("朗讀");
+    expect(button.getAttribute("title")).toBe("朗讀");
 
     act(() => {
       root.unmount();

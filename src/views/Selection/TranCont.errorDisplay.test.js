@@ -137,7 +137,7 @@ describe("TranCont error display", () => {
 
     const text = alertText(mounted.container);
     expect(text).toBe(
-      "Translation failed (HTTP 429)\nProvider message: rate limited"
+      "Translation failed (HTTP 429)\nToo many requests, or the quota is used up. Please try again later.\nProvider message: rate limited"
     );
     expectNoRequestDetail(mounted.container.textContent);
   });
@@ -171,7 +171,7 @@ describe("TranCont error display", () => {
     await flushEffects();
 
     expect(alertText(mounted.container)).toBe(
-      `Translation failed (HTTP 401)\nProvider message: Incorrect API key provided: ${REDACTED}.`
+      `Translation failed (HTTP 401)\nThe API key is wrong or no longer valid. Check it under “API Settings” on the options page.\nProvider message: Incorrect API key provided: ${REDACTED}.`
     );
     const [, logText] = kissLog.mock.calls.find(
       ([label]) => label === "selection translate error: "

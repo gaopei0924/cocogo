@@ -465,4 +465,43 @@ describe("YouTubeSubtitleList", () => {
     await Promise.resolve();
     manager.destroy();
   });
+
+  test("匯出的 TXT／MD 用介面語言，不再固定簡體中文", async () => {
+    const { I18N } = jest.requireActual("../config/i18n");
+    const videoEl = createVideoElement();
+    const i18n = (key) => I18N[key]?.zh_TW || "";
+    const manager = new YouTubeSubtitleList(videoEl, i18n, {
+      uiLang: "zh_TW",
+    });
+    const files = [];
+    manager._downloadFile = (content, type, ext) =>
+      files.push({ content, ext });
+    manager.vocabulary = [
+      {
+        word: "hello",
+        phonetic: "həˈləʊ",
+        definition: "你好",
+        examples: [{ eng: "Hello there.", chs: "你好啊。" }],
+        timestamp: 0,
+      },
+    ];
+
+    manager.exportVocabularyAsTxt();
+    manager.exportVocabularyAsMd();
+
+    const txt = files.find((f) => f.ext === "txt").content;
+    const md = files.find((f) => f.ext === "md").content;
+    expect(txt).toContain("生詞本匯出檔");
+    expect(txt).toContain("影片標題：");
+    expect(txt).toContain("音標：[həˈləʊ]");
+    expect(txt).toContain("釋義：你好");
+    expect(txt).toContain("例句：");
+    expect(md).toContain("# 生詞本匯出檔");
+    expect(md).toContain("*釋義：* 你好");
+    for (const content of [txt, md]) {
+      expect(content).not.toMatch(/生词本|导出|音标|释义|视频/);
+    }
+
+    manager.destroy();
+  });
 });

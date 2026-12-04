@@ -66,3 +66,35 @@ describe("Confirm default focus", () => {
     await expect(pending).resolves.toBe(false);
   });
 });
+
+describe("Confirm danger", () => {
+  const buttonByText = (text) =>
+    Array.from(document.querySelectorAll("button")).find(
+      (button) => button.textContent === text
+    );
+
+  test("danger puts the focus on cancel and colors the confirm button red", async () => {
+    const pending = open({ danger: true });
+
+    expect(document.activeElement.textContent).toBe("Keep");
+    expect(buttonByText("Apply").className).toContain(
+      "MuiButton-containedError"
+    );
+    act(() => buttonByText("Apply").click());
+    await expect(pending).resolves.toBe(true);
+  });
+
+  test("an explicit autoFocus still wins over danger", () => {
+    open({ danger: true, autoFocus: "confirm" });
+
+    expect(document.activeElement.textContent).toBe("Apply");
+  });
+
+  test("a normal confirm button is the primary contained button", () => {
+    open({});
+
+    expect(buttonByText("Apply").className).toContain(
+      "MuiButton-containedPrimary"
+    );
+  });
+});

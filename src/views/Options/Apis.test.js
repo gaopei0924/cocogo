@@ -62,6 +62,13 @@ jest.mock("../../apis", () => ({
   apiTranslate: jest.fn(),
 }));
 
+// 「API 設定」一打開先選全域規則正在用的服務（從 storage 讀規則）
+jest.mock("../../libs/storage", () => ({
+  getRulesWithDefault: jest.fn(() => Promise.resolve([])),
+  setRules: jest.fn(() => Promise.resolve()),
+  debounceSyncMeta: jest.fn(),
+}));
+
 jest.mock("../../libs/modelList", () => ({
   ...jest.requireActual("../../libs/modelList"),
   fetchModelList: jest.fn(),
@@ -97,6 +104,11 @@ jest.mock("./ReusableAutocomplete", () => {
 });
 
 const { useApiList, useApiItem } = require("../../hooks/Api");
+const {
+  debounceSyncMeta,
+  getRulesWithDefault,
+  setRules,
+} = require("../../libs/storage");
 
 function createApi(overrides = {}) {
   return {
@@ -1070,6 +1082,238 @@ describe("Apis fill layout", () => {
 
     expectFillLayout(root, stack, masterDetail);
 
+    view.unmount();
+  });
+});
+
+// 「填入金鑰」帶來的 ?api= 與全域規則正在用的服務：一打開就選好，不用在清單裡找
+describe("Apis initial selection", () => {
+  const apis = () => [
+    createApi({ apiSlug: "BuiltinAI", apiName: "BuiltinAI" }),
+    createApi({ apiSlug: "OpenAI", apiName: "OpenAI" }),
+    createApi({ apiSlug: "Claude", apiName: "Claude" }),
+  ];
+  const selectedName = (container) =>
+    container.querySelector(".Mui-selected")?.textContent || "";
+
+  afterEach(() => {
+    window.location.hash = "";
+    getRulesWithDefault.mockImplementation(() => Promise.resolve([]));
+  });
+
+  test("selects the service the global rule uses and marks it in use", async () => {
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "OpenAI" }])
+    );
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    expect(selectedName(view.container)).toContain("OpenAI");
+    expect(selectedName(view.container)).toContain("api_in_use");
+    view.unmount();
+  });
+
+  test("the service named in the link wins over the one in use", async () => {
+    window.location.hash = "#/apis?api=Claude";
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "OpenAI" }])
+    );
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    expect(selectedName(view.container)).toContain("Claude");
+    view.unmount();
+  });
+
+  test("falls back to the first service when nothing matches", async () => {
+    window.location.hash = "#/apis?api=Gone";
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.reject(new Error("storage down"))
+    );
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    expect(selectedName(view.container)).toContain("BuiltinAI");
+    view.unmount();
+  });
+});
+
+describe("Apis use for web pages", () => {
+  const apis = () => [
+    createApi({ apiSlug: "OpenAI", apiName: "OpenAI" }),
+    createApi({ apiSlug: "Claude", apiName: "Claude" }),
+  ];
+  const findUseButton = (container) =>
+    Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "api_use_for_pages"
+    );
+
+  afterEach(() => {
+    window.location.hash = "";
+    getRulesWithDefault.mockImplementation(() => Promise.resolve([]));
+    setRules.mockImplementation(() => Promise.resolve());
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  test("is hidden for the service web pages already use", async () => {
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "OpenAI" }])
+    );
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    expect(findUseButton(view.container)).toBeUndefined();
+    view.unmount();
+  });
+
+  test("switches only the global rule to the selected service", async () => {
+    window.location.hash = "#/apis?api=Claude";
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([
+        { pattern: "example.com", apiSlug: "OpenAI" },
+        { pattern: "*", apiSlug: "OpenAI", toLang: "zh-TW" },
+      ])
+    );
+    setRules.mockImplementation(() => Promise.resolve());
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    const button = findUseButton(view.container);
+    expect(button).toBeDefined();
+    expect(button.disabled).toBe(false);
+    await act(async () => {
+      Simulate.click(button);
+    });
+    await flushEffects();
+
+    expect(setRules).toHaveBeenCalledWith([
+      { pattern: "example.com", apiSlug: "OpenAI" },
+      { pattern: "*", apiSlug: "Claude", toLang: "zh-TW" },
+    ]);
+    expect(debounceSyncMeta).toHaveBeenCalledTimes(1);
+    expect(mockAlert.success).toHaveBeenCalledTimes(1);
+    expect(mockAlert.error).not.toHaveBeenCalled();
+    // 切換後變成「使用中」，按鈕收起來
+    expect(findUseButton(view.container)).toBeUndefined();
+    expect(
+      view.container.querySelector(".Mui-selected")?.textContent
+    ).toContain("api_in_use");
+    view.unmount();
+  });
+
+  test("waits for unsaved changes to be saved first", async () => {
+    window.location.hash = "#/apis?api=Claude";
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "OpenAI" }])
+    );
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    await act(async () => {
+      Simulate.change(getInput(view.container, "apiName"), {
+        target: { name: "apiName", value: "Claude (work)" },
+      });
+    });
+
+    expect(findUseButton(view.container).disabled).toBe(true);
+    view.unmount();
+  });
+
+  test("reports a failed switch instead of pretending it worked", async () => {
+    window.location.hash = "#/apis?api=Claude";
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "OpenAI" }])
+    );
+    setRules.mockImplementation(() => Promise.reject(new Error("quota")));
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    await act(async () => {
+      Simulate.click(findUseButton(view.container));
+    });
+    await flushEffects();
+
+    expect(mockAlert.error).toHaveBeenCalledWith("api_use_for_pages_failed");
+    expect(mockAlert.success).not.toHaveBeenCalled();
+    expect(findUseButton(view.container)).toBeDefined();
+    view.unmount();
+  });
+});
+
+describe("Apis test and save feedback", () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  const renderToast = (node) => {
+    const content = document.createElement("div");
+    const root = createRoot(content);
+    act(() => root.render(node));
+    const text = content.textContent;
+    act(() => root.unmount());
+    return text;
+  };
+
+  test("a failed test shows a readable message, not the raw response", async () => {
+    apiTranslate.mockRejectedValue(
+      new Error(
+        JSON.stringify({
+          url: "https://api.openai.com/v1/chat/completions",
+          status: 401,
+          statusText: "Unauthorized",
+          response: { error: { message: "Incorrect API key provided" } },
+        })
+      )
+    );
+    const view = await renderApis();
+
+    await act(async () => {
+      Simulate.click(getButton(view.container, "click_test"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockAlert.error).toHaveBeenCalledTimes(1);
+    const text = renderToast(mockAlert.error.mock.calls[0][0]);
+    expect(text).toContain("test_failed");
+    expect(text).toContain("page_error_hint_auth");
+    expect(text).not.toContain("{");
+    expect(text).not.toContain("api.openai.com");
+    view.unmount();
+  });
+
+  test("a test of unsaved settings says they still need saving", async () => {
+    apiTranslate.mockResolvedValue({ trText: "敏捷的棕色狐狸" });
+    const view = await renderApis();
+
+    await act(async () => {
+      Simulate.change(getInput(view.container, "apiName"), {
+        target: { name: "apiName", value: "OpenAI (work)" },
+      });
+    });
+    await act(async () => {
+      Simulate.click(getButton(view.container, "click_test"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockAlert.success).toHaveBeenCalledTimes(1);
+    expect(renderToast(mockAlert.success.mock.calls[0][0])).toContain(
+      "test_success_unsaved"
+    );
+    view.unmount();
+  });
+
+  test("saving confirms which service was saved", async () => {
+    const update = jest.fn();
+    const view = await renderApis(createApi(), update);
+
+    await act(async () => {
+      Simulate.change(getInput(view.container, "apiName"), {
+        target: { name: "apiName", value: "OpenAI (work)" },
+      });
+    });
+    await act(async () => {
+      Simulate.click(getSaveButton(view.container));
+    });
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(mockAlert.success).toHaveBeenCalledWith("api_saved");
     view.unmount();
   });
 });

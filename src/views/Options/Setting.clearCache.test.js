@@ -36,6 +36,10 @@ jest.mock("../../hooks/Setting", () => ({
 }));
 
 const mockAlert = { success: jest.fn(), error: jest.fn() };
+const mockConfirm = jest.fn();
+jest.mock("../../hooks/Confirm", () => ({
+  useConfirm: () => mockConfirm,
+}));
 jest.mock("../../hooks/Alert", () => ({
   useAlert: () => mockAlert,
 }));
@@ -82,11 +86,25 @@ async function clickClearAll() {
 describe("基本設定：立即清除全部快取", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // 預設按下確認；個別測試再改成取消
+    mockConfirm.mockResolvedValue(true);
   });
 
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+  });
+
+  test("先確認；按取消就不清除", async () => {
+    mockConfirm.mockResolvedValue(false);
+    await renderSettings();
+
+    await clickClearAll();
+
+    expect(mockConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ danger: true, message: "clear_cache_confirm" })
+    );
+    expect(tryClearCaches).not.toHaveBeenCalled();
   });
 
   test("清除成功才顯示成功", async () => {

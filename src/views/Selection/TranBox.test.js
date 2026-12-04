@@ -372,6 +372,59 @@ describe("TranBox 的對話框語意", () => {
     expect(dialog.hasAttribute("aria-modal")).toBe(false);
   });
 
+  test("框裡的按鍵不傳到網頁（避免觸發網頁自己的快速鍵）", () => {
+    rendered = renderTranBox();
+    const dialog = getDialog();
+    const pageKeyHandler = jest.fn();
+    document.addEventListener("keydown", pageKeyHandler);
+    document.addEventListener("keyup", pageKeyHandler);
+
+    const inner = getButton(rendered.container, "close");
+    act(() => {
+      inner.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", bubbles: true })
+      );
+      inner.dispatchEvent(
+        new KeyboardEvent("keyup", { key: "k", bubbles: true })
+      );
+    });
+
+    expect(dialog.contains(inner)).toBe(true);
+    expect(pageKeyHandler).not.toHaveBeenCalled();
+    document.removeEventListener("keydown", pageKeyHandler);
+    document.removeEventListener("keyup", pageKeyHandler);
+  });
+
+  test("Esc 照常傳到 document：按 Esc 關閉翻譯框靠它", () => {
+    rendered = renderTranBox();
+    const pageKeyHandler = jest.fn();
+    document.addEventListener("keydown", pageKeyHandler);
+
+    act(() => {
+      getButton(rendered.container, "close").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+    });
+
+    expect(pageKeyHandler).toHaveBeenCalledTimes(1);
+    document.removeEventListener("keydown", pageKeyHandler);
+  });
+
+  test("capture 階段的監聽（Cocogo 自己的快速鍵）仍收得到框裡的按鍵", () => {
+    rendered = renderTranBox();
+    const captureHandler = jest.fn();
+    window.addEventListener("keydown", captureHandler, true);
+
+    act(() => {
+      getButton(rendered.container, "close").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "i", altKey: true, bubbles: true })
+      );
+    });
+
+    expect(captureHandler).toHaveBeenCalledTimes(1);
+    window.removeEventListener("keydown", captureHandler, true);
+  });
+
   test("翻譯框關著時不留下對話框", () => {
     rendered = renderTranBox({ showBox: false });
 

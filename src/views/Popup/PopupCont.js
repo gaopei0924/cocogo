@@ -36,7 +36,7 @@ import { tryClearCaches } from "../../libs/cache";
 import { kissLog } from "../../libs/log";
 import { ignoreSelectAutofill } from "../../libs/trustedEvent";
 import { getDomainOptions, truncateMiddle } from "../../libs/url";
-import { localizeLangOptions, shortLangName } from "../../libs/langOptions";
+import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
 import { useSetting } from "../../hooks/Setting";
 import PopupFooter from "./PopupFooter";
@@ -272,8 +272,12 @@ export default function PopupCont({
     setSelectedDomain(e.target.value)
   );
 
+  // 清除快取會清掉所有網站的譯文，AI 服務重新翻譯要再付費：先在面板裡問一次
+  const [confirmingClearCache, setConfirmingClearCache] = useState(false);
+
   // 手动清除本地的网页翻译缓存数据，依實際結果給使用者回饋
   const handleClearCache = async () => {
+    setConfirmingClearCache(false);
     const cleared = await tryClearCaches();
     setSnackbar({
       open: true,
@@ -398,10 +402,6 @@ export default function PopupCont({
 
   // 原文語言選項：「auto」顯示成介面語言的「自動偵測」（約 40 項，每次重算即可，i18n 每次渲染都是新函式）
   const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
-  // 面板只有 360px 寬，選好的語言只顯示名稱前半段（「繁體中文 - Traditional Chinese」→「繁體中文」），
-  // 完整名稱會被截成「繁體中文 - Tr…」；下拉清單裡仍是完整名稱
-  const renderLangValue = (options) => (value) =>
-    shortLangName(options.find(([lang]) => lang === value)?.[1] ?? value);
 
   // 快捷提取各种交互开关的当前启用状态
   const tranboxEnabled = setting?.tranboxSetting?.transOpen;
@@ -553,7 +553,7 @@ export default function PopupCont({
           select
           SelectProps={{
             MenuProps: { disablePortal: true },
-            renderValue: renderLangValue(fromLangOptions),
+            renderValue: renderShortLang(fromLangOptions),
           }}
           size="small"
           value={fromLang}
@@ -573,7 +573,7 @@ export default function PopupCont({
           select
           SelectProps={{
             MenuProps: { disablePortal: true },
-            renderValue: renderLangValue(OPT_LANGS_TO),
+            renderValue: renderShortLang(OPT_LANGS_TO),
           }}
           size="small"
           value={toLang}
@@ -656,7 +656,7 @@ export default function PopupCont({
                   component="button"
                   type="button"
                   variant="caption"
-                  onClick={handleOpenApiSetting}
+                  onClick={() => handleOpenApiSetting(ruleApiSlug)}
                   sx={{ verticalAlign: "baseline", fontWeight: 600 }}
                 >
                   {i18n("key_missing_fix")}
@@ -714,10 +714,39 @@ export default function PopupCont({
                 : "add_to_blacklist"
             )}
           </Button>
-          <Button variant="text" onClick={handleClearCache}>
-            {i18n("clear_cache")}
+          <Button
+            variant="text"
+            onClick={() => setConfirmingClearCache(true)}
+            disabled={confirmingClearCache}
+          >
+            {i18n("clear_all_cache")}
           </Button>
         </Stack>
+        {confirmingClearCache && (
+          <MuiAlert
+            severity="warning"
+            role="alertdialog"
+            aria-label={i18n("clear_all_cache")}
+            // 預設焦點在「取消」：多按一下 Enter 不會把快取清掉
+            action={
+              <Stack direction="row" spacing={0.5} alignItems="center">
+                <Button color="inherit" size="small" onClick={handleClearCache}>
+                  {i18n("clear_cache_confirm_action")}
+                </Button>
+                <Button
+                  color="inherit"
+                  size="small"
+                  autoFocus
+                  onClick={() => setConfirmingClearCache(false)}
+                >
+                  {i18n("cancel")}
+                </Button>
+              </Stack>
+            }
+          >
+            {i18n("clear_cache_confirm")}
+          </MuiAlert>
+        )}
         {/* 底部支持連結及通用设置入口（與無法使用狀態共用） */}
         <PopupFooter onOpenSetting={handleOpenSetting} />
       </Stack>

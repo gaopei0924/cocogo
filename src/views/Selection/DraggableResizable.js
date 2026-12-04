@@ -202,16 +202,10 @@ export default function DraggableResizable({
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
 
-  // 深色模式下，为悬浮翻译小窗口提供精美的外发光日食效果阴影
+  // 一圈細邊框加柔和的投影，和網頁分得開；深色模式不再用白色外光暈（看起來像發光的框）
   const glowShadow = isDark
-    ? `
-        0 0 0 1px rgba(255,255,255,0.18),
-        0 0 10px 2px rgba(255,255,255,0.18),
-        0 8px 32px rgba(0,0,0,0.35)
-      `
-    : ` 
-        0 4px 18px rgba(0, 0, 0, 0.15)
-      `;
+    ? "0 0 0 1px rgba(148,163,184,0.24), 0 12px 32px rgba(0,0,0,0.5)"
+    : "0 0 0 1px rgba(15,23,42,0.06), 0 8px 24px rgba(15,23,42,0.14)";
 
   const opts = {
     size,
@@ -235,8 +229,7 @@ export default function DraggableResizable({
         gridTemplateColumns: `${lineWidth * 2}px ${size.w}px ${lineWidth * 2}px`,
         gridTemplateRows: `${lineWidth * 2}px auto ${lineWidth * 2}px`,
         zIndex: 2147483647,
-        borderRadius: "12px",
-        overflow: "hidden",
+        // 不裁切：四周只有 8px 的拉伸區，裁掉的話卡片的投影會被切成一條直線
       }}
       {...props}
     >
@@ -284,7 +277,8 @@ export default function DraggableResizable({
           width: size.w,
           maxWidth: size.w,
           minWidth: 0,
-          borderRadius: 4,
+          // 用字串指定像素：sx 的數字會乘上主題的圓角 10，4 會變成 40px，短譯文看起來像膠囊
+          borderRadius: "12px",
           overflow: "hidden",
           backgroundColor: theme.palette.background.paper,
           boxShadow: glowShadow,

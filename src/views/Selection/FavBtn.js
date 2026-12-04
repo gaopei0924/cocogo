@@ -4,6 +4,7 @@ import FavoriteBorderIcon from "@mui/icons-material/FavoriteBorder";
 import { useState } from "react";
 import { useFavWords } from "../../hooks/FavWords";
 import { kissLog } from "../../libs/log";
+import { useI18n } from "../../hooks/I18n";
 
 /**
  * 收藏生词按钮组件 (红心图标)
@@ -16,6 +17,10 @@ export default function FavBtn({ word, title }) {
   // 使用自定义的 useFavWords 获取收藏的生词列表及切换收藏状态的方法
   const { favWords, toggleFav } = useFavWords();
   const [loading, setLoading] = useState(false);
+  const i18n = useI18n();
+  // 收藏後提示改成「已收藏（再按一次取消收藏）」，愛心用主題色；aria-pressed 讓螢幕閱讀器念出目前狀態
+  const saved = Boolean(favWords[word]);
+  const label = saved ? i18n("collected") : title || i18n("collect");
 
   // 点击触发收藏/取消收藏
   const handleClick = () => {
@@ -35,10 +40,13 @@ export default function FavBtn({ word, title }) {
       disabled={loading}
       size="small"
       onClick={handleClick}
-      title={title}
+      title={label}
+      aria-label={label}
+      aria-pressed={saved}
+      color={saved ? "primary" : "default"}
     >
       {/* 如果单词已存在于生词本中，渲染实心红心，否则为空心红心 */}
-      {favWords[word] ? (
+      {saved ? (
         <FavoriteIcon fontSize="inherit" />
       ) : (
         <FavoriteBorderIcon fontSize="inherit" />

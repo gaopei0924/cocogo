@@ -24,6 +24,7 @@ import {
 import { useState, useEffect, useMemo } from "react";
 import { useI18n } from "../../hooks/I18n";
 import Typography from "@mui/material/Typography";
+import EmptyState from "./EmptyState";
 import Accordion from "@mui/material/Accordion";
 import AccordionSummary from "@mui/material/AccordionSummary";
 import AccordionDetails from "@mui/material/AccordionDetails";
@@ -67,7 +68,7 @@ import CancelIcon from "@mui/icons-material/Cancel";
 import SaveIcon from "@mui/icons-material/Save";
 import ValidationInput from "../../hooks/ValidationInput";
 import { kissLog } from "../../libs/log";
-import { localizeLangOptions } from "../../libs/langOptions";
+import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
 import { useApiList } from "../../hooks/Api";
 import ShowMoreButton from "./ShowMoreButton";
 import { useConfirm } from "../../hooks/Confirm";
@@ -92,6 +93,7 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
   const editMode = useMemo(() => !!rule, [rule]);
 
   const i18n = useI18n();
+  const confirm = useConfirm();
   // 原文語言選項：「auto」顯示成「自動偵測」（i18n 每次渲染都是新函式，不用 useMemo）
   const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
   // 编辑模式下默认禁用输入框，点击编辑按钮后才允许修改
@@ -261,11 +263,15 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
   };
 
   // 全局继承选项（仅在非全局配置项本身编辑时展示，用于子配置继承全局配置值）
+  // 值還是 "*"（存檔格式不變），但選單與欄位顯示「跟隨全域規則」：只寫一個星號看不出意思
   const GlobalItem = rule?.pattern !== "*" && (
     <MenuItem key={GLOBAL_KEY} value={GLOBAL_KEY}>
-      {GLOBAL_KEY}
+      {i18n("follow_global_rule")}
     </MenuItem>
   );
+  // 語言欄位用簡短名稱顯示（renderShortLang），選到「跟隨全域規則」時也要顯示文字而不是 "*"
+  const globalLangFallback = (code) =>
+    code === GLOBAL_KEY ? i18n("follow_global_rule") : String(code);
 
   return (
     <form onSubmit={handleSubmit}>
@@ -381,6 +387,12 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
                 size="small"
                 fullWidth
                 name="fromLang"
+                SelectProps={{
+                  renderValue: renderShortLang(
+                    fromLangOptions,
+                    globalLangFallback
+                  ),
+                }}
                 value={fromLang}
                 label={i18n("from_lang")}
                 disabled={disabled}
@@ -401,6 +413,12 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
                 size="small"
                 fullWidth
                 name="toLang"
+                SelectProps={{
+                  renderValue: renderShortLang(
+                    OPT_LANGS_TO,
+                    globalLangFallback
+                  ),
+                }}
                 value={toLang}
                 label={i18n("to_lang")}
                 disabled={disabled}
@@ -798,9 +816,20 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
                     <Button
                       size="small"
                       variant="outlined"
-                      onClick={(e) => {
+                      onClick={async (e) => {
                         e.preventDefault();
-                        rules.del(rule.pattern);
+                        const isConfirmed = await confirm({
+                          message: i18n("delete_rule_confirm").replace(
+                            "{pattern}",
+                            rule.pattern
+                          ),
+                          confirmText: i18n("delete"),
+                          cancelText: i18n("cancel"),
+                          danger: true,
+                        });
+                        if (isConfirmed) {
+                          rules.del(rule.pattern);
+                        }
                       }}
                       startIcon={<DeleteIcon />}
                     >
@@ -1090,9 +1119,14 @@ function UserRules({ subRules, rules }) {
 
   // 清空所有自定义规则
   const handleClearAll = async () => {
+    const count = (rules.list || []).filter(
+      (item) => item.pattern !== GLOBAL_KEY
+    ).length;
     const isConfirmed = await confirm({
-      confirmText: i18n("confirm_title"),
+      message: i18n("clear_rules_confirm").replace("{count}", count),
+      confirmText: i18n("delete_all"),
       cancelText: i18n("cancel"),
+      danger: true,
     });
     if (isConfirmed) {
       rules.clear();
@@ -1181,6 +1215,11 @@ function UserRules({ subRules, rules }) {
         />
       )}
 
+      {/* 還沒有任何個人規則：說明這裡會放什麼、沒設定的網站照全域規則 */}
+      {!showAdd && rules.list.every((rule) => rule.pattern === GLOBAL_KEY) && (
+        <EmptyState text={i18n("rules_empty")} />
+      )}
+
       {/* 用户自定义的域名/网址规则列表（支持输入匹配过滤，排除 '*' 全局配置） */}
       <Box>
         {rules.list
@@ -1228,9 +1267,20 @@ function SubRulesItem({
 }) {
   const [loading, setLoading] = useState(false);
   const alert = useAlert();
+  const confirm = useConfirm();
+  const i18n = useI18n();
 
-  // 删除订阅规则源
+  // 删除订阅规则源（先確認：訂閱的規則與停用設定會一起移除）
   const handleDel = async () => {
+    const isConfirmed = await confirm({
+      message: i18n("delete_subscription_confirm").replace("{url}", url),
+      confirmText: i18n("delete"),
+      cancelText: i18n("cancel"),
+      danger: true,
+    });
+    if (!isConfirmed) {
+      return;
+    }
     try {
       await delSub(url); // 从订阅列表中移除 URL
       await delSubRules(url); // 删除本地缓存的对应规则集数据

@@ -171,8 +171,13 @@ function StyleFields({ customStyle, deleteStyle, updateStyle, isBuiltin }) {
   // 二次确认删除自定义样式
   const handleDelete = async () => {
     const isConfirmed = await confirm({
+      message: i18n("delete_style_confirm").replace(
+        "{name}",
+        formData?.styleName || customStyle.styleName || ""
+      ),
       confirmText: i18n("delete"),
       cancelText: i18n("cancel"),
+      danger: true,
     });
 
     if (isConfirmed) {

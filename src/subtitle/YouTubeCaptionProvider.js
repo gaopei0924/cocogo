@@ -894,6 +894,7 @@ class YouTubeCaptionProvider {
 
     if (showList && !this.#subtitleListManager) {
       this.#subtitleListManager = new YouTubeSubtitleList(videoEl, this.#i18n, {
+        uiLang: this.#setting.uiLang || DEFAULT_UI_LANG,
         // 字幕清單的查字一樣送到 Bing 字典：使用者同意使用第三方服務才開
         enableHoverLookup:
           this.#setting.allowThirdPartyLookups === true &&

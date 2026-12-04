@@ -17,6 +17,11 @@ HTMLElement.prototype.scrollTo = jest.fn();
 // 不是在等待；機器忙的時候單一測試可能超過 Jest 預設的 5 秒，所以放寬到 30 秒。
 jest.setTimeout(30000);
 
+// 「API 設定」一打開先選全域規則正在用的服務（從 storage 讀規則）
+jest.mock("../../libs/storage", () => ({
+  getRulesWithDefault: jest.fn(() => Promise.resolve([])),
+}));
+
 jest.mock("../../hooks/I18n", () => ({
   useI18n: () => (key, fallback) => fallback || key,
 }));

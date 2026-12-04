@@ -11,6 +11,12 @@ import { alpha, darken } from "@mui/material/styles";
 import { BRAND_COLOR, BRAND_COLOR_STRONG } from "../config/brand";
 import { parseJumpMessage } from "./youtubeMessages.js";
 import { subscribeAddWord } from "../libs/addWordChannel.js";
+import {
+  exportColon,
+  exportLabels,
+  exportLine,
+  formatExportTime,
+} from "../libs/wordExport.js";
 
 // 字幕清單面板的主題變數。強調色一律取自品牌色票：
 // 亮色用 BRAND_COLOR_STRONG（白底 5.36:1），暗色用 BRAND_COLOR（深底約 5.1:1），都過 WCAG AA。
@@ -61,11 +67,13 @@ export class YouTubeSubtitleList {
   constructor(
     videoElement,
     i18n = () => "",
-    { enableHoverLookup = false } = {}
+    { enableHoverLookup = false, uiLang = "" } = {}
   ) {
     this.videoEl = videoElement;
     this.i18n = i18n;
     this.enableHoverLookup = enableHoverLookup;
+    // 匯出生詞本時的日期格式與冒號跟著介面語言
+    this.uiLang = uiLang;
 
     // --- 数据源缓存 ---
     // 双语字幕主列表数组。结构：{ start: number, end: number, text: string, translation: string }
@@ -1268,7 +1276,7 @@ export class YouTubeSubtitleList {
     // 使得导出的中文 CSV 文件在 Windows 版 Microsoft Excel 双击直接打开时能够被正确识别编码，彻底告别乱码。
     const csvContent = [
       `"${this._getYouTubeVideoTitle()}",,,,,,,`,
-      `"${videoId ? `https://www.youtube.com/watch?v=${videoId}` : "生词本"}",,,,,,,`,
+      `"${videoId ? `https://www.youtube.com/watch?v=${videoId}` : exportLabels(this.i18n).title.replace(/"/g, '""')}",,,,,,,`,
       `,,,,,,,,`,
       header,
       ...rows,
@@ -1282,22 +1290,30 @@ export class YouTubeSubtitleList {
     if (this.vocabulary.length === 0) return;
     const videoId = this._getYouTubeVideoId();
     const lines = [];
+    // 標題與欄位名稱跟著介面語言（原本固定簡體中文）
+    const uiLang = this.uiLang;
+    const labels = exportLabels(this.i18n);
+    const line = (label, value) => exportLine(label, value, uiLang);
 
-    lines.push("生词本导出文件");
-    lines.push(`视频标题: ${this._getYouTubeVideoTitle()}`);
+    lines.push(labels.title);
+    lines.push(line(labels.videoTitle, this._getYouTubeVideoTitle()));
     if (videoId)
-      lines.push(`视频链接: https://www.youtube.com/watch?v=${videoId}`);
-    lines.push(`导出时间: ${new Date().toLocaleString("zh-CN")}`);
+      lines.push(
+        line(labels.videoLink, `https://www.youtube.com/watch?v=${videoId}`)
+      );
+    lines.push(line(labels.time, formatExportTime(uiLang)));
     lines.push("");
 
     this.vocabulary.forEach((item, index) => {
       lines.push(`${index + 1}. ${item.word}`);
       const cleanPhonetic = item.phonetic;
-      if (cleanPhonetic) lines.push(`   音标: [${cleanPhonetic}]`);
-      if (item.definition) lines.push(`   释义: ${item.definition}`);
+      if (cleanPhonetic)
+        lines.push(`   ${line(labels.phonetic, `[${cleanPhonetic}]`)}`);
+      if (item.definition)
+        lines.push(`   ${line(labels.definition, item.definition)}`);
 
       if (item.examples && item.examples.length > 0) {
-        lines.push("   例句:");
+        lines.push(`   ${labels.examples}${exportColon(uiLang)}`);
         item.examples.slice(0, 2).forEach((ex, i) => {
           lines.push(`   ${i + 1}. ${ex.eng}`);
           if (ex.chs) lines.push(`      ${ex.chs}`);
@@ -1305,7 +1321,7 @@ export class YouTubeSubtitleList {
       }
       if (item.timestamp && videoId) {
         lines.push(
-          `   视频链接: https://www.youtube.com/watch?v=${videoId}&t=${Math.floor(item.timestamp / 1000)}s`
+          `   ${line(labels.videoLink, `https://www.youtube.com/watch?v=${videoId}&t=${Math.floor(item.timestamp / 1000)}s`)}`
         );
       }
       lines.push("");
@@ -1322,22 +1338,31 @@ export class YouTubeSubtitleList {
       ? `https://www.youtube.com/watch?v=${videoId}`
       : "";
 
+    const uiLang = this.uiLang;
+    const labels = exportLabels(this.i18n);
+    const colon = exportColon(uiLang);
     const lines = [];
-    lines.push("# 生词本导出文件");
-    lines.push(`**视频标题:** ${this._getYouTubeVideoTitle()}`);
-    if (videoLink) lines.push(`**视频链接:** [${videoLink}](${videoLink})`);
-    lines.push(`**导出时间:** ${new Date().toLocaleString("zh-CN")}`);
+    lines.push(`# ${labels.title}`);
+    lines.push(
+      `**${labels.videoTitle}${colon}** ${this._getYouTubeVideoTitle()}`
+    );
+    if (videoLink)
+      lines.push(
+        `**${labels.videoLink}${colon}** [${videoLink}](${videoLink})`
+      );
+    lines.push(`**${labels.time}${colon}** ${formatExportTime(uiLang)}`);
     lines.push("");
 
     this.vocabulary.forEach((item, index) => {
       lines.push(`${index + 1}. **${item.word}**`);
       const cleanPhonetic = item.phonetic;
-      if (cleanPhonetic) lines.push(`   *音标 Phonetic:* [${cleanPhonetic}]`);
+      if (cleanPhonetic)
+        lines.push(`   *${labels.phonetic}${colon}* [${cleanPhonetic}]`);
       if (item.definition)
-        lines.push(`   *释义 Definition:* ${item.definition}`);
+        lines.push(`   *${labels.definition}${colon}* ${item.definition}`);
 
       if (item.examples && item.examples.length > 0) {
-        lines.push("   *例句 Examples:*");
+        lines.push(`   *${labels.examples}${colon}*`);
         item.examples.slice(0, 2).forEach((ex, i) => {
           lines.push(`   ${i + 1}. ${ex.eng}`);
           if (ex.chs) lines.push(`      ${ex.chs}`);
@@ -1345,7 +1370,9 @@ export class YouTubeSubtitleList {
       }
       if (item.timestamp && videoId) {
         const link = `https://www.youtube.com/watch?v=${videoId}&t=${Math.floor(item.timestamp / 1000)}s`;
-        lines.push(`   *视频链接 Video Link:* [跳转到视频时间点](${link})`);
+        lines.push(
+          `   *${labels.videoLink}${colon}* [${labels.jumpToTime}](${link})`
+        );
       }
       lines.push("");
     });

@@ -636,6 +636,25 @@ describe("opening the settings page", () => {
     expect(browser.runtime.openOptionsPage).not.toHaveBeenCalled();
   });
 
+  test("selects the service that needs a key", async () => {
+    await dispatch(MSG_OPEN_OPTIONS, { path: "/apis", apiSlug: "OpenAI" });
+
+    expect(browser.tabs.create).toHaveBeenCalledWith({
+      url: "chrome-extension://cocogo/options.html#/apis?api=OpenAI",
+    });
+  });
+
+  test.each([["../popup.html"], ["OpenAI&x=1"], ["a/b"], [42]])(
+    "drops a malformed service id (%p)",
+    async (apiSlug) => {
+      await dispatch(MSG_OPEN_OPTIONS, { path: "/apis", apiSlug });
+
+      expect(browser.tabs.create).toHaveBeenCalledWith({
+        url: "chrome-extension://cocogo/options.html#/apis",
+      });
+    }
+  );
+
   test.each([
     [undefined],
     [{ path: "https://evil.example/" }],

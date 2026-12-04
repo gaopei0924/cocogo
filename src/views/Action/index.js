@@ -10,6 +10,11 @@ import { MSG_OPEN_OPTIONS, MSG_POPUP_TOGGLE, newI18n } from "../../config";
 import PopupCont from "../Popup/PopupCont";
 import { isExt } from "../../libs/client";
 import { sendBgMsg } from "../../libs/msg";
+import {
+  OPTIONS_API_PATH,
+  buildApiSettingPath,
+  isLinkableApiSlug,
+} from "../../libs/optionsLink";
 import { subscribeInnerAction } from "../../libs/innerChannel";
 import { useEscapeToClose } from "../../hooks/useTranboxShortcuts";
 
@@ -32,12 +37,20 @@ export default function Action({ translator, processActions }) {
     }
   }, []);
 
-  // 沒有金鑰的提示旁「填入金鑰」：直接打開設定頁的 API 設定（背景頁只接受固定的幾個分頁）
-  const handleOpenApiSetting = useCallback(() => {
+  // 沒有金鑰的提示旁「填入金鑰」：直接打開設定頁的 API 設定並先選好缺金鑰的服務
+  // （背景頁只接受固定的幾個分頁，服務代號格式不合就忽略）
+  const handleOpenApiSetting = useCallback((apiSlug) => {
+    const linkable = isLinkableApiSlug(apiSlug) ? apiSlug : undefined;
     if (isExt) {
-      sendBgMsg(MSG_OPEN_OPTIONS, { path: "/apis" });
+      sendBgMsg(MSG_OPEN_OPTIONS, {
+        path: OPTIONS_API_PATH,
+        apiSlug: linkable,
+      });
     } else {
-      window.open(`${process.env.REACT_APP_OPTIONSPAGE}#/apis`, "_blank");
+      window.open(
+        `${process.env.REACT_APP_OPTIONSPAGE}#${buildApiSettingPath(linkable)}`,
+        "_blank"
+      );
     }
   }, []);
 

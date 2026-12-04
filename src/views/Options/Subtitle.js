@@ -33,6 +33,7 @@ import { usePromptList } from "../../hooks/Prompt";
 import ValidationInput from "../../hooks/ValidationInput";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { normalizeSubtitleMode } from "../../subtitle/modes";
+import { renderShortLang } from "../../libs/langOptions";
 
 /**
  * 将 CSS 字符串解析成键值对 JavaScript 对象
@@ -854,6 +855,7 @@ export default function SubtitleSetting() {
                 select
                 size="small"
                 name="toLang"
+                SelectProps={{ renderValue: renderShortLang(OPT_LANGS_TO) }}
                 value={toLang}
                 label={i18n("to_lang")}
                 onChange={handleChange}

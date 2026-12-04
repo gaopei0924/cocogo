@@ -6,9 +6,12 @@ import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import MenuItem from "@mui/material/MenuItem";
 import Link from "@mui/material/Link";
+import Tooltip from "@mui/material/Tooltip";
+import FormHelperText from "@mui/material/FormHelperText";
 import { useSetting } from "../../hooks/Setting";
 import { useI18n } from "../../hooks/I18n";
 import { useAlert } from "../../hooks/Alert";
+import { useConfirm } from "../../hooks/Confirm";
 import { isExt } from "../../libs/client";
 import { browser } from "../../libs/browser";
 import Grid from "@mui/material/Grid";
@@ -41,6 +44,8 @@ import NetworkListField from "./NetworkListField";
 import KeyFallbackSwitch from "./KeyFallbackSwitch";
 import ThirdPartyConsentSwitch from "./ThirdPartyConsentSwitch";
 import ValidationInput from "../../hooks/ValidationInput";
+import { ApiFormAccordion, ApiFormSection } from "./ApiFormSection";
+import { renderShortLang } from "../../libs/langOptions";
 
 /**
  * 包装单个快捷键录入表单项组件
@@ -56,6 +61,7 @@ function ShortcutItem({ action, label }) {
  * 展示扩展版快捷键的组件 (仅 Extension 模式)
  */
 function ExtCommands() {
+  const i18n = useI18n();
   const [commands, setCommands] = useState([]);
 
   useEffect(() => {
@@ -95,26 +101,35 @@ function ExtCommands() {
     }
   };
 
+  // 沒設定的快捷鍵寫「未設定」：空白欄位會讓標題落在框裡，看起來像是已經設好的值
   return (
     <Box>
       <Grid container spacing={2} columns={12}>
         {commands.map((cmd) => (
-          <Grid item xs={12} sm={12} md={6} lg={3} key={cmd.name}>
+          <Grid item xs={12} sm={6} lg={3} key={cmd.name}>
             <Stack direction="row" alignItems="flex-start">
               <TextField
                 size="small"
                 label={cmd.description}
-                value={cmd.shortcut || ""}
+                value={cmd.shortcut || i18n("shortcut_unset")}
                 fullWidth
                 disabled
               />
-              <IconButton onClick={handleEdit}>
-                <EditIcon />
-              </IconButton>
+              <Tooltip title={i18n("shortcut_edit")}>
+                <IconButton
+                  onClick={handleEdit}
+                  aria-label={`${i18n("shortcut_edit")}：${cmd.description}`}
+                >
+                  <EditIcon />
+                </IconButton>
+              </Tooltip>
             </Stack>
           </Grid>
         ))}
       </Grid>
+      <FormHelperText sx={{ mt: 1 }}>
+        {i18n("shortcut_edit_helper")}
+      </FormHelperText>
     </Box>
   );
 }
@@ -127,6 +142,7 @@ export default function Settings() {
   // 设置 Hook
   const { setting, updateSetting } = useSetting();
   const alert = useAlert();
+  const confirm = useConfirm();
   // 悬浮查词 FAB 浮球设置 Hook
   const { fab, updateFab } = useFab();
 
@@ -153,6 +169,16 @@ export default function Settings() {
   // 清除本機的翻譯請求快取：等清除完成，依實際結果顯示成功或失敗
   // （tryClearCaches 自己會記錄錯誤，失敗時回傳 false）
   const handleClearCache = async () => {
+    // 清掉的是所有網站的譯文，AI 服務重新翻譯要再付費，先確認
+    const isConfirmed = await confirm({
+      message: i18n("clear_cache_confirm"),
+      confirmText: i18n("clear_cache_confirm_action"),
+      cancelText: i18n("cancel"),
+      danger: true,
+    });
+    if (!isConfirmed) {
+      return;
+    }
     const cleared = await tryClearCaches();
     if (cleared) {
       alert.success(i18n("popup_cache_cleared"));
@@ -182,329 +208,186 @@ export default function Settings() {
   // 解构 FAB 悬浮球的显隐状态及点击后的默认交互行为
   const { isHide = false, fabClickAction = 0 } = fab || {};
 
+  // 進階設定預設收合：大部分人不需要調整，展開狀態只在這次打開設定頁時記得
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
   return (
     <Box>
       <Stack spacing={3}>
-        {/* 資料匯入匯出控制列（🔒 匯出預設不含金鑰，見 SettingBackup） */}
-        <SettingBackup />
-
-        {/* 基础参数网格配置区 */}
-        <Box>
-          <Grid container spacing={2} columns={12}>
-            {/* 设置面板用户界面语言 */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="uiLang"
-                value={uiLang}
-                label={i18n("ui_lang")}
-                onChange={handleChange}
-              >
-                {UI_LANGS.map(([lang, name]) => (
-                  <MenuItem key={lang} value={lang}>
-                    {name}
+        {/* 一般：最常調整的幾項 */}
+        <ApiFormSection title={i18n("settings_section_general")}>
+          {/* Grid 外面包 Box：段落的 Stack 會把子元素的 margin 歸零，Grid 的負邊距不見會整排右偏 */}
+          <Box>
+            <Grid container spacing={2} columns={12}>
+              {/* 设置面板用户界面语言 */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  name="uiLang"
+                  value={uiLang}
+                  label={i18n("ui_lang")}
+                  onChange={handleChange}
+                >
+                  {UI_LANGS.map(([lang, name]) => (
+                    <MenuItem key={lang} value={lang}>
+                      {name}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+              {/* 網頁上的浮動按鈕：顯示或隱藏（原本的標題「隱藏浮動按鈕」配上「隱藏」選項是雙重否定） */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  name="isHide"
+                  value={isHide}
+                  label={i18n("fab_button")}
+                  onChange={(e) => {
+                    updateFab({ isHide: e.target.value });
+                  }}
+                >
+                  <MenuItem value={false}>{i18n("show")}</MenuItem>
+                  <MenuItem value={true}>{i18n("hide")}</MenuItem>
+                </TextField>
+              </Grid>
+              {/* 点击悬浮球时触发的行为 (直接展示菜单或立即启动全文双语翻译) */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  name="fabClickAction"
+                  value={fabClickAction}
+                  label={i18n("fab_click_action")}
+                  onChange={(e) =>
+                    updateFab({ fabClickAction: e.target.value })
+                  }
+                >
+                  <MenuItem value={0}>{i18n("fab_click_menu")}</MenuItem>
+                  <MenuItem value={1}>{i18n("fab_click_translate")}</MenuItem>
+                </TextField>
+              </Grid>
+              {/* 浏览器右键上下文菜单的展示层级 */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  name="contextMenuType"
+                  value={contextMenuType}
+                  label={i18n("context_menus")}
+                  onChange={handleChange}
+                >
+                  <MenuItem value={0}>{i18n("hide_context_menus")}</MenuItem>
+                  <MenuItem value={1}>{i18n("simple_context_menus")}</MenuItem>
+                  <MenuItem value={2}>
+                    {i18n("secondary_context_menus")}
                   </MenuItem>
-                ))}
-              </TextField>
+                </TextField>
+              </Grid>
+              {/* 移动端/触屏端特定的触摸手势快捷翻译触发方式 */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  name="touchModes"
+                  value={touchModes}
+                  label={i18n("touch_translate_shortcut")}
+                  onChange={handleChange}
+                  SelectProps={{
+                    multiple: true,
+                  }}
+                >
+                  {[0, 2, 3, 4, 5, 6, 7].map((item) => (
+                    <MenuItem key={item} value={item}>
+                      {i18n(`touch_tap_${item}`)}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
             </Grid>
-            {/* 页面打开时是否预先初始化运行环境 */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="preInit"
-                value={preInit}
-                label={i18n("if_pre_init")}
-                onChange={handleChange}
-              >
-                <MenuItem value={true}>{i18n("enable")}</MenuItem>
-                <MenuItem value={false}>{i18n("disable")}</MenuItem>
-              </TextField>
-            </Grid>
-            {/* 是否全局隐藏内容页面右侧的悬浮查词小图标 FAB */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="isHide"
-                value={isHide}
-                label={i18n("hide_fab_button")}
-                onChange={(e) => {
-                  updateFab({ isHide: e.target.value });
-                }}
-              >
-                <MenuItem value={false}>{i18n("show")}</MenuItem>
-                <MenuItem value={true}>{i18n("hide")}</MenuItem>
-              </TextField>
-            </Grid>
-            {/* 点击悬浮球时触发的行为 (直接展示菜单或立即启动全文双语翻译) */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="fabClickAction"
-                value={fabClickAction}
-                label={i18n("fab_click_action")}
-                onChange={(e) => updateFab({ fabClickAction: e.target.value })}
-              >
-                <MenuItem value={0}>{i18n("fab_click_menu")}</MenuItem>
-                <MenuItem value={1}>{i18n("fab_click_translate")}</MenuItem>
-              </TextField>
-            </Grid>
-            {/* 单个 DOM 文本块触发网页翻译的最小有效文本长度 */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <ValidationInput
-                fullWidth
-                size="small"
-                label={i18n("min_translate_length")}
-                type="number"
-                name="minLength"
-                value={minLength}
-                onChange={handleChange}
-                min={1}
-                max={100}
-              />
-            </Grid>
-            {/* 允许发起单次网页段落翻译的最长文本限制 */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <ValidationInput
-                fullWidth
-                size="small"
-                label={i18n("max_translate_length")}
-                type="number"
-                name="maxLength"
-                value={maxLength}
-                onChange={handleChange}
-                min={100}
-                max={100000}
-              />
-            </Grid>
-            {/* 网页中单个纯文本换行符被当作真换行截断句子的数量 */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <ValidationInput
-                fullWidth
-                size="small"
-                label={i18n("num_of_newline_characters")}
-                type="number"
-                name="newlineLength"
-                value={newlineLength}
-                onChange={handleChange}
-                min={1}
-                max={1000}
-              />
-            </Grid>
-            {/* DOM 段落网页翻译扫描定时查询轮询间隔时间 (ms) */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <ValidationInput
-                fullWidth
-                size="small"
-                label={i18n("translate_interval")}
-                type="number"
-                name="transInterval"
-                value={transInterval}
-                onChange={handleChange}
-                min={1}
-                max={2000}
-              />
-            </Grid>
-            {/* 全局接口 HTTP 网络请求超时阈值 (s) */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <ValidationInput
-                fullWidth
-                size="small"
-                label={i18n("http_timeout")}
-                type="number"
-                name="httpTimeout"
-                value={httpTimeout}
-                onChange={handleChange}
-                min={1}
-                max={600}
-              />
-            </Grid>
-            {/* 移动端/触屏端特定的触摸手势快捷翻译触发方式 */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="touchModes"
-                value={touchModes}
-                label={i18n("touch_translate_shortcut")}
-                onChange={handleChange}
-                SelectProps={{
-                  multiple: true,
-                }}
-              >
-                {[0, 2, 3, 4, 5, 6, 7].map((item) => (
-                  <MenuItem key={item} value={item}>
-                    {i18n(`touch_tap_${item}`)}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            {/* 浏览器右键上下文菜单的展示层级 */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="contextMenuType"
-                value={contextMenuType}
-                label={i18n("context_menus")}
-                onChange={handleChange}
-              >
-                <MenuItem value={0}>{i18n("hide_context_menus")}</MenuItem>
-                <MenuItem value={1}>{i18n("simple_context_menus")}</MenuItem>
-                <MenuItem value={2}>{i18n("secondary_context_menus")}</MenuItem>
-              </TextField>
-            </Grid>
-            {/* 网页首选的语言自动检测服务组件 (如 Chrome Builtin, FastText 或 API) */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="langDetector"
-                value={normalizeLangDetector(langDetector)}
-                label={i18n("detected_lang")}
-                onChange={handleChange}
-              >
-                <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
-                {OPT_LANGDETECTOR_ALL.map((item) => (
-                  <MenuItem value={item} key={item}>
-                    {item}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            {/* 日志记录详细层级 (Error/Info/Debug 等) */}
-            <Grid item xs={12} sm={12} md={6} lg={3}>
-              <TextField
-                select
-                fullWidth
-                size="small"
-                name="logLevel"
-                value={logLevel}
-                label={i18n("log_level")}
-                onChange={handleChange}
-              >
-                {Object.values(LogLevel).map(({ value, name }) => (
-                  <MenuItem value={value} key={value}>
-                    {name}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-          </Grid>
-        </Box>
+          </Box>
+        </ApiFormSection>
 
-        {/* 是否使用第三方服務（Google 翻譯備援、字典、輸入建議、字幕查字）；第一次打開設定頁時會先問 */}
-        <ThirdPartyConsentSwitch />
+        {/* 隱私：是否使用第三方服務（第一次打開設定頁時會先問）、沒填金鑰時是否改用 Google 翻譯 */}
+        <ApiFormSection title={i18n("settings_section_privacy")}>
+          <ThirdPartyConsentSwitch />
+          <KeyFallbackSwitch />
+        </ApiFormSection>
 
-        {/* 沒填 API 金鑰時是否改用 Google 翻譯（關閉後文字不會改送 Google；還要同意使用第三方服務才會生效） */}
-        <KeyFallbackSwitch />
+        {/* 不翻譯的語言與網站 */}
+        <ApiFormSection title={i18n("settings_section_skip")}>
+          {/* 翻译跳过语言：遇到选中的目标语言时跳过自动网页翻译 */}
+          <TextField
+            select
+            size="small"
+            label={i18n("skip_langs")}
+            helperText={i18n("skip_langs_helper")}
+            name="skipLangs"
+            value={skipLangs}
+            onChange={handleChange}
+            SelectProps={{
+              multiple: true,
+              renderValue: renderShortLang(OPT_LANGS_TO),
+            }}
+          >
+            {OPT_LANGS_TO.map(([langKey, langName]) => (
+              <MenuItem key={langKey} value={langKey}>
+                {langName}
+              </MenuItem>
+            ))}
+          </TextField>
 
-        {/* 翻译跳过语言：遇到选中的目标语言时跳过自动网页翻译 */}
-        <TextField
-          select
-          size="small"
-          label={i18n("skip_langs")}
-          helperText={i18n("skip_langs_helper")}
-          name="skipLangs"
-          value={skipLangs}
-          onChange={handleChange}
-          SelectProps={{
-            multiple: true,
-          }}
-        >
-          {OPT_LANGS_TO.map(([langKey, langName]) => (
-            <MenuItem key={langKey} value={langKey}>
-              {langName}
-            </MenuItem>
-          ))}
-        </TextField>
+          {/* 网页翻译的黑名单域名正则排除列表 (一行一条) */}
+          <TextField
+            size="small"
+            label={i18n("translate_blacklist")}
+            helperText={i18n("pattern_helper")}
+            name="blacklist"
+            value={blacklist}
+            onChange={handleChange}
+            maxRows={10}
+            multiline
+          />
+        </ApiFormSection>
 
-        {/* 网页翻译的黑名单域名正则排除列表 (一行一条) */}
-        <TextField
-          size="small"
-          label={i18n("translate_blacklist")}
-          helperText={i18n("pattern_helper")}
-          name="blacklist"
-          value={blacklist}
-          onChange={handleChange}
-          maxRows={10}
-          multiline
-        />
-
-        {/* 扩展专属的高级网络设置 (只在 Extension 模式下展示) */}
-        {isExt ? (
-          <>
-            {/* 是否在浏览器关闭/重启时自动清空网页翻译的已缓存译文 */}
-            <TextField
-              select
-              fullWidth
-              size="small"
-              name="clearCache"
-              value={clearCache}
-              label={i18n("if_clear_cache")}
-              onChange={handleChange}
-              helperText={
-                <Link component="button" onClick={handleClearCache}>
-                  {i18n("clear_all_cache_now")}
-                </Link>
-              }
-            >
-              <MenuItem value={false}>{i18n("clear_cache_never")}</MenuItem>
-              <MenuItem value={true}>{i18n("clear_cache_restart")}</MenuItem>
-            </TextField>
-
-            {/* 改寫 Origin 的網址名單（有道字典需要）。「停用 CSP 名單」2026-12 拿掉：
-                移除網站的 CSP 回應標頭會拿掉網站自己的安全防護 */}
-            <NetworkListField
-              label={i18n("disabled_orilist")}
-              helperText={i18n("network_list_helper")}
-              name="orilist"
-              value={orilist}
-              onChange={handleChange}
-            />
-
+        {/* 快捷鍵：擴充功能版列出瀏覽器的快捷鍵（到瀏覽器的設定頁修改）；油猴版直接在這裡錄 */}
+        <ApiFormSection title={i18n("settings_section_shortcuts")}>
+          {isExt ? (
             <ExtCommands />
-          </>
-        ) : (
-          // 油猴脚本环境运行：渲染脚本侧注册的全局热键录入面板
-          <>
+          ) : (
             <Box>
               <Grid container spacing={2} columns={12}>
-                <Grid item xs={12} sm={12} md={6} lg={3}>
+                <Grid item xs={12} sm={6} lg={3}>
                   <ShortcutItem
                     action={OPT_SHORTCUT_TRANSLATE}
                     label={i18n("toggle_translate_shortcut")}
                   />
                 </Grid>
-                <Grid item xs={12} sm={12} md={6} lg={3}>
+                <Grid item xs={12} sm={6} lg={3}>
                   <ShortcutItem
                     action={OPT_SHORTCUT_TRANSONLY}
                     label={i18n("toggle_transonly_shortcut")}
                   />
                 </Grid>
-                <Grid item xs={12} sm={12} md={6} lg={3}>
+                <Grid item xs={12} sm={6} lg={3}>
                   <ShortcutItem
                     action={OPT_SHORTCUT_STYLE}
                     label={i18n("toggle_style_shortcut")}
                   />
                 </Grid>
-                <Grid item xs={12} sm={12} md={6} lg={3}>
+                <Grid item xs={12} sm={6} lg={3}>
                   <ShortcutItem
                     action={OPT_SHORTCUT_POPUP}
                     label={i18n("toggle_popup_shortcut")}
                   />
                 </Grid>
-                <Grid item xs={12} sm={12} md={6} lg={3}>
+                <Grid item xs={12} sm={6} lg={3}>
                   <ShortcutItem
                     action={OPT_SHORTCUT_SETTING}
                     label={i18n("open_setting_shortcut")}
@@ -512,8 +395,183 @@ export default function Settings() {
                 </Grid>
               </Grid>
             </Box>
-          </>
-        )}
+          )}
+        </ApiFormSection>
+
+        {/* 資料匯入匯出（🔒 匯出預設不含金鑰，見 SettingBackup） */}
+        <ApiFormSection title={i18n("settings_section_backup")}>
+          <SettingBackup />
+        </ApiFormSection>
+
+        {/* 進階：效能與除錯參數、快取、網路名單。收合時內容仍在頁面上（只是隱藏），表單狀態不會遺失 */}
+        <ApiFormAccordion
+          title={i18n("settings_section_advanced")}
+          expanded={advancedOpen}
+          onExpandedChange={setAdvancedOpen}
+        >
+          <Box>
+            <Grid container spacing={2} columns={12}>
+              {/* 页面打开时是否预先初始化运行环境 */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  name="preInit"
+                  value={preInit}
+                  label={i18n("if_pre_init")}
+                  onChange={handleChange}
+                >
+                  <MenuItem value={true}>{i18n("enable")}</MenuItem>
+                  <MenuItem value={false}>{i18n("disable")}</MenuItem>
+                </TextField>
+              </Grid>
+              {/* 单个 DOM 文本块触发网页翻译的最小有效文本长度 */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <ValidationInput
+                  fullWidth
+                  size="small"
+                  label={i18n("min_translate_length")}
+                  type="number"
+                  name="minLength"
+                  value={minLength}
+                  onChange={handleChange}
+                  min={1}
+                  max={100}
+                />
+              </Grid>
+              {/* 允许发起单次网页段落翻译的最长文本限制 */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <ValidationInput
+                  fullWidth
+                  size="small"
+                  label={i18n("max_translate_length")}
+                  type="number"
+                  name="maxLength"
+                  value={maxLength}
+                  onChange={handleChange}
+                  min={100}
+                  max={100000}
+                />
+              </Grid>
+              {/* 网页中单个纯文本换行符被当作真换行截断句子的数量 */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <ValidationInput
+                  fullWidth
+                  size="small"
+                  label={i18n("num_of_newline_characters")}
+                  type="number"
+                  name="newlineLength"
+                  value={newlineLength}
+                  onChange={handleChange}
+                  min={1}
+                  max={1000}
+                />
+              </Grid>
+              {/* DOM 段落网页翻译扫描定时查询轮询间隔时间 (ms) */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <ValidationInput
+                  fullWidth
+                  size="small"
+                  label={i18n("translate_interval")}
+                  type="number"
+                  name="transInterval"
+                  value={transInterval}
+                  onChange={handleChange}
+                  min={1}
+                  max={2000}
+                />
+              </Grid>
+              {/* 全局接口 HTTP 网络请求超时阈值 (s) */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <ValidationInput
+                  fullWidth
+                  size="small"
+                  label={i18n("http_timeout")}
+                  type="number"
+                  name="httpTimeout"
+                  value={httpTimeout}
+                  onChange={handleChange}
+                  min={1}
+                  max={600}
+                />
+              </Grid>
+              {/* 語言偵測："-" 是瀏覽器內建的偵測（不是停用），另外可以選 AI 或線上服務 */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  name="langDetector"
+                  value={normalizeLangDetector(langDetector)}
+                  label={i18n("detected_lang")}
+                  onChange={handleChange}
+                >
+                  <MenuItem value={"-"}>
+                    {i18n("lang_detector_browser")}
+                  </MenuItem>
+                  {OPT_LANGDETECTOR_ALL.map((item) => (
+                    <MenuItem value={item} key={item}>
+                      {item}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+              {/* 日志记录详细层级 (Error/Info/Debug 等) */}
+              <Grid item xs={12} sm={6} lg={3}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  name="logLevel"
+                  value={logLevel}
+                  label={i18n("log_level")}
+                  onChange={handleChange}
+                >
+                  {Object.values(LogLevel).map(({ value, name }) => (
+                    <MenuItem value={value} key={value}>
+                      {name}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+            </Grid>
+          </Box>
+
+          {/* 扩展专属的高级网络设置 (只在 Extension 模式下展示) */}
+          {isExt && (
+            <>
+              {/* 是否在浏览器关闭/重启时自动清空网页翻译的已缓存译文 */}
+              <TextField
+                select
+                fullWidth
+                size="small"
+                name="clearCache"
+                value={clearCache}
+                label={i18n("if_clear_cache")}
+                onChange={handleChange}
+                helperText={
+                  <Link component="button" onClick={handleClearCache}>
+                    {i18n("clear_all_cache_now")}
+                  </Link>
+                }
+              >
+                <MenuItem value={false}>{i18n("clear_cache_never")}</MenuItem>
+                <MenuItem value={true}>{i18n("clear_cache_restart")}</MenuItem>
+              </TextField>
+
+              {/* 改寫 Origin 的網址名單（有道字典需要）。「停用 CSP 名單」2026-12 拿掉：
+                  移除網站的 CSP 回應標頭會拿掉網站自己的安全防護 */}
+              <NetworkListField
+                label={i18n("disabled_orilist")}
+                helperText={i18n("network_list_helper")}
+                name="orilist"
+                value={orilist}
+                onChange={handleChange}
+              />
+            </>
+          )}
+        </ApiFormAccordion>
       </Stack>
     </Box>
   );

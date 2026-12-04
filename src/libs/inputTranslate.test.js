@@ -438,6 +438,28 @@ describe("InputTranslator floating button", () => {
     jest.useRealTimers();
   });
 
+  test("shows the interface language's character and has a readable name", () => {
+    translator = createWithButton();
+    focusInput("你好");
+    const button = findFloatButton();
+    expect(button.textContent).toBe("譯");
+    expect(button.getAttribute("role")).toBe("button");
+    expect(button.getAttribute("aria-label")).toBe("翻譯");
+    expect(button.title).toBe("翻譯");
+  });
+
+  test.each([
+    ["zh", "译"],
+    ["zh_TW", "譯"],
+    ["ja", "訳"],
+    ["en", "文A"],
+    ["ko", "文A"],
+    [undefined, "譯"],
+  ])("floatButtonGlyph(%s) is %s", (uiLang, glyph) => {
+    const { floatButtonGlyph } = require("./inputTranslate");
+    expect(floatButtonGlyph(uiLang)).toBe(glyph);
+  });
+
   test("ignores page-forged clicks and taps on the button", () => {
     translator = createWithButton();
     const handleTranslate = jest

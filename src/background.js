@@ -68,6 +68,7 @@ import {
 } from "./libs/networkRules";
 import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
 import { relayToFrames } from "./libs/frameRelay";
+import { OPTIONS_API_PATH, buildApiSettingPath } from "./libs/optionsLink";
 
 globalThis.__KISS_CONTEXT__ = "background";
 
@@ -770,17 +771,20 @@ const queryTopFrameStateForSender = async (sender) => {
 // 后台消息指令与对应处理器映射表
 // 設定頁可以直接打開的分頁（hash 路由）。🔒 只接受這份清單裡的路徑：
 // 網頁內的 Cocogo 面板也會送這個訊息，不能讓它開任意網址
-const OPTIONS_PAGE_PATHS = Object.freeze(["/apis"]);
+const OPTIONS_PAGE_PATHS = Object.freeze([OPTIONS_API_PATH]);
 
 /**
  * 打開設定頁；指定了清單裡的分頁（例如 API 設定）就直接開那一頁。
- * @param {{path?: string}} [args]
+ * API 設定可以再指定先選哪個服務（apiSlug，格式不合就忽略，見 libs/optionsLink）。
+ * @param {{path?: string, apiSlug?: string}} [args]
  */
 function openOptionsPage(args) {
   const path = args?.path;
   if (OPTIONS_PAGE_PATHS.includes(path)) {
+    const hash =
+      path === OPTIONS_API_PATH ? buildApiSettingPath(args?.apiSlug) : path;
     return browser.tabs.create({
-      url: browser.runtime.getURL(`options.html#${path}`),
+      url: browser.runtime.getURL(`options.html#${hash}`),
     });
   }
   return browser.runtime.openOptionsPage();

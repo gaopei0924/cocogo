@@ -475,3 +475,75 @@ describe("TranForm third-party lookups", () => {
     act(() => root.unmount());
   });
 });
+
+describe("TranForm original text field", () => {
+  const typeInto = (textarea, value) => {
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      "value"
+    ).set;
+    act(() => {
+      textarea.focus();
+      setter.call(textarea, value);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  const pressEnter = (textarea, init = {}) => {
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        })
+      );
+    });
+  };
+
+  test("Ctrl/⌘ + Enter translates right away; Enter alone does not", async () => {
+    const setText = jest.fn();
+    const { container, root } = renderTranForm({
+      text: "",
+      setText,
+      simpleStyle: false,
+    });
+    await flushEffects();
+    const textarea = container.querySelector("textarea:not([aria-hidden])");
+
+    expect(textarea.getAttribute("placeholder")).toBe(
+      "tranbox_input_placeholder"
+    );
+
+    typeInto(textarea, "  hello world  ");
+    pressEnter(textarea);
+    expect(setText).not.toHaveBeenCalled();
+
+    pressEnter(textarea, { ctrlKey: true });
+    expect(setText).toHaveBeenLastCalledWith("hello world");
+
+    setText.mockClear();
+    pressEnter(textarea, { metaKey: true });
+    expect(setText).toHaveBeenLastCalledWith("hello world");
+
+    act(() => root.unmount());
+  });
+
+  test("does not submit while an IME is still composing", async () => {
+    const setText = jest.fn();
+    const { container, root } = renderTranForm({
+      text: "",
+      setText,
+      simpleStyle: false,
+    });
+    await flushEffects();
+    const textarea = container.querySelector("textarea:not([aria-hidden])");
+
+    typeInto(textarea, "ㄋㄧˇ");
+    pressEnter(textarea, { ctrlKey: true, isComposing: true });
+    expect(setText).not.toHaveBeenCalled();
+
+    act(() => root.unmount());
+  });
+});
