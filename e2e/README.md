@@ -43,7 +43,7 @@ python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可�
 
 ## 升級測試
 
-`run.py` 每一組都從全新安裝開始。`upgrade.py` 測的是已經用了一陣子的安裝換成新版：同一個瀏覽器設定檔先載入舊建置（填設定、翻譯一頁），再換成新建置，檢查擴充功能 ID 不變、設定與金鑰還在、整頁與仿 Kobo 章節都能翻、不會自己打開設定頁。
+`run.py` 每一組都從全新安裝開始。`upgrade.py` 測的是已經用了一陣子的安裝換成新版：先載入舊建置（填設定、翻譯一頁），再把同一個資料夾換成新建置、在擴充功能頁按「重新載入」（跟換上 `build/chrome` 之後的做法一樣），檢查跑的是新建置、擴充功能 ID 不變、設定與金鑰還在、整頁與仿 Kobo 章節都能翻、不會自己打開設定頁；舊建置是 2.2.0 以後時，也檢查讀過的頁面直接用升級前的譯文快取。
 
 ```bash
 cp -R build/chrome /tmp/cocogo-old       # 換上新建置之前，先留一份目前在用的
@@ -51,7 +51,9 @@ pnpm build:chrome
 python3 e2e/upgrade.py --old /tmp/cocogo-old --chrome /usr/bin/google-chrome
 ```
 
-新舊建置會輪流複製到同一個暫存資料夾（未封裝擴充功能的 ID 由路徑決定），不會動到 `--old`、`--new` 指到的資料夾。
+新舊建置會輪流複製到同一個暫存資料夾（未封裝擴充功能的 ID 由路徑決定），不會動到 `--old`、`--new` 指到的資料夾。重新載入前會在擴充功能頁打開開發人員模式，沒開的話 Chrome 會把重新載入的未封裝擴充功能停用。
+
+不要改成關掉 Chrome、用同一個設定檔重開：Chrome for Testing 151 以 `--load-extension` 重開時，擴充功能每次收到的都是全新安裝（`onInstalled` 的 reason 是 `install`），背景程式也還是舊建置的。
 
 ## 商店截圖
 

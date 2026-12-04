@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Cocogo 升級測試：同一個瀏覽器設定檔，先載入舊建置，再換成新建置。
+"""Cocogo 升級測試：同一個瀏覽器裡先載入舊建置，再換成新建置。
 
 run.py 每一組都從全新安裝開始，測不到「已經用了一陣子的安裝換成新版」會怎樣。
 這支腳本先用舊建置填好設定、翻譯一頁（留下舊版的設定、規則快取與譯文快取），
-再把同一個資料夾換成新建置、用同一個設定檔重開，檢查設定還在、翻譯正常。
+再把同一個資料夾換成新建置，在擴充功能頁按「重新載入」（跟換上 build/chrome 之後的做法一樣），
+檢查跑的是新建置、設定還在、翻譯正常。
 
 未封裝擴充功能的 ID 由資料夾路徑決定，所以新舊建置輪流放進同一個暫存資料夾，
 設定才會沿用；不會動到 --old、--new 指到的資料夾。
+
+不要改成關掉 Chrome、用同一個設定檔重開：Chrome for Testing 151 以 --load-extension 重開時，
+擴充功能每次收到的都是全新安裝（onInstalled 的 reason 是 install），而且背景程式還是舊建置的，
+資料夾裡已經換成新建置也一樣（2026-12-04 查到）。
 
 用法（在 repo 根目錄）：
 
@@ -55,6 +60,12 @@ def parse_args():
     return opts
 
 
+def manifest_version(folder):
+    """manifest 的版本號，例如 (2, 2, 0)。"""
+    version = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["version"]
+    return tuple(int(part) for part in version.split("."))
+
+
 def build_label(folder):
     """建置識別；11/19 之前的建置沒有 build-info.json，只有版本號。"""
     info_file = folder / "build-info.json"
@@ -83,6 +94,29 @@ async def chapters_translated(page):
         return (top, chapters) if done else None
 
     return await run.until(probe, timeout=12)
+
+
+async def reload_extension(context, manager, ext_id):
+    """在擴充功能頁（manager）按「重新載入」，回傳（新的 service worker，擴充功能頁上的資訊）。
+
+    跟使用者換版的做法一樣：新建置放進同一個資料夾後重新載入，擴充功能收到的 onInstalled 是
+    update，背景程式換成新建置。未封裝的擴充功能要在開發人員模式下重新載入，沒開的話 Chrome
+    會把它停用（停用原因 unsupportedDeveloperExtension），所以先打開開發人員模式。
+    """
+    await manager.evaluate(
+        "chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: true})"
+    )
+    async with context.expect_event("serviceworker", timeout=15000) as started:
+        await manager.evaluate(
+            "(id) => chrome.developerPrivate.reload(id, {failQuietly: true})", ext_id
+        )
+    worker = await started.value
+    info = await manager.evaluate(
+        "(id) => chrome.developerPrivate.getExtensionInfo(id)"
+        ".then((info) => ({state: info.state, version: info.version}))",
+        ext_id,
+    )
+    return worker, info
 
 
 async def main():
@@ -121,14 +155,31 @@ async def main():
             bool(items) and all(item["text"] for item in items),
             [item["id"] for item in items if not item["text"]],
         )
-        await context.close()
+        # 換版前關掉舊建置留下的分頁（設定頁、文章），之後出現的設定頁就一定是新建置打開的。
+        # 先開好擴充功能頁再關，瀏覽器才不會因為一個分頁都沒有而結束。
+        manager = await context.new_page()
+        await manager.goto("chrome://extensions/")
+        await manager.wait_for_load_state("domcontentloaded")
+        for leftover in [tab for tab in context.pages if tab is not manager]:
+            await leftover.close()
 
         new_label = build_label(opts.new)
-        print(f"B. 換成新建置：{opts.new}（{new_label or '沒有建置識別'}），同一個設定檔")
+        print(f"B. 換成新建置：{opts.new}（{new_label or '沒有建置識別'}），在擴充功能頁按「重新載入」")
         install(opts.new)
         mock("/__reset")
-        context, worker, new_id = await run.launch(playwright, opts, profile=profile)
+        worker, info = await reload_extension(context, manager, old_id)
+        new_id = worker.url.split("/")[2]
         check("擴充功能 ID 不變", new_id == old_id, f"{old_id} -> {new_id}")
+        new_version = ".".join(str(part) for part in manifest_version(opts.new))
+        check(
+            "重新載入後是新建置，擴充功能沒有被停用",
+            info.get("state") == "ENABLED" and info.get("version", "").split(" ")[0] == new_version,
+            info,
+        )
+        # 譯文快取鍵裡的版本：2.2.0 以前是擴充功能的主、次版本號，2.2.1 起固定為 "2.2"
+        # （src/config/api.js 的 TRANS_CACHE_VERSION）。舊建置是 2.2.0 以後的話快取鍵相同，
+        # 讀過的頁面應該直接用快取、不再送出請求。改了 TRANS_CACHE_VERSION 時這裡也要跟著改。
+        cache_kept = manifest_version(opts.old) >= (2, 2, 0)
         await asyncio.sleep(3.0)
         auto_opened = run.find_options_page(context)
         check("升級後不會自己打開設定頁", auto_opened is None, auto_opened.url if auto_opened else "")
@@ -165,12 +216,9 @@ async def main():
             bool(items) and all(item["own"] and not item["retry"] for item in items),
             [(item["id"], item["text"][:30]) for item in items if not item["own"]],
         )
-        log = mock("/__log")
-        check(
-            "請求帶的是原本那把金鑰",
-            bool(log) and all(entry["auth"] == f"Bearer {run.TEST_API_KEY}" for entry in log),
-            len(log),
-        )
+        if cache_kept:
+            log = mock("/__log")
+            check("讀過的頁面直接用升級前的譯文快取，沒有重新送出請求", not log, len(log))
 
         shell = pages.kobo_shell()
 
@@ -184,6 +232,13 @@ async def main():
         await asyncio.sleep(1.5)
         await run.send_action(worker, run.KOBO_ORIGIN, "toggle_translate")
         check("用舊的規則快取翻譯仿 Kobo 的章節：外殼不翻，每章都翻完", bool(await chapters_translated(kobo)))
+        # 仿 Kobo 的章節升級前沒翻過，一定會送出請求；文章可能直接用快取，所以金鑰在這裡確認
+        log = mock("/__log")
+        check(
+            "請求帶的是原本那把金鑰",
+            bool(log) and all(entry["auth"] == f"Bearer {run.TEST_API_KEY}" for entry in log),
+            len(log),
+        )
         check("頁面沒有 JS 錯誤", not errors, errors)
         await context.close()
 
