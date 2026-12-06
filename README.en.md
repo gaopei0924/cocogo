@@ -14,7 +14,7 @@ Cocogo is based on [KISS Translator](https://github.com/fishjar/kiss-translator)
 - **Hover translation**: hold the left Ctrl key and point at a paragraph.
 - **Input-box translation**: press Alt+I in a text box. Password fields are never sent.
 - **Bilingual subtitles for YouTube™**: turn on captions to see both languages, with optional AI sentence segmentation.
-- **Site rules, display styles, saved words and keyboard shortcuts.**
+- **Site rules, display styles, favorite words and keyboard shortcuts.**
 - **Optional sync** through your own WebDAV or other server; data is encrypted in your browser before upload.
 
 ## Translation services
@@ -26,9 +26,9 @@ OpenAI, Claude, Gemini, DeepSeek, OpenRouter, Azure AI, Cloudflare AI, DeepL, De
 - The developer collects no data, runs no server that receives page content, and uses no analytics or ads.
 - Text goes straight from your browser to the service you chose. API keys are stored only in your browser.
 - Without a key, nothing is sent.
-- Features that use services you did not choose (Google Translate when a service has no key, online dictionaries, input suggestions, subtitle word lookup) are explained the first time you open the settings page and stay off until you agree. You can change this later on the "Basic Setting" page. When Google Translate is used instead, the translation box, the Cocogo panel and the YouTube subtitle menu show which service actually translates.
+- Features that use services you did not choose (Google Translate when a service has no key, online dictionaries, input suggestions, subtitle word lookup) are explained the first time you open the settings page and stay off until you agree. You can change this later on the "Basic Settings" page. When Google Translate is used instead, the translation box, the Cocogo panel and the YouTube subtitle menu show which service actually translates.
 - No code downloaded from the internet is ever run, and code fields in site rules or service settings are not run either.
-- The translation cache stays on your computer and is deleted after 7 days.
+- The translation cache stays on your computer and is deleted after 7 days by default; you can change this to 30 or 90 days in the settings.
 
 See the full [privacy policy](https://gaopei0924.github.io/cocogo-rules/privacy.html).
 

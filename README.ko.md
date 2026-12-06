@@ -13,7 +13,7 @@ Cocogo는 Gabe의 [KISS Translator](https://github.com/fishjar/kiss-translator)�
 - 마우스 호버 번역 (왼쪽 Ctrl 키를 누른 채 문단에 포인터를 올리기)
 - 입력란 번역 (Alt+I, 비밀번호 입력란은 보내지 않음)
 - YouTube™ 이중 언어 자막
-- 사이트 규칙, 번역문 스타일, 단어장, 단축키, 동기화(선택)
+- 사이트 규칙, 번역문 스타일, 즐겨찾는 단어, 단축키, 동기화(선택)
 
 ## 개인정보
 
