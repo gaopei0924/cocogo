@@ -21,12 +21,12 @@ jest.mock("../../hooks/I18n", () => {
   };
 });
 
-const render = () => {
+const render = (word = "apple") => {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
-    root.render(<FavBtn word="apple" title="收藏" />);
+    root.render(<FavBtn word={word} title="收藏" />);
   });
   return { container, root };
 };
@@ -58,6 +58,27 @@ describe("FavBtn", () => {
       "已收藏（再按一次取消收藏）"
     );
     expect(button.className).toContain("MuiIconButton-colorPrimary");
+    act(() => root.unmount());
+  });
+
+  // favWords[word] 會讀到物件原型上的東西：constructor、toString 這類字不能因此顯示成已收藏
+  it.each(["constructor", "toString", "__proto__"])(
+    "沒收藏過的「%s」顯示為未收藏",
+    (word) => {
+      const { container, root } = render(word);
+      const button = container.querySelector("button");
+      expect(button.getAttribute("aria-pressed")).toBe("false");
+      expect(button.getAttribute("aria-label")).toBe("收藏");
+      act(() => root.unmount());
+    }
+  );
+
+  it("收藏過的「constructor」顯示為已收藏", () => {
+    mockFavWords = { constructor: { createdAt: 1 } };
+    const { container, root } = render("constructor");
+    expect(container.querySelector("button").getAttribute("aria-pressed")).toBe(
+      "true"
+    );
     act(() => root.unmount());
   });
 });

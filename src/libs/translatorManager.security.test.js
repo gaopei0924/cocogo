@@ -11,10 +11,17 @@
  */
 jest.mock("../apis", () => ({ apiTranslate: jest.fn() }));
 jest.mock("./msg", () => ({ sendBgMsg: jest.fn() }));
+// 管理器會訂閱設定的變動（見 #refreshLiveSetting）；真的 storage 會載入只能在擴充功能裡跑的 polyfill
+jest.mock("./storage", () => ({
+  getSettingWithDefault: jest.fn(),
+  onStorageKeyChanged: jest.fn(),
+}));
 jest.mock("./iframe", () => ({ sendIframeMsg: jest.fn() }));
 jest.mock("./browser", () => ({
   browser: {
     runtime: {
+      // 執行環境還活著時 runtime.id 一定有值；沒有的話管理器會當成擴充功能已失效（見 libs/extContext.js）
+      id: "cocogo-test-extension-id",
       onMessage: { addListener: jest.fn(), removeListener: jest.fn() },
     },
   },

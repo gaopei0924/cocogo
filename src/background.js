@@ -26,6 +26,7 @@ import {
   CLIENT_THUNDERBIRD,
   MSG_SET_LOGLEVEL,
   MSG_CLEAR_CACHES,
+  MSG_CACHE_USAGE,
   MSG_OPEN_SEPARATE_WINDOW,
   STOKEY_SEPARATE_WINDOW,
   PORT_STREAM_FETCH,
@@ -39,6 +40,8 @@ import {
   KV_SETTING_KEY,
   KV_RULES_KEY,
   KV_WORDS_KEY,
+  STOKEY_HOUSEKEEPING_AT,
+  cacheDaysToSeconds,
 } from "./config";
 import {
   getSettingWithDefault,
@@ -50,11 +53,16 @@ import { trySyncSettingAndRules, trySyncRules, syncData } from "./libs/sync";
 import { fetchHandle, fetchStreamNative } from "./libs/fetch";
 import {
   tryClearCaches,
+  tryGetCacheUsage,
   getHttpCache,
   putHttpCache,
   pruneExpiredHttpCache,
 } from "./libs/cache";
-import { sendTabMsg } from "./libs/msg";
+import {
+  createCacheMaxAgeReader,
+  setCacheMaxAgeResolver,
+} from "./libs/cacheRetention";
+import { sendTabMsg, toBgMessageError, isNoReceiverError } from "./libs/msg";
 import { trySyncAllSubRules } from "./libs/subRules";
 import { saveRule } from "./libs/rules";
 import { getCurTabId } from "./libs/msg";
@@ -68,7 +76,9 @@ import {
 } from "./libs/networkRules";
 import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
 import { relayToFrames } from "./libs/frameRelay";
+import { pickFrameInheritPatch } from "./libs/ruleSecurity";
 import { OPTIONS_API_PATH, buildApiSettingPath } from "./libs/optionsLink";
+import { getDomainOptions } from "./libs/url";
 
 globalThis.__KISS_CONTEXT__ = "background";
 
@@ -525,6 +535,8 @@ async function openOnboardingPage() {
  * 此时触发数据库默认初始化、右键菜单生成、CSP 网络过滤器注册、以及拉取网络订阅规则。
  */
 browser.runtime.onInstalled.addListener(async (details) => {
+  // 這裡會清快取、同步訂閱規則：這次 worker 啟動不必再跑每日整理（見 runDailyHousekeeping）
+  claimHousekeeping();
   const uiLang = await getUiLanguage();
   await tryInitDefaultData(uiLang);
   if (details?.reason === "install") {
@@ -557,6 +569,8 @@ browser.runtime.onInstalled.addListener(async (details) => {
  * 此时从本地恢复日志级别、清空不需要的翻译长缓存、重建右键菜单，并与云端同步设置、本地规则与订阅规则。
  */
 browser.runtime.onStartup.addListener(async () => {
+  // 下面就會清快取、同步訂閱規則：這次 worker 啟動不必再跑每日整理（見 runDailyHousekeeping）
+  claimHousekeeping();
   const { clearCache, contextMenuType, subrulesList, orilist, logLevel } =
     await getSettingWithDefault();
 
@@ -568,7 +582,7 @@ browser.runtime.onStartup.addListener(async () => {
   if (clearCache) {
     tryClearCaches();
   } else {
-    // 快取放滿 7 天就清掉（設定頁寫的「預設快取 7 天」；讀到過期的也會當場刪，見 libs/cache.js）
+    // 快取放滿設定頁選的保留時間（預設 7 天）就清掉；讀到過期的也會當場刪，見 libs/cache.js
     pruneExpiredHttpCache();
   }
 
@@ -601,6 +615,104 @@ async function restoreLogLevel() {
 }
 
 restoreLogLevel();
+
+// 翻譯快取保留多久照設定頁選的天數（7／30／90，預設 7）。每次 service worker 啟動都登記一次；
+// 真正讀設定是第一次查到快取或清理過期快取的時候，之後最多每分鐘重讀一次（見 libs/cacheRetention.js）
+setCacheMaxAgeResolver(
+  createCacheMaxAgeReader(async () =>
+    cacheDaysToSeconds((await getSettingWithDefault())?.cacheDays)
+  )
+);
+
+// 每日整理：瀏覽器幾個星期都不關時，過期的翻譯快取、訂閱的網站規則以前要等下次重新開啟瀏覽器才處理
+// （onStartup 只在瀏覽器啟動時觸發，worker 被喚醒時不會，同上面的 restoreLogLevel）。
+// 所以每次 worker 啟動都排一次檢查，距離上次整理滿一天才做；不需要 alarms 權限
+const HOUSEKEEPING_INTERVAL = 24 * 60 * 60 * 1000;
+// worker 多半是為了查快取、送翻譯才被喚醒：晚幾秒再整理，不和那個請求搶
+const HOUSEKEEPING_DELAY = 5000;
+// 這次 worker 啟動已經整理過或正在整理：瀏覽器啟動、安裝與更新的事件自己會整理，延後的檢查就不再跑，
+// 訂閱規則才不會在同一次啟動下載兩遍（訂閱自己的一天限制是先讀再寫，同時進來會一起通過）
+let housekeepingClaimed = false;
+
+const writeHousekeepingAt = (now) =>
+  browser.storage.local.set({ [STOKEY_HOUSEKEEPING_AT]: now });
+
+/**
+ * 瀏覽器啟動、擴充功能安裝或更新的事件自己會清快取、同步訂閱：記下來，延後的每日整理這次就不跑，
+ * 下一次從現在起算一天。時間寫不進去只記錄，不影響事件本身的工作。
+ */
+function claimHousekeeping() {
+  housekeepingClaimed = true;
+  try {
+    Promise.resolve(writeHousekeepingAt(Date.now())).catch((err) =>
+      kissLog("housekeeping time", err)
+    );
+  } catch (err) {
+    kissLog("housekeeping time", err);
+  }
+}
+
+/**
+ * 每日整理，一天最多一次：清掉過期的翻譯快取（保留天數照設定頁選的，見 libs/cacheRetention.js；
+ * 選了關閉瀏覽器時清除快取就跳過）、把已停用的模型改寫成替代模型、更新訂閱的網站規則
+ * （網址和瀏覽器啟動時一樣，訂閱另有自己的一天限制）。每一步失敗都不影響下一步。
+ * 還不到整理的時間時只交給訂閱自己的限制檢查一次（全部失敗後約一小時就到期）。
+ * 開始前先寫下這次的時間：整理到一半 worker 被關掉，下次被喚醒時不會又從頭來一次。
+ * @returns {Promise<boolean>} 這次有沒有整理
+ */
+async function runDailyHousekeeping() {
+  if (housekeepingClaimed) return false;
+  housekeepingClaimed = true;
+
+  const now = Date.now();
+  let due;
+  try {
+    const stored = await browser.storage.local.get(STOKEY_HOUSEKEEPING_AT);
+    const last = Number(stored?.[STOKEY_HOUSEKEEPING_AT]) || 0;
+    // 時鐘被調回去（上次的時間在未來）也算到期，不然要等到那個時間之後才會再整理
+    due = !(last > 0 && last <= now && now - last < HOUSEKEEPING_INTERVAL);
+    if (due) {
+      await writeHousekeepingAt(now);
+    }
+  } catch (err) {
+    // 讀寫不到上次的時間就不整理，否則每次被喚醒都會整理一次
+    kissLog("daily housekeeping", err);
+    return false;
+  }
+
+  let setting;
+  try {
+    setting = (await getSettingWithDefault()) || {};
+  } catch (err) {
+    kissLog("daily housekeeping", err);
+    return false;
+  }
+  const step = async (name, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      kissLog(`daily housekeeping: ${name}`, err);
+    }
+  };
+  if (!due) {
+    // 還不到整理的時間，訂閱規則仍交給它自己的時間限制判斷：平常一天一次，
+    // 上次每個訂閱源都失敗（例如開瀏覽器時剛好沒網路）就大約一小時後再試，不必等到隔天
+    await step("sync subscribed rules", () =>
+      trySyncAllSubRules({ subrulesList: setting.subrulesList })
+    );
+    return false;
+  }
+  if (!setting.clearCache) {
+    await step("prune cache", () => pruneExpiredHttpCache());
+  }
+  await step("migrate models", () => migrateStoredTransApis());
+  await step("sync subscribed rules", () =>
+    trySyncAllSubRules({ subrulesList: setting.subrulesList })
+  );
+  return true;
+}
+
+setTimeout(runDailyHousekeeping, HOUSEKEEPING_DELAY);
 
 /**
  * 決定注入目標：發出訊息的分頁與 frame，而不是目前作用中的分頁（發送的分頁可能在背景）。
@@ -730,15 +842,19 @@ const updateIconForSender = (isActive, sender) => {
  *
  * 只接受分頁裡子 frame 的內容腳本送來的請求：頂層 frame 不必問自己，沒有分頁的擴充功能頁面也不適用。
  * 請頂層 frame 只回兩個開關（args.stateOnly，見 translatorManager.js），每個 iframe 啟動才不必傳整份設定。
+ * 讀者啟動後在分頁裡改過的規則欄位（Popup 換了翻譯服務、語言、譯文樣式等）頂層另外放在 reply.patch，
+ * 一起轉給新的子 frame，翻到新的一章才不會又變回儲存的設定。
  * 🔒 不認得 stateOnly 的回覆仍會帶上整份設定（含 API 金鑰），所以這裡照樣只取出
- *    rule.transOpen 與 rule.transOnly（僅顯示譯文），回傳 {transOpen, transOnly?}；
- *    兩者都必須剛好是字串 "true" 或 "false"，transOnly 不合格就不帶。
- *    設定與規則的其他欄位絕不轉給子 frame（可能是任何網站嵌入的跨源 iframe）。
+ *    rule.transOpen 與 rule.transOnly（僅顯示譯文），兩者都必須剛好是字串 "true" 或 "false"，
+ *    transOnly 不合格就不帶；patch 只從專用的 reply.patch 讀（完整回覆沒有這個欄位），
+ *    再過一次白名單（pickFrameInheritPatch：只有本來就會廣播給每個 frame 的執行期欄位，值的型別正確、
+ *    字串不超過 200 字），驗完是空的就不帶。回傳 {transOpen, transOnly?, patch?}。
+ *    reply.rule 與設定的其他欄位絕不轉給子 frame（可能是任何網站嵌入的跨源 iframe）。
  * 問不到（頂層沒有接收端、尚未啟動、預先轉譯頁面等）或格式不符時記錄並回傳 null，子 frame 沿用自己的規則。
  * 預先轉譯中（documentLifecycle 為 "prerender"）的頁面與目前顯示的頁面同一個分頁，
  * frame 0 是目前顯示的那一頁，不是它自己的頂層，所以不問、直接回傳 null。
  * @param {Object} [sender] runtime.onMessage 的 sender
- * @returns {Promise<{transOpen: "true"|"false", transOnly?: "true"|"false"}|null>}
+ * @returns {Promise<{transOpen: "true"|"false", transOnly?: "true"|"false", patch?: Object}|null>}
  */
 const queryTopFrameStateForSender = async (sender) => {
   const tabId = sender?.tab?.id;
@@ -759,13 +875,47 @@ const queryTopFrameStateForSender = async (sender) => {
     if (!isRuleFlag(transOpen)) {
       return null;
     }
-    // 🔒 逐欄挑出、重新組物件，不展開 reply.rule：只有驗證過的兩個字串會送出去
+    // 🔒 逐欄挑出、重新組物件，不展開 reply.rule：只有驗證過的兩個字串與白名單裡的規則欄位會送出去
+    const state = { transOpen };
     const transOnly = reply.rule.transOnly;
-    return isRuleFlag(transOnly) ? { transOpen, transOnly } : { transOpen };
+    if (isRuleFlag(transOnly)) {
+      state.transOnly = transOnly;
+    }
+    const patch = pickFrameInheritPatch(reply.patch);
+    if (Object.keys(patch).length > 0) {
+      state.patch = patch;
+    }
+    return state;
   } catch (err) {
     kissLog("query top frame state", err);
     return null;
   }
+};
+
+/**
+ * 網頁面板的「儲存本站規則」與「一律翻譯這個網站」：代內容腳本把修改存成個人規則並同步。
+ *
+ * 🔒 面板掛在網頁裡，訊息內容不能全信：
+ * - 頁面網址用瀏覽器給的 sender.tab.url，不收訊息裡帶的網址；沿用的基準也由 saveRule 自己從儲存算。
+ * - 網域必須是這個網址在面板「網域」選單裡本來就有的選項，網頁不能藉面板把規則存到別的網站或 *。
+ * - 欄位只收面板改得到的那幾個（saveRule 裡的 pickSiteRuleValues），選擇器、樣式、腳本都存不進來。
+ * @param {{pattern?: string, values?: Object, inPlace?: boolean}} [args]
+ * @param {Object} [sender] runtime.onMessage 的 sender
+ * @returns {Promise<{pattern: string, removed: boolean}>}
+ */
+const saveRuleForSender = async ({ pattern, values, inPlace } = {}, sender) => {
+  const href = sender?.tab?.url;
+  if (
+    typeof href !== "string" ||
+    typeof pattern !== "string" ||
+    !getDomainOptions(href).includes(pattern)
+  ) {
+    throw new Error("save rule: pattern does not belong to the sender tab");
+  }
+  return saveRule(
+    { href, pattern, values, inPlace: inPlace === true },
+    trySyncRules
+  );
 };
 
 // 后台消息指令与对应处理器映射表
@@ -791,7 +941,15 @@ function openOptionsPage(args) {
 }
 
 const messageHandlers = {
-  [MSG_FETCH]: (args) => fetchHandle(args), // 跨域请求代理
+  // 跨域请求代理。逾時（TimeoutError）這類 DOMException 換成同名的 Error 再交回前台，
+  // 前台才認得出是逾時（見 libs/msg.js 的 toBgMessageError）
+  [MSG_FETCH]: async (args) => {
+    try {
+      return await fetchHandle(args);
+    } catch (err) {
+      throw toBgMessageError(err);
+    }
+  },
   [MSG_GET_HTTPCACHE]: (args) => getHttpCache(args), // 读取翻译 HTTP 缓存
   // 存入翻譯 HTTP 快取。🔒 manifest 沒有設定 incognito（spanning 模式）時，無痕分頁與一般分頁
   // 共用同一個背景頁與 CacheStorage；快取鍵含整段原文，寫入會把無痕視窗讀過的內容留在一般設定檔的磁碟上。
@@ -800,7 +958,7 @@ const messageHandlers = {
     sender?.tab?.incognito ? false : putHttpCache(args),
   [MSG_SHA256]: ({ text = "", salt = "" } = {}) => sha256(text, salt), // 代算缓存签名
   [MSG_OPEN_OPTIONS]: (args) => openOptionsPage(args), // 打开设置选项页（可指定 API 設定等分頁）
-  [MSG_SAVE_RULE]: (args) => saveRule(args, trySyncRules), // 写入/保存规则，並由背景頁直接同步
+  [MSG_SAVE_RULE]: (args, sender) => saveRuleForSender(args, sender), // 写入/保存规则，並由背景頁直接同步
   [MSG_SYNC_RULES]: () => trySyncRules(), // 代前台同步個人規則
   [MSG_SYNC_DATA]: (args) => syncDataForPage(args), // 代設定頁同步單一設定檔
   [MSG_INJECT_CSS]: (args, sender) => insertCssToSender(args, sender), // 注入 CSS 样式到发送消息的 frame
@@ -811,6 +969,7 @@ const messageHandlers = {
   [MSG_BUILTINAI_TRANSLATE]: (args) => chromeTranslate(args), // 触发 Chrome 内置 AI 翻译接口
   [MSG_SET_LOGLEVEL]: (args) => logger.setLevel(args), // 修改运行时的日志记录等级
   [MSG_CLEAR_CACHES]: () => tryClearCaches(), // 清空翻译缓存
+  [MSG_CACHE_USAGE]: () => tryGetCacheUsage(), // 設定頁顯示快取筆數與大約用量；只回傳數字，不含內容
   [MSG_OPEN_SEPARATE_WINDOW]: () => openSeparateWindowWithSavedBounds(), // 打开独立翻译小窗口
   [MSG_UPDATE_ICON]: (args, sender) => updateIconForSender(args, sender), // 依頂層 frame 變更分頁的擴充功能圖示
   // 🔒 頂層 frame 的指令廣播給同分頁所有 frame；只收分頁內容腳本送來、可轉發的動作（見 libs/frameRelay.js）
@@ -846,7 +1005,7 @@ browser.commands?.onCommand?.addListener?.((command) => {
       sendTabMsg(MSG_TRANS_TOGGLE_ONLY);
       break;
     case CMD_OPEN_TRANBOX:
-      sendTabMsg(MSG_OPEN_TRANBOX);
+      openTranboxInActiveTab();
       break;
     case CMD_TOGGLE_TRANBOX:
       sendTabMsg(MSG_TRANSBOX_TOGGLE);
@@ -867,18 +1026,129 @@ browser.commands?.onCommand?.addListener?.((command) => {
 });
 
 /**
+ * 沒帶文字的「打開翻譯框」（快速鍵 Alt+S、右鍵選單沒有選取文字時）：整個分頁只開一個框。
+ *
+ * 1. 先送給分頁裡所有 frame，由各 frame 自己判斷（libs/tranboxRouting.js）：有選取文字、
+ *    或自己的框開著的 frame 才動作並回覆 { handled: true }，其餘 frame 不回覆。
+ *    以前每個 frame 都照做，Kobo 閱讀器的外殼與每個章節 iframe、網頁裡的內嵌框架各開一個空白框。
+ * 2. 沒有 frame 接手（例如焦點在跨源 iframe 裡、裡面沒有選字）才請頂層 frame 開空白框。
+ *    頂層沒有接收端時（預先轉譯頁面的主 frame 不是 0，見 libs/frameRelay.js）改成廣播，
+ *    force 只有頂層 frame 會理會。
+ * @param {number} tabId
+ */
+const openTranboxInTab = async (tabId) => {
+  const reply = await browser.tabs.sendMessage(tabId, {
+    action: MSG_OPEN_TRANBOX,
+  });
+  if (reply?.handled === true) {
+    return;
+  }
+
+  const message = { action: MSG_OPEN_TRANBOX, args: { force: true } };
+  try {
+    await browser.tabs.sendMessage(tabId, message, { frameId: 0 });
+  } catch (err) {
+    if (!isNoReceiverError(err)) {
+      throw err;
+    }
+    await browser.tabs.sendMessage(tabId, message);
+  }
+};
+
+/**
+ * 快速鍵 Alt+S：在目前作用中的分頁打開翻譯框。
+ * 分頁裡沒有內容腳本（例如瀏覽器內建頁面）時不算錯誤，其他錯誤只記錄。
+ */
+const openTranboxInActiveTab = async () => {
+  try {
+    const tabId = await getCurTabId();
+    if (Number.isInteger(tabId) && tabId >= 0) {
+      await openTranboxInTab(tabId);
+    }
+  } catch (err) {
+    if (!isNoReceiverError(err)) {
+      kissLog("open tranbox", err);
+    }
+  }
+};
+
+/**
+ * 右鍵選單「翻譯所選文字」：只送給按右鍵的那個 frame（選取的文字本來就在它裡面）。
+ * 以前送給分頁裡所有 frame：每個 frame 各開一個翻譯框、各送一次翻譯請求，
+ * 選取的文字也被放進不相干的內嵌框架（廣告、留言外掛）裡。
+ * 那個 frame 沒有內容腳本、沒有接手（劃詞翻譯框沒啟用），或不知道是哪個 frame 時，
+ * 改送給頂層 frame（frameId 0），不再送給所有 frame；按右鍵的就是頂層而它沒接手時到此為止。
+ * 頂層沒有接收端時（預先轉譯頁面的主 frame 不是 0，見 libs/frameRelay.js）才廣播，
+ * 並標上 topOnly：只有頂層 frame 會理會（hooks/useTranboxShortcuts.js），內嵌框架拿到也不開。
+ * 沒有選取文字時和快速鍵一樣處理。
+ * @param {number} tabId
+ * @param {string} [text] 選取的文字
+ * @param {number} [frameId] contextMenus.onClicked 的 frameId
+ */
+const openTranboxFromMenu = async (tabId, text, frameId) => {
+  if (typeof text !== "string" || !text.trim()) {
+    await openTranboxInTab(tabId);
+    return;
+  }
+
+  const message = { action: MSG_OPEN_TRANBOX, args: { text } };
+  const hasFrameId = Number.isInteger(frameId) && frameId >= 0;
+  if (hasFrameId) {
+    let noReceiver = false;
+    try {
+      const reply = await browser.tabs.sendMessage(tabId, message, { frameId });
+      if (reply?.handled === true) {
+        return;
+      }
+    } catch (err) {
+      if (!isNoReceiverError(err)) {
+        throw err;
+      }
+      noReceiver = true;
+    }
+    // 按右鍵的就是頂層 frame：它收到了卻沒接手（劃詞翻譯框沒啟用），不再轉給別的 frame
+    if (frameId === 0 && !noReceiver) {
+      return;
+    }
+  }
+
+  if (!hasFrameId || frameId !== 0) {
+    try {
+      // 頂層收到就算數：沒接手表示它的劃詞翻譯框沒啟用，同樣到此為止
+      await browser.tabs.sendMessage(tabId, message, { frameId: 0 });
+      return;
+    } catch (err) {
+      if (!isNoReceiverError(err)) {
+        throw err;
+      }
+    }
+  }
+  await browser.tabs.sendMessage(tabId, {
+    action: MSG_OPEN_TRANBOX,
+    args: { text, topOnly: true },
+  });
+};
+
+/**
  * 把右鍵選單的指令送到被點擊的分頁（它不一定是目前作用中的分頁）。
  * 拿不到分頁時（tab 缺少或為 tabs.TAB_ID_NONE）才退回作用中的分頁。
  * 分頁裡沒有內容腳本（例如瀏覽器內建頁面）時只記錄，不丟出錯誤。
+ * 「翻譯所選文字」只送給按右鍵的那個 frame（見 openTranboxFromMenu）；
+ * 其餘開關類的指令照舊送給所有 frame。
  * @param {Object} [tab] contextMenus.onClicked 的 tab
  * @param {string} action 指令
  * @param {*} [args] 指令參數
+ * @param {number} [frameId] 按右鍵的 frame
  */
-const sendToClickedTab = async (tab, action, args) => {
+const sendToClickedTab = async (tab, action, args, frameId) => {
   const tabId = tab?.id;
   try {
     if (Number.isInteger(tabId) && tabId >= 0) {
-      await browser.tabs.sendMessage(tabId, { action, args });
+      if (action === MSG_OPEN_TRANBOX) {
+        await openTranboxFromMenu(tabId, args?.text, frameId);
+      } else {
+        await browser.tabs.sendMessage(tabId, { action, args });
+      }
     } else {
       await sendTabMsg(action, args);
     }
@@ -901,7 +1171,7 @@ const CONTEXT_MENU_ACTIONS = {
  * 觸發時把對應指令轉發給使用者點擊的那個分頁的 Content Script。
  */
 browser?.contextMenus?.onClicked?.addListener?.(
-  ({ menuItemId, selectionText }, tab) => {
+  ({ menuItemId, selectionText, frameId }, tab) => {
     if (menuItemId === CMD_OPEN_OPTIONS) {
       browser.runtime.openOptionsPage();
       return;
@@ -913,7 +1183,7 @@ browser?.contextMenus?.onClicked?.addListener?.(
     // 只有「翻譯所選文字」需要帶上選取的文字
     const args =
       menuItemId === CMD_OPEN_TRANBOX ? { text: selectionText } : undefined;
-    sendToClickedTab(tab, action, args);
+    sendToClickedTab(tab, action, args, frameId);
   }
 );
 
@@ -951,7 +1221,12 @@ async function handleStreamFetch(port, args) {
     // 过滤用户主动取消导致的 AbortError，保留真正的上游请求错误。
     if (error.name !== "AbortError") {
       if (!disconnected) {
-        port.postMessage({ type: "error", error: error.message });
+        // name 一起帶過去：前台要靠它認出閒置逾時（TimeoutError），才不會再用一般請求重送一次
+        port.postMessage({
+          type: "error",
+          error: error.message,
+          name: error.name,
+        });
       }
     }
   } finally {

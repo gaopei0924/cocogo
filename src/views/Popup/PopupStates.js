@@ -12,19 +12,27 @@ const SKELETON_ROWS = 3;
 
 /**
  * 讀取本頁設定時的骨架畫面，取代以前會先閃一下的支持按鈕列。
+ * @param {Object} props
+ * @param {boolean} [props.waitingForPage=false] 分頁還在載入：多顯示一句「頁面還在載入」
  */
-export function PopupLoading() {
+export function PopupLoading({ waitingForPage = false }) {
   const i18n = useI18n();
+  const label = i18n(waitingForPage ? "popup_loading_page" : "popup_loading");
 
   return (
     <Stack
       data-testid="popup-loading"
       role="status"
       aria-busy="true"
-      aria-label={i18n("popup_loading")}
+      aria-label={label}
       spacing={1}
       sx={{ p: 2 }}
     >
+      {waitingForPage && (
+        <Typography variant="body2" color="text.secondary">
+          {label}
+        </Typography>
+      )}
       {Array.from({ length: SKELETON_ROWS }, (_, i) => (
         <Skeleton key={i} variant="rounded" height={40} />
       ))}

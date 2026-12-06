@@ -6,6 +6,7 @@
 import {
   CACHE_NAME,
   DEFAULT_CACHE_TIMEOUT,
+  MSG_CACHE_USAGE,
   MSG_CLEAR_CACHES,
   MSG_GET_HTTPCACHE,
   MSG_PUT_HTTPCACHE,
@@ -15,6 +16,7 @@ import { isExt } from "./client";
 import { isBg } from "./browser";
 import { sendBgMsg } from "./msg";
 import { parseResponse } from "./response";
+import { getCacheMaxAge } from "./cacheRetention";
 
 // 背景頁記住的 Cache 物件（開啟中的 Promise），每次查快取不必再 caches.open 一次。
 // 擴充功能裡只有背景頁直接用 caches（前台都經訊息請背景頁代查），清除快取也在背景頁，
@@ -100,7 +102,7 @@ const newCacheReq = async (input, init) => {
 };
 
 // 寫進快取的時間（毫秒）。Cache Storage 完全不理會 Cache-Control 的 max-age，
-// 設定頁寫的「預設快取 7 天」要自己判斷：讀到過期的就刪掉，背景頁啟動時再整批清一次
+// 設定頁選的保留時間（預設 7 天）要自己判斷：讀到過期的就刪掉，背景頁啟動時再整批清一次
 export const CACHED_AT_HEADER = "x-cocogo-cached-at";
 
 /**
@@ -136,7 +138,8 @@ export const getHttpCache = async ({ input, init, expect }) => {
     const cache = await openHttpCache();
     const response = await cache.match(request);
     if (response) {
-      if (isCacheEntryExpired(response)) {
+      // 🔒 保留時間由背景頁自己讀設定（見 libs/cacheRetention.js），不看訊息參數
+      if (isCacheEntryExpired(response, { maxAge: await getCacheMaxAge() })) {
         await cache.delete(request);
         return null;
       }
@@ -159,16 +162,19 @@ const PRUNE_CHUNK_SIZE = 50;
  *
  * @param {Object} [options]
  * @param {number} [options.now] 現在的時間（毫秒）
- * @param {number} [options.maxAge] 有效期（秒）
+ * @param {number} [options.maxAge] 有效期（秒）；不給就用設定的保留時間
  * @returns {Promise<number>} 刪掉幾筆
  */
 export const pruneExpiredHttpCache = async ({
   now = Date.now(),
-  maxAge = DEFAULT_CACHE_TIMEOUT,
+  maxAge,
 } = {}) => {
   try {
     if (!(await caches.has(CACHE_NAME))) {
       return 0;
+    }
+    if (maxAge === undefined) {
+      maxAge = await getCacheMaxAge();
     }
     const cache = await openHttpCache();
     const requests = await cache.keys();
@@ -207,7 +213,7 @@ export const putHttpCache = async ({
   input,
   init,
   data,
-  maxAge = DEFAULT_CACHE_TIMEOUT, // todo: 从设置里面读取最大缓存时间
+  maxAge = DEFAULT_CACHE_TIMEOUT, // 只是標示；實際保留多久在讀取時依設定判斷（見 getHttpCache）
 }) => {
   try {
     const req = await newCacheReq(input, init);
@@ -225,6 +231,43 @@ export const putHttpCache = async ({
   } catch (err) {
     resetHttpCacheHandle();
     kissLog("put cache", err);
+  }
+};
+
+/**
+ * 翻譯快取目前有幾筆、大約用了多少空間，給設定頁顯示。查不到時回傳 null，不拋錯。
+ * 筆數要把快取的 key 全部列出來，快取很大時並不便宜：只在設定頁打開那一區時查，翻譯流程不要呼叫。
+ * 大小來自 navigator.storage.estimate()，算的是整個擴充功能（設定、單字本等都在內），
+ * 不只這份快取，所以只能當「大約」；瀏覽器不支援時是 null。
+ *
+ * @returns {Promise<{count: number, bytes: number|null}|null>}
+ */
+export const tryGetCacheUsage = async () => {
+  try {
+    if (isExt && !isBg()) {
+      // 背景頁執行的也是這個函式
+      return (await sendBgMsg(MSG_CACHE_USAGE)) || null;
+    }
+    let count = 0;
+    // 快取不存在時不建立它
+    if (await caches.has(CACHE_NAME)) {
+      const cache = await openHttpCache();
+      count = (await cache.keys()).length;
+    }
+    let bytes = null;
+    try {
+      const estimate = await globalThis.navigator?.storage?.estimate?.();
+      if (Number.isFinite(estimate?.usage)) {
+        bytes = estimate.usage;
+      }
+    } catch (err) {
+      kissLog("storage estimate", err);
+    }
+    return { count, bytes };
+  } catch (err) {
+    resetHttpCacheHandle();
+    kissLog("cache usage", err);
+    return null;
   }
 };
 

@@ -43,6 +43,9 @@ const createTranslator = () =>
       mouseHoverSetting: {},
       customStyles: [],
       transApis: [],
+      // 清單是空的，規則選的服務找不到：要同意使用第三方服務，才會用預設的 Google 翻譯
+      // （沒同意就不送出，見 libs/missingService.js）
+      thirdPartyConsent: "granted",
     },
   });
 

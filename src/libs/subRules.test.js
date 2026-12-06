@@ -78,8 +78,14 @@ const READER_RULE = BUILTIN_RULES.find(
 );
 const READER_HREF =
   "https://readnow.kobo.com/book/0f1e2d3c-1111-4222-8333-444455556666";
-// Cocogo 自己的規則依序是：閱讀器規則（較精確，必須排在前面）、Kobo 全網域規則
-const COCOGO_PATTERNS = [READER_PATTERN, KOBO_RULE.pattern];
+// 英文以外各語言的維基百科：忽略清單和英文版那條相同（沒有 nav，側欄目錄才翻得到）
+const WIKI_PATTERN = "https://*.wikipedia.org/";
+const WIKI_RULE = BUILTIN_RULES.find(({ pattern }) => pattern === WIKI_PATTERN);
+const EN_WIKI_RULE = BUILTIN_RULES.find(
+  ({ pattern }) => pattern === "en.wikipedia.org"
+);
+// Cocogo 自己的規則依序是：閱讀器規則（較精確，必須排在前面）、Kobo 全網域規則、各語言的維基百科
+const COCOGO_PATTERNS = [READER_PATTERN, KOBO_RULE.pattern, WIKI_PATTERN];
 
 const patternsOf = (rules) => rules.map(({ pattern }) => pattern);
 const splitSelectors = (str) =>
@@ -90,7 +96,7 @@ const splitSelectors = (str) =>
 const findKobo = (rules) =>
   rules.find(({ pattern }) => pattern === KOBO_RULE.pattern);
 
-// 模擬遠端檔案：上游那批內建規則都有，唯獨缺 Cocogo 自己的規則（兩條 Kobo），另外還有一條遠端獨有的規則
+// 模擬遠端檔案：上游那批內建規則都有，唯獨缺 Cocogo 自己的規則（兩條 Kobo、各語言的維基百科），另外還有一條遠端獨有的規則
 const remoteRules = (transOpen) =>
   checkRules([
     ...BUILTIN_RULES.filter(
@@ -126,7 +132,7 @@ describe("測試環境", () => {
     expect(KOBO_RULE.hasShadowroot).toBe("true");
   });
 
-  test("安裝時的快取初值仍是全部內建規則：上游那批加上兩條 Kobo", () => {
+  test("安裝時的快取初值仍是全部內建規則：上游那批加上 Cocogo 自己的規則", () => {
     expect(patternsOf(BUILTIN_RULES)).toEqual(
       expect.arrayContaining([
         "github.com",
@@ -134,15 +140,30 @@ describe("測試環境", () => {
         "twitter.com, https://x.com",
         READER_PATTERN,
         KOBO_RULE.pattern,
+        WIKI_PATTERN,
       ])
     );
   });
 
-  test("COCOGO_ONLY_RULES 只放遠端訂閱檔沒有的 Cocogo 規則（目前只有兩條 Kobo，閱讀器規則在前）", () => {
+  test("COCOGO_ONLY_RULES 只放遠端訂閱檔沒有的 Cocogo 規則（兩條 Kobo、閱讀器規則在前，再來是各語言的維基百科）", () => {
     expect(READER_RULE).toBeDefined();
+    expect(WIKI_RULE).toBeDefined();
     expect(patternsOf(COCOGO_ONLY_RULES)).toEqual(COCOGO_PATTERNS);
     expect(COCOGO_ONLY_RULES[0]).toEqual(READER_RULE);
     expect(COCOGO_ONLY_RULES[1]).toEqual(KOBO_RULE);
+    expect(COCOGO_ONLY_RULES[2]).toEqual(WIKI_RULE);
+  });
+
+  test("各語言的維基百科規則：忽略清單和英文版那條一模一樣，不強制開關、不改其他欄位", () => {
+    expect(EN_WIKI_RULE).toBeDefined();
+    expect(WIKI_RULE).toEqual({
+      pattern: WIKI_PATTERN,
+      ignoreSelector: EN_WIKI_RULE.ignoreSelector,
+    });
+    // 英文版那條排在前面：安裝時的快取初值裡，en.wikipedia.org 也先比對到自己那一條
+    expect(BUILTIN_RULES.indexOf(EN_WIKI_RULE)).toBeLessThan(
+      BUILTIN_RULES.indexOf(WIKI_RULE)
+    );
   });
 
   test("閱讀器規則沿用全域的自動掃描，不固定選擇器、不穿透 Shadow DOM", () => {
@@ -155,11 +176,11 @@ describe("測試環境", () => {
 });
 
 describe("withBuiltinRules", () => {
-  test("基本版：補上遠端沒有的兩條 Kobo，遠端規則照原順序排在前面", () => {
+  test("基本版：補上遠端沒有的 Cocogo 規則，遠端規則照原順序排在前面", () => {
     const remote = remoteRules(undefined);
     const merged = withBuiltinRules(BASE_URL, remote);
 
-    expect(merged.length).toBe(remote.length + 2);
+    expect(merged.length).toBe(remote.length + COCOGO_PATTERNS.length);
     expect(merged.slice(0, remote.length)).toEqual(remote);
     expect(patternsOf(merged.slice(remote.length))).toEqual(COCOGO_PATTERNS);
 
@@ -245,6 +266,7 @@ describe("withBuiltinRules", () => {
       READER_PATTERN,
       KOBO_RULE.pattern,
       "man7.org",
+      WIKI_PATTERN,
     ]);
     // 已經在清單裡的那一條不換掉（同 pattern 以遠端為準）
     expect(findKobo(merged).selector).toBe("cached-kobo");
@@ -261,6 +283,7 @@ describe("withBuiltinRules", () => {
       READER_PATTERN,
       "github.com",
       KOBO_RULE.pattern,
+      WIKI_PATTERN,
     ]);
     expect(merged[0].selector).toBe("remote-reader");
   });
@@ -588,6 +611,83 @@ describe("matchRule 讀到補回的 Kobo 規則", () => {
     const rule = await matchRule(href, KOBO_SETTING);
 
     expect(rule.pattern).toBe(GLOBAL_KEY);
+  });
+
+  test.each([
+    "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC",
+    "https://de.wikipedia.org/wiki/Berlin",
+    "https://fr.m.wikipedia.org/wiki/Paris",
+  ])(
+    "英文以外的維基百科 %s 套用維基百科規則：忽略清單沒有 nav，側欄目錄會翻",
+    async (href) => {
+      getSubRules.mockResolvedValue(remoteRules(undefined));
+
+      const rule = await matchRule(href, KOBO_SETTING);
+      const ignored = splitSelectors(rule.ignoreSelector);
+
+      expect(rule.pattern).toBe(WIKI_PATTERN);
+      // 全域清單裡的 nav 不在了；清單和英文版那條一樣
+      expect(splitSelectors(DEFAULT_IGNORE_SELECTOR)).toContain("nav");
+      expect(ignored).not.toContain("nav");
+      expect(ignored).toEqual(splitSelectors(EN_WIKI_RULE.ignoreSelector));
+      // 其他欄位沿用全域
+      expect(rule.selector).toBe(GLOBLA_RULE.selector);
+      expect(rule.autoScan).toBe(GLOBLA_RULE.autoScan);
+      expect(rule.transOpen).toBe(GLOBLA_RULE.transOpen);
+    }
+  );
+
+  test("en.wikipedia.org 仍比對到遠端那一條，不會被寬的維基百科規則搶走", async () => {
+    getSubRules.mockResolvedValue(remoteRules(undefined));
+
+    const rule = await matchRule(
+      "https://en.wikipedia.org/wiki/Tokyo",
+      KOBO_SETTING
+    );
+
+    expect(rule.pattern).toBe("en.wikipedia.org");
+    expect(rule.selector).toBe("remote-en.wikipedia.org");
+  });
+
+  test("ON 訂閱時各語言的維基百科也會自動翻譯，和遠端檔案對英文版的做法一樣", async () => {
+    getSubRules.mockResolvedValue(remoteRules("true"));
+
+    const setting = {
+      injectRules: true,
+      subrulesList: [{ url: ON_URL, selected: true }],
+    };
+    const ja = await matchRule("https://ja.wikipedia.org/wiki/X", setting);
+    const en = await matchRule("https://en.wikipedia.org/wiki/X", setting);
+
+    expect(ja.pattern).toBe(WIKI_PATTERN);
+    expect(ja.transOpen).toBe("true");
+    expect(en.transOpen).toBe("true");
+  });
+
+  test.each([
+    "https://www.google.com/search?q=wikipedia.org",
+    "https://wikipedia.org.evil.example/wiki/X",
+    "https://notwikipedia.org/",
+    "http://ja.wikipedia.org/wiki/X",
+  ])("網址只是提到 wikipedia.org 的 %s 不套用維基百科規則", async (href) => {
+    getSubRules.mockResolvedValue(remoteRules(undefined));
+
+    const rule = await matchRule(href, KOBO_SETTING);
+
+    expect(rule.pattern).toBe(GLOBAL_KEY);
+  });
+
+  // 已知的寬鬆之處（isMatch 是子字串比對，* 也吃斜線）：網址的路徑或參數裡帶著完整的
+  // 「xx.wikipedia.org/」時也會套到這條規則。這裡把它釘住，行為變了測試會提醒
+  test.each([
+    "https://news.example.com/a?ref=ja.wikipedia.org/wiki/X",
+    "https://www.google.com/url?q=https://ja.wikipedia.org/wiki/X",
+  ])("網址裡帶著完整維基網址的 %s 也會套到維基百科規則", async (href) => {
+    getSubRules.mockResolvedValue(remoteRules(undefined));
+
+    const rule = await matchRule(href, KOBO_SETTING);
+
+    expect(rule.pattern).toBe(WIKI_PATTERN);
   });
 
   test("關掉「注入訂閱規則」時不讀訂閱，也就沒有 Kobo 規則", async () => {

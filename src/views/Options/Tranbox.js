@@ -13,6 +13,8 @@ import {
   OPT_TRANBOX_BTN_POSITION_ALL,
   OPT_TRANBOX_INTERACT_CLICK,
   OPT_TRANBOX_INTERACT_DBLCLICK,
+  OPT_TRANBOX_TEXT_SIZE_ALL,
+  OPT_TRANBOX_TEXT_SIZE_STANDARD,
   OPT_DICT_BING,
   OPT_DICT_ALL,
   OPT_SUG_ALL,
@@ -32,6 +34,7 @@ import { isExt } from "../../libs/client";
 import { useApiList } from "../../hooks/Api";
 import ValidationInput from "../../hooks/ValidationInput";
 import { usePromptList } from "../../hooks/Prompt";
+import { getStaleApiSelect } from "./staleApiSelect";
 
 /**
  * 划词翻译框 (Tranbox) 样式与交互配置面板组件
@@ -44,7 +47,7 @@ export default function Tranbox() {
   const { tranboxSetting, updateTranbox } = useTranbox();
   // 启用的 API 引擎
   // AI 词典只能调用大模型接口，因此这里额外读取已启用的 AI API 列表。
-  const { enabledApis, aiEnabledApis } = useApiList();
+  const { enabledApis, aiEnabledApis, transApis } = useApiList();
   const { prompts } = usePromptList();
   // 仅展示词典分类提示词，避免误选翻译或字幕断句提示词。
   const dictionaryPromptOptions = useMemo(
@@ -97,6 +100,7 @@ export default function Tranbox() {
     simpleStyle = false,
     followSelection = false,
     autoHeight = true,
+    textSize = OPT_TRANBOX_TEXT_SIZE_STANDARD,
     triggerMode = OPT_TRANBOX_TRIGGER_CLICK,
     tranboxInteractMode = "-",
     btnPositionMode = OPT_TRANBOX_BTN_POSITION_FIXED,
@@ -106,6 +110,21 @@ export default function Tranbox() {
     aiDictPromptSlug = PROMPT_MODE_FOLLOW_API,
     blacklist = "",
   } = tranboxSetting;
+
+  // 選用的服務已被刪除或停用時，選單補上標示用的選項，不留一片空白（見 staleApiSelect.js）；
+  // 多選的翻譯服務每一個找不到的各補一個，點一下就能從清單拿掉
+  const staleApis = getStaleApiSelect({
+    value: apiSlugs,
+    options: enabledApis,
+    transApis,
+    i18n,
+  });
+  const staleAiDictApi = getStaleApiSelect({
+    value: aiDictApiSlug,
+    options: aiEnabledApis,
+    transApis,
+    i18n,
+  });
 
   return (
     <Box>
@@ -142,12 +161,15 @@ export default function Tranbox() {
                 SelectProps={{
                   multiple: true,
                 }}
+                error={staleApis.error}
+                helperText={staleApis.helperText}
               >
                 {enabledApis.map((api) => (
                   <MenuItem key={api.apiSlug} value={api.apiSlug}>
                     {api.apiName}
                   </MenuItem>
                 ))}
+                {staleApis.items}
               </TextField>
             </Grid>
             {/* 对单个英文单词是否跳过完整的大模型/机翻 (直接使用词典)，以此提高查词效率与节省 token 额度 */}
@@ -258,6 +280,8 @@ export default function Tranbox() {
                 value={aiDictApiSlug}
                 label={i18n("ai_dict_api", "AI词典接口")}
                 onChange={handleChange}
+                error={staleAiDictApi.error}
+                helperText={staleAiDictApi.helperText}
               >
                 <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
                 {aiEnabledApis.map((api) => (
@@ -265,6 +289,7 @@ export default function Tranbox() {
                     {api.apiName}
                   </MenuItem>
                 ))}
+                {staleAiDictApi.items}
               </TextField>
             </Grid>
             {/* AI 词典提示词来源：跟随接口默认配置，或指定全局词典提示词。 */}
@@ -472,6 +497,29 @@ export default function Tranbox() {
               >
                 <MenuItem value={false}>{i18n("disable")}</MenuItem>
                 <MenuItem value={true}>{i18n("enable")}</MenuItem>
+              </TextField>
+            </Grid>
+            {/* 翻譯框裡譯文與字典的文字大小；匯入了之後版本才有的值時顯示成標準（翻譯框也當成標準） */}
+            <Grid item xs={12} sm={12} md={6} lg={3}>
+              <TextField
+                fullWidth
+                select
+                size="small"
+                name="textSize"
+                value={
+                  OPT_TRANBOX_TEXT_SIZE_ALL.includes(textSize)
+                    ? textSize
+                    : OPT_TRANBOX_TEXT_SIZE_STANDARD
+                }
+                label={i18n("tranbox_text_size")}
+                helperText={i18n("tranbox_text_size_helper")}
+                onChange={handleChange}
+              >
+                {OPT_TRANBOX_TEXT_SIZE_ALL.map((item) => (
+                  <MenuItem key={item} value={item}>
+                    {i18n(`tranbox_text_size_${item}`)}
+                  </MenuItem>
+                ))}
               </TextField>
             </Grid>
 

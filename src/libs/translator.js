@@ -19,6 +19,8 @@ import {
   MSG_INJECT_CSS,
   MSG_UPDATE_ICON,
   newI18n,
+  BRAND_COLOR_STRONG,
+  SURFACE_DARK,
 } from "../config";
 import { resolveApiPromptSettings } from "../config/prompt";
 import { pickRuntimeRulePatch } from "./ruleSecurity";
@@ -35,6 +37,8 @@ import { escapeHTML } from "./html";
 import { apiTranslate } from "../apis";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "../apis/textFormat";
 import { isKeyFallbackActive } from "../config/setting";
+import { createMissingServiceError } from "./missingService";
+import { pickLiveSettingPatch } from "./liveSetting";
 import { kissLog } from "./log";
 import { clearAllBatchQueue } from "./batchQueue";
 import { genTextClass } from "./style";
@@ -56,7 +60,13 @@ import {
   collectConfiguredKeys,
   formatErrorLogText,
   formatPageErrorText,
+  isTransientTranslateError,
 } from "./pageErrorText";
+import {
+  isContextInvalidatedError,
+  isExtContextLost,
+  reportContextLost,
+} from "./extContext";
 
 /**
  * @class Translator
@@ -212,7 +222,11 @@ export class Translator {
     /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/,
 
     // 3. 文件路径 (为 Unix 和 Windows 做了简化)
-    /^(?:[a-zA-Z]:\\|\/|\\)(?:[\w\-. ]+\/|[\w\-. ]+\\)*[\w\-. ]*\.?[\w\-. ]*$/,
+    // 開頭的分隔符號後面不能直接接空白；帶空白的只有兩種還算路徑：後面還有分隔符號
+    // （/My Documents/My Folder）、或以副檔名結尾（/my file.txt）。
+    // 「/ Home page」「/s for sarcasm」這種以斜線開頭的句子才不會被當成路徑整句跳過。
+    // 也不再有兩段相鄰、可以互相讓字元的重複（舊寫法遇到以斜線開頭的長文字是平方時間）
+    /^(?:[a-zA-Z]:\\|\/|\\)(?! )(?:[\w\-.]*|(?:[\w\-. ]+[/\\])+[\w\-. ]*|[\w\-. ]*\.\w+)$/,
 
     // 4. UUID (通用唯一标识符)
     /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
@@ -246,7 +260,12 @@ export class Translator {
     /^\d{1,2}:\d{2}(:\d{2})?$/,
 
     // 14. 包含常见扩展名的文件名 (例如: document.pdf, image.jpeg)
-    /^[^\s\\/:]+?\.[a-zA-Z0-9]{2,5}$/,
+    // 日文、中文、韓文的句子中間沒有空白，句尾剛好是「3.12」「config.json」「example.com」時
+    // 整句都符合「沒有空白、以 .xxx 結尾」。所以主檔名有漢字、假名或韓文時多看兩件事才算檔名：
+    // 主檔名沒有英文字母（「設定ファイルはconfig.json」是句子），副檔名以英文字母開頭
+    // （「…は3.12」「合計は12.5kg」是數字加單位的句子）。
+    // 「報告書.pdf」「写真01.jpg」仍然跳過；主檔名沒有這些文字的（index.html、Python3.12）和以前一樣
+    /^(?:[^\s\\/:\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]+\.[a-zA-Z0-9]{2,5}|[^\s\\/:a-zA-Z]+\.(?=[a-zA-Z0-9]{2,5}$)[a-zA-Z][a-zA-Z0-9]*)$/,
   ];
 
   static DEFAULT_OPTIONS = DEFAULT_SETTING; // 默认配置选项
@@ -316,6 +335,11 @@ export class Translator {
     return false;
   }
 
+  // 連續空白併成一個、去掉頭尾：用來比較兩段文字是不是只差在空白
+  static collapseSpaces(text) {
+    return (text || "").replace(/\s+/g, " ").trim();
+  }
+
   // 特殊字符转义
   static escapeRegex(str) {
     return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -333,6 +357,17 @@ export class Translator {
   select, script, style, svg, track, textarea, template,
   video, wbr, .notranslate, [contenteditable='true'], [translate='no']`;
 
+  // 數學公式（KaTeX、MathJax 3 的 mjx-container、MathJax 2）：跟規則的 keepSelector 一樣整個換成一個占位符、
+  // 原樣放回譯文，不再一個字一個 span 拆開送出去；只有公式的區塊整塊不送（見 #isVerbatim）。
+  // 寫在程式裡、不改預設的 keepSelector：預設值安裝時就存進使用者的全域規則，改了也碰不到已經安裝的人。
+  // 「掃描全部節點」與純文字模式不套用（同 #ignoreSelector，見 #builtinKeepOn）
+  static BUILTIN_KEEP_SELECTOR = `.katex, mjx-container, .MathJax, .MathJax_CHTML, .mjx-chtml`;
+
+  // 照原樣保留的行內元素：程式碼、按鍵、程式輸出、變數、MathML 公式。整個區塊只有其中一個時不送去翻譯
+  // （<li><code>npm install</code></li>：指令被翻成中文，或同樣的內容在下面再出現一次）。
+  // 只看這幾個固定的標籤，不看規則的 keepSelector：只有一個 <cite>（書名）或連結的段落照舊要翻
+  static VERBATIM_TAGS = new Set(["CODE", "KBD", "SAMP", "VAR", "MATH"]);
+
   // 🔒 非內容元素：不論 keepSelector 怎麼設定，都不能送進翻譯請求或譯文副本
   static NON_CONTENT_SELECTOR = `script, style, noscript, template, textarea,
   iframe, input, select, option, [contenteditable='true']`;
@@ -343,23 +378,53 @@ export class Translator {
   // 譯文副本裡還會多出一批 id 重複的 span
   static MARKER_SELECTOR = `span.koboSpan`;
 
+  // 注音（振假名）的標籤：rt 是讀音，rp 是不支援 ruby 的瀏覽器才顯示的括號，rtc 是讀音的容器。
+  // 送翻譯時整個略過：否則讀音跟著原文送出去，中文譯文上面還頂著日文假名
+  static RUBY_ANNOTATION_TAGS = new Set(["RT", "RP", "RTC"]);
+  static RUBY_ANNOTATION_SELECTOR = `rt, rp, rtc`;
+
+  // 譯文和原文一模一樣時，幾個字以內就不重複顯示（見 #isUnchangedShortText）
+  static UNCHANGED_TEXT_MAX_LENGTH = 60;
+
   // 看得見、可操作的非內容元素（表單控制項與可編輯區）：一律當分段點，留在原處
   static FORM_CONTROL_SELECTOR = `input, select, textarea, [contenteditable='true']`;
+
+  // 只影響譯文怎麼顯示的規則欄位：改了不必重新送出請求（見 updateRule）。
+  // transOrder 目前不在執行期更新的白名單裡（見 libs/ruleSecurity.js），走不到 updateRule；
+  // 列在這裡是因為它一樣只影響顯示，白名單日後放行時不必重翻
+  static DISPLAY_ONLY_RULE_KEYS = new Set([
+    "transOnly",
+    "textStyle",
+    "transOrder",
+  ]);
 
   #setting; // 设置选项
   #rule; // 规则
   #isInitialized = false; // 初始化状态
+  // 這一頁目前是照哪一種方式觀察段落的：開著「立即翻譯全部段落」（transAllnow）時段落直接翻、
+  // 不經過可見性觀察，#viewNodes 是空的。#init 時記下，到下一次重新掃描前都照它判斷。
+  // 設定頁可以即時換掉這個選項（見 updateSetting）：直接讀 #transAllnow 的話，已經直接翻好的段落
+  // 會被當成有在觀察，關掉再打開翻譯、換服務、「重新翻譯畫面上的段落」都找不到段落
+  #scanAllnow = false;
   #isJsInjected = false; // 注入用户JS
   #isShadowRootJsInjected = false; //
   #mouseHoverEnabled = false; // 鼠标悬停翻译
   #enabled = false; // 全局默认状态
   #runId = 0; // 用于中止过期的异步请求
+  // 擴充功能的執行環境失效後凍結（見 freeze）：不再送請求、不再動頁面，已經翻好的譯文留著
+  #frozen = false;
+  // 啟動之後經由 updateRule 實際改過的規則欄位（Popup 換翻譯服務、語言、樣式等）。
+  // 頂層 frame 用它告訴之後才建立的子 frame「讀者在這個分頁改過什麼」（見 libs/frameState.js）
+  #runtimeOverrides = {};
 
   #transOnlyRevertTimer = null;
   #transOnlyRevertTarget = null;
+  // 滑鼠移進了這一段的譯文、等滑鼠真的移動才開始計時（見 #enableTransOnlyRevert）
+  #transOnlyRevertPending = null;
   #transOnlyRevertEnabled = false;
   #boundTransOnlyMouseOver = null;
   #boundTransOnlyMouseOut = null;
+  #boundTransOnlyMouseMove = null;
   #termValues = []; // 按顺序存储术语的替换值
   #combinedTermsRegex; // 专业术语正则表达式
   #combinedSkipsRegex; // 跳过文本正则表达式
@@ -382,6 +447,9 @@ export class Translator {
   #translationNodes = new WeakMap(); // 存储所有插入到页面的译文节点
   #viewNodes = new Set(); // 当前在可视范围内的单元
   #processedNodes = new WeakMap(); // 已处理（已执行翻译DOM操作）的单元
+  // 使用者按懸停快捷鍵指定要翻的段落（force）：「重新翻譯畫面上的段落」整段重翻時要照樣帶著，
+  // 否則語言偵測又把它判成譯文語言、跳過，按了按鈕譯文反而不見（見 retranslateVisible）
+  #forcedHosts = new WeakSet();
   #rootNodes = new Set(); // 已监控的根节点
   #skipMoNodes = new WeakSet(); // 忽略变化的节点
   #plainTextPreprocessingNodes = new WeakSet(); // 正在流式预处理的纯文本 pre
@@ -405,7 +473,22 @@ export class Translator {
   // Kobo 等閱讀器的章節 iframe：譯文讓頁數對不上時請閱讀器重排（見 libs/hostRelayout.js），其他頁面是 null
   #hostRelayout = null;
 
+  // 翻譯失敗、只剩重試圖示的各組（譯文容器 → 重送這一組要用的資料）。
+  // 失敗的容器刻意不放進 #translationNodes（那裡只放完成的譯文，見 #hasPendingTranslation），
+  // 所以另外記一份：按任何一個重試圖示就把這個 frame 失敗的組一起重送，連線恢復時也靠它找到要補翻的組。
+  // 容器被移除或重送、關閉翻譯、重新掃描時都要拿掉（#forgetFailedGroup、#forgetAllFailedGroups）
+  #failedGroups = new Map();
+  // 看各個重試圖示有沒有進到畫面上（不加 rootMargin，要的是真的看得到），見 #createFailedObserver
+  #failedIo = this.#createFailedObserver();
+  #recoveryWatching = false; // 有失敗的組時才聽「網路恢復」與「回到分頁」
+  #recoveryTimer = null; // 收到上面的事件後，稍等一下才補翻的計時器
+  #boundRecoveryHandler = (event) => this.#handleRecoveryEvent(event);
+  // 網路恢復或回到分頁後等多久才自動補翻（毫秒）：剛連上、剛喚醒時連線常常還沒好
+  static AUTO_RETRY_DELAY = 1000;
+
   #rescanQueue = new Set(); // “脏容器”队列
+  // 佇列裡明確指定範圍的節點（Turbo frame，見 rescanSubtree）：用它本身當容器，不往上找區塊
+  #rescanExactTargets = new Set();
   #isQueueProcessing = false; // 队列处理状态标志
 
   // 進行中的視口錨點保護（見 #withViewportAnchor），巢狀呼叫共用這一份
@@ -431,11 +514,44 @@ export class Translator {
 
       const rect = anchor.getBoundingClientRect();
       if (rect.width || rect.height) {
-        return { element: anchor, top: rect.top };
+        const candidate = { element: anchor, top: rect.top };
+        // 點到段落之間的空白、或內文不在畫面正中間時，拿到的是包著段落的外層容器（body、文章外框）：
+        // 它的開頭在畫面上方，裡面的段落怎麼變它都不動，等於沒有量。
+        // 整頁一起切換顯示方式時上面的內容會差很多，改用畫面上離中間最近的段落
+        if (!this.#containsViewNode(anchor)) return candidate;
+        return this.#captureViewNodeAnchor() || candidate;
       }
     }
 
     return null;
+  }
+
+  // 元素裡面是不是包著畫面上的段落（包著的話它是外層容器，不是內文）
+  #containsViewNode(element) {
+    for (const node of this.#viewNodes) {
+      if (node !== element && element.contains(node)) return true;
+    }
+    return false;
+  }
+
+  // 畫面上的段落裡，離畫面中間最近的那一個
+  #captureViewNodeAnchor() {
+    const center = window.innerHeight / 2;
+    let best = null;
+    let bestDistance = Infinity;
+    this.#viewNodes.forEach((node) => {
+      if (!node.isConnected || !node.getBoundingClientRect) return;
+      const rect = node.getBoundingClientRect();
+      if (!(rect.width || rect.height)) return;
+      if (rect.bottom <= 0 || rect.top >= window.innerHeight) return;
+      const distance =
+        Math.max(rect.top - center, 0) + Math.max(center - rect.bottom, 0);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = { element: node, top: rect.top };
+      }
+    });
+    return best;
   }
 
   // 规范化视口锚点，如果是译文容器节点，则向上归纳为对应的原文节点，以保证高度恢复的稳定性
@@ -499,7 +615,9 @@ export class Translator {
 
     const scope = {
       captured: !batch,
-      anchor: batch ? null : this.#captureViewportAnchor(),
+      // 懸停時暫時顯示原文不量、不補償：使用者看的是滑鼠底下那一段，它的開頭本來就不會動。
+      // 照畫面中間的段落把頁面捲回去的話，滑鼠底下的段落反而被捲走，原文一出現就又收起來
+      anchor: batch || temporary ? null : this.#captureViewportAnchor(),
       relayout: !batch && !temporary,
     };
     this.#viewportAnchorScope = scope;
@@ -540,6 +658,28 @@ export class Translator {
     );
   }
 
+  // 內建的公式清單與原樣保留的標籤要不要套用：「掃描全部節點」與純文字模式是使用者要全部都翻（同 #ignoreSelector）
+  get #builtinKeepOn() {
+    return !(this.#rule.scanAll === "true" || this.#rule.isPlainText);
+  }
+
+  // 整個換成一個占位符、原樣放回譯文的行內元素：規則的 keepSelector，加上內建的公式清單。
+  // #shouldBreak 與序列化共用，兩邊的判斷才會一致；label 是選擇器寫錯時記錄用的說明
+  #matchesKeep(node, label) {
+    if (
+      this.#builtinKeepOn &&
+      node.matches?.(Translator.BUILTIN_KEEP_SELECTOR)
+    ) {
+      return true;
+    }
+    try {
+      return node.matches(this.#rule.keepSelector);
+    } catch (err) {
+      kissLog(label, this.#rule.keepSelector, err);
+      return false;
+    }
+  }
+
   #matchesBlockSelector(node) {
     const selector = this.#rule.blockSelector?.trim();
     if (
@@ -559,6 +699,14 @@ export class Translator {
     }
   }
 
+  // 規則的 selectStyle／parentStyle／grandStyle 改過的行內樣式（段落、上一層、上兩層，預設會解開「最多顯示幾行」、
+  // 固定高度這類限制，免得譯文被截掉）：元素 → Map(屬性 → 改之前網頁自己的值與優先順序，以及寫上去之後讀回來的值)。
+  // 關閉翻譯、停止時照這份放回去（見 #restoreAppendedStyles）。重新掃描時不放回、也不跟著 #resetOptions 清掉：
+  // 譯文馬上又會放上去，放回去的話限制會一收一放；凍結的翻譯器譯文留著，版面也留著。
+  // WeakMap 不會抓著網頁已經丟掉的元素；它不能列舉，另外用 WeakRef 記一份走得完的清單
+  #appendedStyles = new WeakMap();
+  #appendedStyleRefs = new Set();
+
   #appendCssText(node, cssText, label) {
     if (typeof cssText !== "string" || !cssText.trim()) return;
 
@@ -572,10 +720,124 @@ export class Translator {
         return;
       }
 
+      const before = Translator.readInlineStyle(style);
       style.cssText = `${style.cssText || ""}${cssText}`;
+      if (before) {
+        this.#rememberAppendedStyle(node, before);
+      }
     } catch (err) {
       kissLog("append rule style error", label, err);
     }
+  }
+
+  // 行內樣式目前的每個屬性（屬性 → { value, priority }）。簡寫屬性會展開成個別屬性，
+  // 記錄與放回都照個別屬性，使用者自訂樣式寫了簡寫也一樣。不是 CSSStyleDeclaration 時回傳 null（只附加、不記錄）
+  static readInlineStyle(style) {
+    if (
+      typeof style?.getPropertyValue !== "function" ||
+      typeof style.getPropertyPriority !== "function" ||
+      typeof style.length !== "number"
+    ) {
+      return null;
+    }
+    const props = new Map();
+    for (let i = 0; i < style.length; i += 1) {
+      const name = style[i];
+      props.set(name, {
+        value: style.getPropertyValue(name),
+        priority: style.getPropertyPriority(name),
+      });
+    }
+    return props;
+  }
+
+  // 比較附加前後的行內樣式，記下這次改到的屬性改之前的值。同一個元素可能是好幾段的段落、上一層或上兩層，
+  // 每翻好一段就再附加一次：只有第一次、或網頁在我們上一次寫入之後自己改過時，才更新「改之前的值」。
+  // 跟寫上去之後讀回來的值比（瀏覽器會正規化寫法），不跟規則字串比
+  #rememberAppendedStyle(node, before) {
+    const after = Translator.readInlineStyle(node.style);
+    if (!after) return;
+    const none = { value: "", priority: "" };
+    let record = this.#appendedStyles.get(node);
+    new Set([...before.keys(), ...after.keys()]).forEach((name) => {
+      const old = before.get(name) || none;
+      const now = after.get(name) || none;
+      if (old.value === now.value && old.priority === now.priority) return;
+      if (!record) {
+        record = new Map();
+        this.#appendedStyles.set(node, record);
+        this.#trackStyledNode(node);
+      }
+      const saved = record.get(name);
+      const pageChanged =
+        !saved ||
+        saved.written !== old.value ||
+        saved.writtenPriority !== old.priority;
+      record.set(name, {
+        value: pageChanged ? old.value : saved.value,
+        priority: pageChanged ? old.priority : saved.priority,
+        written: now.value,
+        writtenPriority: now.priority,
+      });
+    });
+  }
+
+  // 只用 WeakRef 記著改過樣式的元素；網頁丟掉的元素被回收之後，清單裡留下的空殼每多 500 筆清一次
+  #trackStyledNode(node) {
+    const WeakRefImpl = globalThis.WeakRef;
+    const ref =
+      typeof WeakRefImpl === "function"
+        ? new WeakRefImpl(node)
+        : { deref: () => node };
+    this.#appendedStyleRefs.add(ref);
+    if (this.#appendedStyleRefs.size % 500 === 0) {
+      this.#appendedStyleRefs.forEach((item) => {
+        if (!item.deref()) this.#appendedStyleRefs.delete(item);
+      });
+    }
+  }
+
+  // 關閉翻譯、停止時把規則附加的行內樣式放回網頁原本的樣子：原本有的值與優先順序照原樣放回，原本沒有的拿掉。
+  // 網頁在我們寫入之後自己改過的屬性不動（那是網頁現在要的樣子）。
+  // 有東西要放回時才包進錨點保護：放回「最多兩行」會改變段落高度，要補償捲動位置、請閱讀器重排
+  #restoreAppendedStyles() {
+    if (!this.#appendedStyleRefs.size) return;
+    const changes = [];
+    this.#appendedStyleRefs.forEach((ref) => {
+      const node = ref.deref();
+      const record = node && this.#appendedStyles.get(node);
+      if (!record) return;
+      this.#appendedStyles.delete(node);
+      try {
+        const style = node.style;
+        record.forEach((saved, name) => {
+          if (
+            style.getPropertyValue(name) === saved.written &&
+            style.getPropertyPriority(name) === saved.writtenPriority
+          ) {
+            changes.push([style, name, saved]);
+          }
+        });
+      } catch (err) {
+        kissLog("read rule style error", err);
+      }
+    });
+    this.#appendedStyleRefs.clear();
+    if (!changes.length) return;
+
+    this.#withViewportAnchor(() =>
+      changes.forEach(([style, name, saved]) => {
+        try {
+          if (saved.value) {
+            style.setProperty(name, saved.value, saved.priority);
+          } else {
+            style.removeProperty(name);
+          }
+        } catch (err) {
+          kissLog("restore rule style error", name, err);
+        }
+      })
+    );
   }
 
   #isBlockNode(node) {
@@ -888,9 +1150,11 @@ export class Translator {
     return result;
   }
 
-  constructor({ rule = {}, setting = {}, favWords = [] }) {
+  constructor({ rule = {}, setting = {}, favWords = [], runtimeOverrides }) {
     this.#setting = { ...Translator.DEFAULT_OPTIONS, ...setting };
     this.#rule = { ...Translator.DEFAULT_RULE, ...rule, isPlainText: false };
+    // SPA 換頁重建翻譯器時，管理器把上一個實例的紀錄交接過來（規則本身已經含這些值）
+    this.#runtimeOverrides = pickRuntimeRulePatch(runtimeOverrides);
     this.#favWords = favWords;
     this.#apisMap = new Map(
       this.#setting.transApis.map((api) => [api.apiSlug, api])
@@ -954,7 +1218,10 @@ export class Translator {
 
   // 初始化
   #init() {
+    // 凍結之後不能再掛回觀察者（懸停翻譯排好的防抖可能晚一步才執行到這裡）
+    if (this.#frozen) return;
     this.#isInitialized = true;
+    this.#scanAllnow = this.#transAllnow;
 
     // 注入JS/CSS
     this.#initInjector();
@@ -1135,16 +1402,29 @@ export class Translator {
     // 第一批進入畫面的段落馬上處理（同一輪回呼的段落一起），
     // 接著連續捲進來的段落再照 transInterval 合併
     const pending = new Set();
+    // 這一批各段落在畫面上、下方還是上方（見 #viewportBand）
+    const bands = new Map();
     const flush = debounceLeading(() => {
       // 同一批段落的變動（切換僅顯示譯文、調整譯文位置、放上載入中的容器）只量一次版面
       this.#withViewportAnchor(
         () => {
-          pending.forEach((node) => this.#performSyncNode(node));
+          const nodes = [...pending];
+          // 一般網頁的 rootMargin 會把畫面上下一大段也算進來，照文件順序處理時，
+          // 畫面上方看不到的段落會排在前面、先佔滿第一批請求。改成先處理畫面上的，
+          // 再處理下方（接下來會讀到）的，最後才是上方的；送出的段落不變，只是先後不同。
+          // 每一區裡面維持原本的文件順序，不照遠近上下交錯：同一批請求是一起交給 AI 的，
+          // 連續的段落才有前後文可以參考。
+          // 閱讀器的章節 iframe 維持文件順序：那裡只有目前這一頁會被回報，後面的由 #translateAhead 接手
+          if (!this.#hostRelayout) {
+            nodes.sort((a, b) => bands.get(a) - bands.get(b));
+          }
+          nodes.forEach((node) => this.#performSyncNode(node));
           this.#translateAhead();
         },
         { batch: true }
       );
       pending.clear();
+      bands.clear();
     }, transInterval);
 
     return new IntersectionObserver(
@@ -1153,6 +1433,7 @@ export class Translator {
           if (entry.isIntersecting) {
             this.#viewNodes.add(entry.target);
             pending.add(entry.target);
+            bands.set(entry.target, this.#viewportBand(entry));
             flush();
           } else {
             this.#viewNodes.delete(entry.target);
@@ -1161,6 +1442,99 @@ export class Translator {
       },
       { threshold: 0.01, rootMargin: `${rootMargin}px 0px ${rootMargin}px 0px` }
     );
+  }
+
+  // 段落在真正的畫面的哪一區：就在畫面上是 0，在下方（rootMargin 多看的那一段）是 1，在上方是 2，
+  // 數字小的先處理。用觀察者回報時順便帶的位置，不另外量版面；
+  // 沒帶位置時一律當成在畫面上，順序就和原本一樣
+  #viewportBand(entry) {
+    const rect = entry.boundingClientRect;
+    const height = window.innerHeight;
+    if (!rect || !(height > 0)) return 0;
+    if (rect.top > height) return 1;
+    if (rect.bottom < 0) return 2;
+    return 0;
+  }
+
+  // 段落現在是不是真的在畫面上（「先翻畫面上的段落」與「重新翻譯畫面上的段落」共用）。
+  // 閱讀器的章節 iframe：#viewNodes 就是目前這一頁（外殼把其他頁裁掉了，rootMargin 只往上下多看，
+  // 章節是往右一欄一欄排）；一般網頁的 #viewNodes 還含 rootMargin 多看的上下一大段，要對照真正的視窗
+  // 同源的子 iframe：#viewNodes 是對照頂層視窗加 rootMargin 觀察的，iframe 本身可能整個在畫面外、
+  // 只是還在 rootMargin 範圍內，所以要一層一層換算到外層的視窗，每一層都看得到才算。
+  // 跨來源的外層讀不到 frameElement，停在那一層（瀏覽器本來就不對跨來源的 iframe 套 rootMargin）
+  #isOnScreen(node) {
+    if (!node?.isConnected) return false;
+    if (this.#hostRelayout) return this.#viewNodes.has(node);
+    const rect = node.getBoundingClientRect?.();
+    if (!rect || !(rect.width || rect.height)) return false;
+    let { top, bottom, left, right } = rect;
+    let win = window;
+    for (let depth = 0; depth < 10; depth += 1) {
+      const height = win.innerHeight;
+      const width = win.innerWidth;
+      if (!(bottom > 0 && top < height && right > 0 && left < width)) {
+        return false;
+      }
+      let frame = null;
+      try {
+        frame = win.frameElement;
+      } catch {
+        frame = null;
+      }
+      const parentWin = frame?.ownerDocument?.defaultView;
+      if (!frame || !parentWin || parentWin === win) return true;
+      // 裁到這一層看得到的部分，再換成外層視窗的座標（iframe 的位置加上邊框）
+      const frameRect = frame.getBoundingClientRect();
+      const offsetTop = frameRect.top + (frame.clientTop || 0);
+      const offsetLeft = frameRect.left + (frame.clientLeft || 0);
+      top = Math.max(top, 0) + offsetTop;
+      bottom = Math.min(bottom, height) + offsetTop;
+      left = Math.max(left, 0) + offsetLeft;
+      right = Math.min(right, width) + offsetLeft;
+      win = parentWin;
+    }
+    return true;
+  }
+
+  // 這個 frame 量得到自己在頂層視窗裡的位置嗎：頂層本身，或一路往外的 frameElement 都讀得到（同源）。
+  // 跨來源的子 iframe 讀不到外層（frameElement 是 null），#isOnScreen 只能對照 iframe 自己的視窗
+  #canReachTopViewport() {
+    let win = window;
+    for (let depth = 0; depth < 10; depth += 1) {
+      let frame = null;
+      try {
+        frame = win.frameElement;
+      } catch {
+        frame = null;
+      }
+      if (!frame) {
+        let parent = null;
+        try {
+          parent = win.parent;
+        } catch {
+          parent = null;
+        }
+        // 沒有外層（頂層）才算量得到；外層存在卻讀不到 frameElement 就是跨來源
+        return !parent || parent === win;
+      }
+      const parentWin = frame.ownerDocument?.defaultView;
+      if (!parentWin || parentWin === win) return false;
+      win = parentWin;
+    }
+    return false;
+  }
+
+  // 給批次佇列的急件判斷：組下一批時，這一組的段落還在畫面上就先放（見 libs/batchQueue.js）。
+  // 快速連翻好幾頁（或在長網頁一路往下捲）時，讀者停下來看的這一頁不用等前面幾頁先送完。
+  // 佇列每次組批都會對每一筆在等的任務問一次：先用 #viewNodes 擋掉觀察範圍外的段落（O(1)），
+  // 一般網頁在範圍內的才量位置，同一次組批中間沒有改動頁面，瀏覽器只會排一次版。
+  // 關掉翻譯或凍結之後一律回答不急，佇列照原本的先後
+  #urgencyOf(hostNode) {
+    return () =>
+      this.#enabled &&
+      !this.#frozen &&
+      this.#viewNodes.has(hostNode) &&
+      this.#isOnScreen(hostNode);
   }
 
   // 閱讀器的章節 iframe（Kobo）：畫面上的段落處理完，照文件順序再先翻後面差不多一個畫面的段落，
@@ -1180,11 +1554,17 @@ export class Translator {
     ahead.forEach((node) => this.#processNode(node));
   }
 
-  // 段落的原文字數：不算已經放進段落裡的譯文
+  // 段落的原文字數：不算已經放進段落裡的譯文。
+  // 「僅顯示譯文」時原文收在譯文容器的備份（template）裡，段落的 textContent 讀不到，要加回來；
+  // 否則翻好的段落都算 0 個字，先翻的份量只剩下限，後面翻好的段落也不佔份量。
+  // 看備份而不看 #translationNodes 的 isHide：懸停暫時顯示原文時原文回到段落裡、備份是空的，
+  // 兩邊加起來才不會算兩次
   #originalTextLength(node) {
     let length = node.textContent?.length || 0;
     node.querySelectorAll?.(this.#translationTagName).forEach((el) => {
       length -= el.textContent?.length || 0;
+      length +=
+        this.#getTranslationBackup(el)?.content?.textContent?.length || 0;
     });
     return Math.max(0, length);
   }
@@ -1197,14 +1577,17 @@ export class Translator {
           this.#skipMoNodes.has(mutation.target) ||
           this.#plainTextPreprocessingNodes.has(mutation.target) ||
           mutation.nextSibling?.tagName?.toLowerCase() ===
-            this.#translationTagName
+            this.#translationTagName ||
+          this.#isOwnRestoredOriginal(mutation)
         ) {
           continue;
         }
 
         if (mutation.type === "characterData") {
           if (
-            mutation.oldValue !== mutation.target.nodeValue &&
+            // 只差在空白（例如框架把空的定位節點改成換行）不算文字變了
+            Translator.collapseSpaces(mutation.oldValue) !==
+              Translator.collapseSpaces(mutation.target.nodeValue) &&
             !this.#combinedSkipsRegex.test(mutation.target.nodeValue)
           ) {
             this.#queueForRescan(mutation.target.parentElement);
@@ -1221,7 +1604,13 @@ export class Translator {
             }
 
             if (node.nodeType === Node.TEXT_NODE) {
-              hasText = true;
+              // 空的或只有空白的文字節點不算新文字：網頁用帶換行縮排的 HTML 字串加內容
+              // （insertAdjacentHTML、jQuery append）、Vue／Svelte 放的定位節點都會插入這種節點。
+              // 算進去的話會重掃整個容器，前面翻好的譯文全部清掉重翻；
+              // 這種節點之後才被填進文字的話，由上面的 characterData 處理
+              if (/\S/.test(node.nodeValue || "")) {
+                hasText = true;
+              }
             } else if (Translator.isElementOrFragment(node)) {
               nodes.add(node);
             }
@@ -1234,6 +1623,26 @@ export class Translator {
         }
       }
     });
+  }
+
+  // 「譯文在上」時切回雙語，原文是放回譯文容器的後面（見 #toggleTranslationOnly），
+  // 上面「下一個節點是譯文容器」那一條認不出來，會把自己放回去的原文當成網頁新加的文字，
+  // 清掉這一段的譯文再重送一次請求。這裡補上這個方向：
+  // 前一個節點是譯文容器，而且加進來的全是那個容器登記的原文節點，才算自己搬的
+  #isOwnRestoredOriginal(mutation) {
+    const wrapper = mutation.previousSibling;
+    if (
+      !mutation.addedNodes?.length ||
+      wrapper?.nodeName?.toLowerCase() !== this.#translationTagName
+    ) {
+      return false;
+    }
+
+    const nodes = this.#translationNodes.get(wrapper)?.nodes;
+    return (
+      !!nodes?.length &&
+      Array.from(mutation.addedNodes).every((node) => nodes.includes(node))
+    );
   }
 
   // 节流的鼠标悬停事件
@@ -1259,7 +1668,13 @@ export class Translator {
       }
       if (!hasMouseHoverShortcut && foundNode) {
         this.#toggleTargetNode(foundNode);
-      } else if (!foundNode && this.#isMouseHoverBubbleMode()) {
+      } else if (
+        this.#isMouseHoverBubbleMode() &&
+        // 設了懸停快捷鍵時，滑鼠移到另一段也要收起氣泡：否則上一段的譯文會跟著游標跑到別段上，
+        // 要再按一次快捷鍵才換。比的是找到的段落，不是滑鼠底下的元素，在同一段裡移動不會閃
+        (!foundNode ||
+          (this.#hoverBubbleTarget && foundNode !== this.#hoverBubbleTarget))
+      ) {
         this.#hideHoverBubble();
       }
     }, 100);
@@ -1284,13 +1699,15 @@ export class Translator {
 
   // 快捷键按下时的处理器
   #handleKeyDown() {
+    if (this.#frozen) return;
     if (!this.#isInitialized) {
       this.#init();
     }
     let targetNode = this.#hoveredNode;
     if (!targetNode || !this.#observedNodes.has(targetNode)) return;
 
-    this.#toggleTargetNode(targetNode);
+    // 按快捷鍵是使用者指定要翻這一段（滑鼠移過去就翻的模式不算，見 #toggleTargetNode）
+    this.#toggleTargetNode(targetNode, { explicit: true });
   }
 
   // 触发段落翻译
@@ -1299,9 +1716,13 @@ export class Translator {
   }
 
   // 切换节点翻译状态
-  #toggleTargetNode(targetNode) {
+  // explicit：使用者按了懸停快捷鍵指定這一段。這時不讓自動判斷擋住：偵測到的語言和譯文語言相同
+  // （只有漢字的日文短詞常被猜成中文）或在「不翻譯的語言」裡也照翻。
+  // 沒設快捷鍵、滑鼠移過去就翻的模式不這樣做，否則游標經過的每一段自己語言的文字都會被送出去
+  #toggleTargetNode(targetNode, { explicit = false } = {}) {
+    if (this.#frozen) return;
     if (this.#isMouseHoverBubbleMode()) {
-      this.#translateHoverBubbleNode(targetNode);
+      this.#translateHoverBubbleNode(targetNode, { force: explicit });
       return;
     }
 
@@ -1309,9 +1730,16 @@ export class Translator {
       // 還有譯文在等回應時不切換：否則會移除進行中的 wrapper，晚到的結果就沒有地方放
       // （沒設懸停快捷鍵時，每次防抖後的滑鼠移動都會切換一次）
       if (this.#hasPendingTranslation(targetNode)) return;
+      // 處理過卻沒有譯文：被自動判斷跳過了（或結果被丟掉）。以前這裡沒有東西可以清，
+      // 「處理過」的記號也拿不掉，再按幾次快捷鍵都沒有反應
+      if (explicit && !this.#findTranslationWrappers(targetNode).length) {
+        this.#processedNodes.delete(targetNode);
+        this.#processNode(targetNode, { force: true });
+        return;
+      }
       this.#cleanupDirectTranslations(targetNode);
     } else {
-      this.#processNode(targetNode);
+      this.#processNode(targetNode, { force: explicit });
     }
   }
 
@@ -1410,28 +1838,104 @@ export class Translator {
     return null;
   }
 
+  // 明確指定的範圍（Turbo frame）自己就是容器。<turbo-frame> 是自訂元素，網站沒設樣式時是 inline，
+  // 照 #findChangeContainer 往上找區塊會找到外層，連 frame 外面的段落都清掉重翻
+  // （外層一路到 body 都不是區塊時還會整個不掃）。
+  // frame 在一個已經觀察的段落裡面時例外：那段要整段一起重掃，不能只掃裡面的一塊
+  #findExactRescanContainer(target) {
+    if (
+      !Translator.isElement(target) ||
+      target.closest?.(this.#ignoreSelector)
+    ) {
+      return null;
+    }
+    for (
+      let node = target.parentElement;
+      node && node !== document.body;
+      node = node.parentElement
+    ) {
+      if (this.#observedNodes.has(node)) return this.#findChangeContainer(node);
+    }
+    for (const root of this.#rootNodes) {
+      if (root.contains(target)) return target;
+    }
+    return null;
+  }
+
   // “脏容器”队列
   #queueForRescan(target) {
+    // 文字節點已經脫離文件時 parentElement 是 null
+    if (!target) return;
     this.#rescanQueue.add(target);
     if (!this.#isQueueProcessing) {
       this.#isQueueProcessing = true;
       scheduleIdle(() => {
-        // 這一批容器一起重掃：清掉舊譯文、放上載入中的容器只量一次版面
-        this.#withViewportAnchor(
-          () => this.#rescanQueue.forEach((t) => this.#rescanContainer(t)),
-          { batch: true }
-        );
-        this.#rescanQueue.clear();
-        this.#isQueueProcessing = false;
+        // 重掃途中丟錯也要清空佇列、放掉旗標：否則旗標一直是 true，
+        // 這個 frame 之後的網頁變動都只會堆進佇列，再也不處理
+        try {
+          const containers = this.#resolveRescanContainers();
+          // 這一批容器一起重掃：清掉舊譯文、放上載入中的容器只量一次版面
+          this.#withViewportAnchor(
+            () =>
+              containers.forEach((container) => {
+                // 一個容器出錯不拖累同一批的其他容器
+                try {
+                  this.#rescanContainer(container);
+                } catch (err) {
+                  kissLog("rescan container", err);
+                }
+              }),
+            { batch: true }
+          );
+        } catch (err) {
+          kissLog("rescan queue", err);
+        } finally {
+          this.#rescanQueue.clear();
+          this.#rescanExactTargets.clear();
+          this.#isQueueProcessing = false;
+        }
       }, 100);
     }
   }
 
-  // 处理“脏容器”
-  #rescanContainer(changedNode) {
-    const container = this.#findChangeContainer(changedNode);
-    if (!container) return;
+  // 把佇列裡變動過的節點換成要重掃的容器，每一區只留一個：
+  // 同一段裡的好幾個節點會找到同一個容器；容器在另一個容器裡面時，外層重掃就會一起處理，
+  // 留著只會把同一區清掉、重掃第二次。已經脫離文件的不用掃
+  #resolveRescanContainers() {
+    const containers = new Set();
+    this.#rescanQueue.forEach((target) => {
+      try {
+        if (!target.isConnected) return;
+        const container = this.#rescanExactTargets.has(target)
+          ? this.#findExactRescanContainer(target)
+          : this.#findChangeContainer(target);
+        if (container?.isConnected) containers.add(container);
+      } catch (err) {
+        kissLog("find rescan container", err);
+      }
+    });
 
+    // parentNode 走到 ShadowRoot 就停（它的 parentNode 是 null）：Shadow DOM 裡的容器自成一區
+    const isCovered = (container) => {
+      for (let node = container.parentNode; node; node = node.parentNode) {
+        if (containers.has(node)) return true;
+      }
+      return false;
+    };
+    return [...containers].filter((container) => {
+      if (!isCovered(container)) return true;
+      // 裡層不另外重掃，但「處理過」的記號要拿掉，外層重掃時才會重新處理它。
+      // 有譯文的段落在清譯文時就會拿掉；沒有譯文的（原本是數字、空的、
+      // 或和目標語言相同而略過）沒人拿，文字換成要翻的內容之後就一直不翻
+      this.#processedNodes.delete(container);
+      return false;
+    });
+  }
+
+  // 处理“脏容器”（已經由 #resolveRescanContainers 找好的容器）
+  #rescanContainer(container) {
+    // 凍結之後不重掃：重掃會先清掉這個容器裡已經翻好的譯文，卻再也翻不回來
+    if (this.#frozen) return;
     this.#processedNodes.delete(container); // 删除处理状态，允许重新翻译
     this.#cleanupAllTranslations(container);
     this.#scanNode(container);
@@ -1492,7 +1996,7 @@ export class Translator {
       this.#highlightWordsDeeply(node);
     }
 
-    if (!this.#observedNodes.has(node) && this.#enabled && this.#transAllnow) {
+    if (!this.#observedNodes.has(node) && this.#enabled && this.#scanAllnow) {
       this.#observedNodes.add(node);
       this.#processNode(node);
       return;
@@ -1505,6 +2009,13 @@ export class Translator {
       return;
     }
 
+    // 已監控、但譯文被清掉的段落（網頁改了段落內容、Turbo 換了 frame，見 #rescanContainer）：
+    // 「立即翻譯全部段落」的段落從來不在 #viewNodes 裡，不在這裡直接重翻的話譯文就此消失
+    if (!this.#processedNodes.has(node) && this.#enabled && this.#scanAllnow) {
+      this.#processNode(node);
+      return;
+    }
+
     // 已监控，但未处理状态，且在可视范围
     if (!this.#processedNodes.has(node) && this.#viewNodes.has(node)) {
       this.#reIO(node);
@@ -1512,14 +2023,21 @@ export class Translator {
   }
 
   // 非自动识别文本模式下，快速查询目标节点
+  // 只有一段原樣內容的段落（見 #isVerbatimBlock）不送：Kobo 這類用選擇器挑段落的規則也一樣
   #queryNode(rootNode) {
     // root 也可能是目标节点
-    if (rootNode.matches?.(this.#rule.selector)) {
+    if (
+      rootNode.matches?.(this.#rule.selector) &&
+      !this.#isVerbatimBlock(rootNode)
+    ) {
       this.#startObserveNode(rootNode);
     }
 
     rootNode.querySelectorAll(this.#rule.selector).forEach((node) => {
-      if (!node.closest?.(this.#ignoreSelector)) {
+      if (
+        !node.closest?.(this.#ignoreSelector) &&
+        !this.#isVerbatimBlock(node)
+      ) {
         this.#startObserveNode(node);
       }
     });
@@ -1539,6 +2057,9 @@ export class Translator {
       this.#queryNode(rootNode);
       return;
     }
+
+    // 照原樣保留的內容：不觀察、也不往裡面找段落
+    if (this.#isVerbatim(rootNode)) return;
 
     const hasText = Translator.hasTextNode(rootNode);
 
@@ -1567,16 +2088,125 @@ export class Translator {
     }
   }
 
+  // 掃描時整塊略過的原樣內容（見 #scanNode）：內建清單裡的公式，或 VERBATIM_TAGS 的元素本身。
+  // 公式裡一個字一個 span，往下找的話每個 span 都會被當成一段送出去；
+  // 只有一個這種元素的區塊（<li><code>npm install</code></li>）沒有直接的文字、只有一個子元素，
+  // #scanNode 會往下走到這個元素，在這裡停下，整個區塊就不送。
+  // 段落裡夾著的程式碼、公式不受影響：段落有自己的文字，照舊整段送出，它們換成占位符（見 #matchesKeep）。
+  // 規則的 keepSelector 不算：只有一個 <cite> 或連結的段落照舊要翻。
+  // XML 文件（XHTML 的電子書章節）的標籤名稱是小寫，比對前轉大寫；
+  // 用 localName：加了命名空間前綴的 <m:math> 的 tagName 是 "m:math"（CSS 選擇器也是比 localName）
+  #isVerbatim(node) {
+    if (!Translator.isElement(node) || !this.#builtinKeepOn) return false;
+    return (
+      Translator.VERBATIM_TAGS.has(
+        (node.localName || node.tagName)?.toUpperCase()
+      ) || node.matches(Translator.BUILTIN_KEEP_SELECTOR)
+    );
+  }
+
+  // 選擇器挑出的段落是不是只有一段原樣內容：跟 #scanNode 一樣，沒有直接的文字、只有一個子元素就往下走，
+  // 走到 #isVerbatim 的元素就是（<p><math>…</math></p>、<li><span><kbd>Ctrl</kbd></span></li>）。
+  // 自動偵測段落時 #scanNode 自己會停在這種元素上，用不到這裡
+  #isVerbatimBlock(node) {
+    if (!this.#builtinKeepOn) return false;
+    let current = node;
+    while (Translator.isElement(current)) {
+      if (this.#isVerbatim(current)) return true;
+      if (
+        Translator.hasTextNode(current) ||
+        current.children.length !== 1 ||
+        current.children[0].classList?.contains(Translator.KISS_CLASS.warpper)
+      ) {
+        return false;
+      }
+      current = current.children[0];
+    }
+    return false;
+  }
+
+  // 段落所在位置標示的語言：從自己往上找最近的 xml:lang（XHTML 的電子書章節）或 lang，
+  // 都沒有就是空字串（不知道）。只當語言偵測的旁證（見 libs/detect.js 的 refineChineseGuess）
+  #declaredLang(node) {
+    const read = (el) => {
+      // 兩個都有時以 xml:lang 為準；屬性存在但是空的，照 HTML 的定義是「語言不明」，不再往上找
+      const values = ["xml:lang", "lang"]
+        .map((name) => el?.getAttribute?.(name))
+        .filter((value) => typeof value === "string");
+      if (!values.length) return null;
+      return (values.find((value) => value.trim()) || "").trim();
+    };
+
+    let current = node;
+    while (current) {
+      if (current.nodeType === Node.ELEMENT_NODE) {
+        const declared = read(current);
+        if (declared !== null) return declared;
+      }
+      // Shadow DOM 裡的段落接著往宿主元素找
+      current = current.parentNode || current.host || null;
+    }
+
+    // 還沒接到文件上的節點走不到根元素
+    return read(node?.ownerDocument?.documentElement) || "";
+  }
+
+  // 節點的文字，但不含符合 selector 的子孫。段落裡沒有這種子孫時直接用 textContent，不多走一趟。
+  // 不用 cloneNode：複製網頁的元素會讓網頁註冊的自訂元素跟著初始化
+  #textWithout(node, selector) {
+    let hasExcluded = false;
+    try {
+      hasExcluded = !!node.querySelector?.(selector);
+    } catch (err) {
+      kissLog("textWithout selector error", selector, err);
+    }
+    if (!hasExcluded) return node.textContent || "";
+
+    let text = "";
+    const collect = (parent) => {
+      parent.childNodes.forEach((child) => {
+        if (
+          child.nodeType === Node.TEXT_NODE ||
+          child.nodeType === Node.CDATA_SECTION_NODE
+        ) {
+          text += child.nodeValue;
+        } else if (
+          child.nodeType === Node.ELEMENT_NODE &&
+          !child.matches(selector)
+        ) {
+          collect(child);
+        }
+      });
+    };
+    collect(node);
+    return text;
+  }
+
+  // 拿來偵測語言的文字：不含 script、style 這類非內容元素（維基百科資訊框的儲存格裡常有行內的 <style>）。
+  // 這些本來就不會送去翻譯，卻會把偵測結果、連帶送出請求時指定的原文語言帶偏
+  #detectionText(node) {
+    return this.#textWithout(node, Translator.NON_CONTENT_SELECTOR);
+  }
+
   // 处理一个待翻译的节点
-  async #processNode(node) {
+  // force：使用者按懸停快捷鍵指定這一段（見 #toggleTargetNode），不因為語言偵測的結果跳過
+  // refresh：「重新翻譯畫面上的段落」，不讀快取、重新送出（見 retranslateVisible），只跟著這一次呼叫往下傳
+  async #processNode(node, { force = false, refresh = false } = {}) {
     if (
+      this.#frozen ||
       this.#processedNodes.has(node) ||
       !Translator.isElementOrFragment(node)
     ) {
       return;
     }
 
-    this.#processedNodes.set(node, { ...this.#rule });
+    const processedMark = { ...this.#rule };
+    this.#processedNodes.set(node, processedMark);
+    if (force) {
+      this.#forcedHosts.add(node);
+    } else {
+      this.#forcedHosts.delete(node);
+    }
 
     // 提前检测文本
     if (this.#isInvalidText(node.textContent)) {
@@ -1594,15 +2224,27 @@ export class Translator {
     const { langDetector, skipLangs = [] } = this.#setting;
     if (fromLang === "auto") {
       // revert 529
-      deLang = await tryDetectLang(node.textContent, langDetector);
+      deLang = await tryDetectLang(this.#detectionText(node), langDetector, {
+        hintLang: this.#declaredLang(node),
+        toLang,
+      });
+      // 等偵測結果的期間這一段又被重新處理了（重新掃描、按懸停快捷鍵指定要翻）：
+      // 記號已經換過，交給新的那一次，否則同一段會多出一份譯文
+      if (this.#processedNodes.get(node) !== processedMark) {
+        return;
+      }
       if (
         deLang &&
         (toLang.slice(0, 2) === deLang.slice(0, 2) ||
           skipLangs.includes(deLang))
       ) {
-        // 保留处理状态，不做删除
-        // this.#processedNodes.delete(node);
-        return;
+        if (!force) {
+          // 保留处理状态，不做删除
+          // this.#processedNodes.delete(node);
+          return;
+        }
+        // 使用者指定要翻：偵測結果多半就是猜錯了，不拿它當原文語言，交給翻譯服務自己判斷
+        deLang = "";
       }
     }
 
@@ -1620,13 +2262,13 @@ export class Translator {
       if (!shouldBreak && shouldGroup) {
         nodeGroup.push(child);
       } else if (shouldBreak && nodeGroup.length) {
-        this.#translateNodeGroup(nodeGroup, node, deLang);
+        this.#translateNodeGroup(nodeGroup, node, deLang, { force, refresh });
         nodeGroup = [];
       }
     });
 
     if (nodeGroup.length) {
-      this.#translateNodeGroup(nodeGroup, node, deLang);
+      this.#translateNodeGroup(nodeGroup, node, deLang, { force, refresh });
     }
   }
 
@@ -1806,17 +2448,9 @@ export class Translator {
     // 若留在組內，「僅顯示譯文」時會跟著原文收進備份範本，從頁面上消失、也不再屬於表單
     if (node.matches?.(Translator.FORM_CONTROL_SELECTOR)) return true;
 
-    let matchesKeepSelector = false;
-    try {
-      matchesKeepSelector = node.matches(this.#rule.keepSelector);
-    } catch (err) {
-      kissLog(
-        "keepSelector match error in shouldBreak",
-        this.#rule.keepSelector,
-        err
-      );
+    if (this.#matchesKeep(node, "keepSelector match error in shouldBreak")) {
+      return false;
     }
-    if (matchesKeepSelector) return false;
 
     if (
       Translator.TAGS.BREAK_LINE.has(node.nodeName?.toUpperCase()) ||
@@ -1842,7 +2476,8 @@ export class Translator {
   }
 
   // 过滤文本
-  #isInvalidText(text) {
+  // allowNoLetters：一組裡有自訂術語時，占位符帶著術語的譯文，沒有字母也照送（見 #translateNodeGroup）
+  #isInvalidText(text, { allowNoLetters = false } = {}) {
     if (typeof text !== "string") {
       return true;
     }
@@ -1871,6 +2506,14 @@ export class Translator {
       return true;
     }
 
+    // 沒有任何文字（字母、漢字、假名都算文字）：分隔線「* * *」、頁碼「— 12 —」、「(1)」、「2024/05/03」。
+    // 送去翻譯只會原樣回來，白花額度，還多一行一樣的東西。
+    // 不放進 BUILTIN_SKIP_PATTERNS：那些規則是取 source 合併成一個不帶旗標的正規表示式，
+    // \p{L} 少了 u 旗標會變成比對字面上的「p{L}」（要寫成字面量，Babel 只轉換字面量）
+    if (!allowNoLetters && !/\p{L}/u.test(trimmedText)) {
+      return true;
+    }
+
     // 正则匹配
     if (this.#combinedSkipsRegex.test(trimmedText)) {
       return true;
@@ -1881,7 +2524,10 @@ export class Translator {
 
   // 所有翻譯服務設定的金鑰，錯誤文字寫進頁面或記錄前都要遮掉
   #errorSecrets() {
-    return collectConfiguredKeys(this.#apisMap.values());
+    return [
+      ...collectConfiguredKeys(this.#apisMap.values()),
+      ...this.#retiredSecrets,
+    ];
   }
 
   // 🔒 寫進網頁 DOM 的錯誤文字（網頁腳本讀得到）：只有狀態碼、一句說明與服務商的簡短訊息，
@@ -1921,15 +2567,23 @@ export class Translator {
     }
   }
 
-  // 创建带错误信息浮层的重试按钮，浮层内支持直接复制错误内容
-  #createRetryErrorNode(errorText, onRetry) {
+  // 创建带错误信息浮层的重试按钮，浮层内支持直接复制错误内容。
+  // retryHint 是浮層裡「按一下圖示會重新翻譯」的說明；重試也沒用的錯誤（擴充功能已失效，
+  // 錯誤文字已經請讀者重新整理分頁）不顯示。
+  // exposeClose 會收到「關掉浮層」的函式：浮層掛在 body 上，圖示不是被讀者按掉而是被我們換掉時
+  // （自動補翻、按別的圖示整批重試）沒有 mouseleave，要由呼叫端自己關（見 #forgetFailedGroup）
+  #createRetryErrorNode(
+    errorText,
+    onRetry,
+    { retryHint = true, exposeClose } = {}
+  ) {
     const i18n = newI18n(this.#setting.uiLang || DEFAULT_UI_LANG);
     const copyText = i18n("copy") || "Copy";
     const isDarkMode =
       this.#setting.darkMode === "dark" ||
       (this.#setting.darkMode === "auto" &&
         window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
-    const panelBg = isDarkMode ? "#1f1f23" : "#ffffff";
+    const panelBg = isDarkMode ? SURFACE_DARK : "#ffffff";
     const panelText = isDarkMode
       ? "rgba(255, 255, 255, 0.82)"
       : "rgba(0, 0, 0, 0.78)";
@@ -1946,6 +2600,8 @@ export class Translator {
     const buttonHoverBg = isDarkMode
       ? "rgba(8, 145, 178, 0.24)"
       : "rgba(8, 145, 178, 0.16)";
+    // 按鈕文字不用品牌主色 #0891B2（白底只有 3.68:1，見 config/brand.js），深色底用淺青色
+    const buttonText = isDarkMode ? "#67E8F9" : BRAND_COLOR_STRONG;
 
     const container = document.createElement("span");
     container.style.cssText =
@@ -1955,6 +2611,9 @@ export class Translator {
     retryIcon.classList.add(Translator.KISS_CLASS.retry);
     retryIcon.setAttribute("role", "button");
     retryIcon.setAttribute("tabindex", "0");
+    // 螢幕閱讀器原本只念得出「按鈕」。只加 aria-label，不在 SVG 裡放 <title>：
+    // 它的文字會算進段落的 textContent，影響之後的語言偵測與原文字數
+    retryIcon.setAttribute("aria-label", i18n("page_retry_label"));
 
     const panel = document.createElement("span");
     panel.className = "notranslate";
@@ -1990,6 +2649,10 @@ export class Translator {
     message.textContent = errorText;
     message.style.cssText = `color: ${errorColor};`;
 
+    // 「按了會怎樣」的說明，放在錯誤文字後面；內容在浮層打開時才填（見 showPanel）
+    const hint = document.createElement("span");
+    hint.style.cssText = "display: block; margin-top: 6px;";
+
     const copyButton = document.createElement("button");
     copyButton.type = "button";
     copyButton.textContent = copyText;
@@ -2003,7 +2666,7 @@ export class Translator {
       "border: 1px solid rgba(8, 145, 178, 0.35)",
       "border-radius: 4px",
       `background: ${buttonBg}`,
-      "color: #0891B2",
+      `color: ${buttonText}`,
       "font-size: 12px",
       "line-height: 1.4",
       "font-weight: 500",
@@ -2024,12 +2687,17 @@ export class Translator {
 
       try {
         await this.#copyText(errorText);
-        copyButton.textContent = "OK";
+        copyButton.textContent = i18n("copied") || "OK";
         setTimeout(() => {
           copyButton.textContent = copyText;
         }, 800);
       } catch (copyErr) {
         kissLog("copy translate error: ", this.#formatErrorDetail(copyErr));
+        // 複製不了也要讓讀者知道，文字可以自己選取
+        copyButton.textContent = i18n("copy_failed") || copyText;
+        setTimeout(() => {
+          copyButton.textContent = copyText;
+        }, 3000);
       }
     });
 
@@ -2071,6 +2739,14 @@ export class Translator {
 
     const showPanel = () => {
       clearHideTimer();
+      if (retryHint) {
+        // 打開時才數：還有其他段落失敗的話，說明按一個就會全部重試
+        const failedCount = this.#resendableFailedGroups().length;
+        hint.textContent =
+          failedCount > 1
+            ? i18n("page_retry_hint_all").replace("{count}", failedCount)
+            : i18n("page_retry_hint");
+      }
       if (!panel.isConnected) {
         document.body.appendChild(panel);
       }
@@ -2089,6 +2765,7 @@ export class Translator {
       panel.style.visibility = "hidden";
       panel.remove();
     };
+    exposeClose?.(hidePanel);
 
     const hidePanelSoon = () => {
       clearHideTimer();
@@ -2141,14 +2818,26 @@ export class Translator {
     });
 
     panel.appendChild(message);
+    if (retryHint) {
+      panel.appendChild(hint);
+    }
     panel.appendChild(copyButton);
     container.appendChild(retryIcon);
 
     return container;
   }
 
-  // 翻译内联节点
-  async #translateNodeGroup(nodes, hostNode, deLang) {
+  // 翻译内联节点。
+  // autoTried：這一組已經自動補翻過一次，再失敗就只能手動重試（見 #autoRetryFailedGroups）
+  // force：使用者按懸停快捷鍵指定這一段（見 #processNode），結果和原文一樣也照樣顯示
+  async #translateNodeGroup(
+    nodes,
+    hostNode,
+    deLang,
+    { autoTried = false, force = false, refresh = false } = {}
+  ) {
+    // 凍結之後不再放上載入中的容器、不再送請求（語言偵測晚一步回來的段落會走到這裡）
+    if (this.#frozen) return;
     const {
       transTag,
       textStyle,
@@ -2179,11 +2868,19 @@ export class Translator {
     let rafId = null;
 
     try {
-      const [processedString, placeholderMap] = this.#serializeForTranslation(
-        nodes,
-        termsStyle
-      );
-      if (this.#isInvalidText(processedString)) return;
+      const [processedString, placeholderMap, hasTerms] =
+        this.#serializeForTranslation(nodes, termsStyle);
+      // 自訂術語換成的占位符帶著術語的譯文，只有術語的一組（例如只有「{1}」）照舊送出、顯示
+      if (this.#isInvalidText(processedString, { allowNoLetters: hasTerms })) {
+        return;
+      }
+      // 去掉占位標籤、占位符與實體之後沒有任何文字的一組（只有圖片、行內程式碼、數字）也不送
+      if (
+        !hasTerms &&
+        !/\p{L}/u.test(this.#comparableText(processedString, true))
+      ) {
+        return;
+      }
 
       wrapper = document.createElement(this.#translationTagName);
       wrapper.className = `${Translator.KISS_CLASS.warpper} notranslate`;
@@ -2308,7 +3005,8 @@ export class Translator {
           deLang,
           onStreamChunk,
           // 序列化後是 HTML（文字已跳脫），改用 Google 2 備援時不能再跳脫一次
-          TEXT_FORMAT_HTML
+          TEXT_FORMAT_HTML,
+          { refreshCache: refresh, isUrgent: this.#urgencyOf(hostNode) }
         );
 
       // 请求完成后，立刻注销多余的 RAF 定时监听器，防止内存泄漏
@@ -2326,14 +3024,27 @@ export class Translator {
       }
 
       // 已換到新一輪翻譯，但 wrapper 還在頁面上（例如關閉翻譯時懸停翻譯，回應前才開啟翻譯）：
-      // 只移除自己的 wrapper，不能清掉宿主上其他組的譯文，再用新一輪重送這一組
+      // 只移除自己的 wrapper，不能清掉宿主上其他組的譯文，再用新一輪重送這一組。
+      // 不帶 refresh：這一次已經拿到新的譯文、寫進快取了，重送讀快取就好，不必再計費一次
       if (this.#runId !== currentRunId) {
-        this.#resendOwnGroup(wrapper, nodes, hostNode, deLang);
+        this.#resendOwnGroup(wrapper, nodes, hostNode, deLang, {
+          autoTried,
+          force,
+        });
         return;
       }
 
       // 如果翻译文本为空，或者识别出来的源语言与目标语言一致，则移除临时的翻译 Loading 容器
-      if (!translatedText || isSameLang) {
+      // 譯文和原文一模一樣的短句（人名、品牌、日期）也一樣：不在原文旁邊再顯示一次。
+      // 有自訂術語的一組不比：占位符還原後是術語的譯文，和原文並不相同。
+      // 使用者按快捷鍵指定要翻的一段例外：拿掉的話按了什麼都沒出現，像是快捷鍵壞了
+      if (
+        !translatedText ||
+        (!force &&
+          (isSameLang ||
+            (!hasTerms &&
+              this.#isUnchangedShortText(processedString, translatedText))))
+      ) {
         this.#withViewportAnchor(() => {
           wrapper.remove();
         });
@@ -2395,13 +3106,34 @@ export class Translator {
         rafId = null;
       }
 
+      // 擴充功能已重新載入或更新：這個分頁的請求一定失敗，重試也沒用。不畫重試圖示
+      // （以前每一段各畫一個，每個都按不動），只拿掉自己這組載入中的容器，凍結翻譯器，
+      // 由管理器在頁面上方提示重新整理（見 freeze、libs/reloadHint.js）。
+      // 要排在「過期的請求」前面：那一段在 wrapper 還在頁面上時會重送，重送只會再失敗一次。
+      // reportContextLost 會自己確認執行環境真的失效了；只是錯誤訊息長得像的（例如串流連線中斷，
+      // 擴充功能其實還活著）回傳 false，照舊往下走、顯示重試圖示
+      if (
+        isContextInvalidatedError(err) &&
+        reportContextLost({ inUse: true })
+      ) {
+        kissLog("translate group dropped: extension context lost");
+        this.freeze();
+        this.#removeOwnWrapper(wrapper);
+        return;
+      }
+
       // 過期的請求（關閉再開啟、重新掃描後佇列與請求池才拒絕的舊任務）或本組 wrapper 已被移除：
       // 不畫錯誤。只看執行輪次與 isConnected，不看錯誤訊息文字
       if (currentRunId !== this.#runId || (wrapper && !wrapper.isConnected)) {
         kissLog("stale translate group error: ", this.#formatErrorDetail(err));
-        // wrapper 還在頁面上表示沒被清理過，新一輪也不會再翻這個宿主：同成功時一樣重送這一組
+        // wrapper 還在頁面上表示沒被清理過，新一輪也不會再翻這個宿主：同成功時一樣重送這一組。
+        // 這一次沒有拿到譯文，重新翻譯的要照樣不讀快取（快取裡還是舊的譯文）
         if (wrapper?.isConnected) {
-          this.#resendOwnGroup(wrapper, nodes, hostNode, deLang);
+          this.#resendOwnGroup(wrapper, nodes, hostNode, deLang, {
+            autoTried,
+            force,
+            refresh,
+          });
         }
         return;
       }
@@ -2423,12 +3155,42 @@ export class Translator {
         if (inner) {
           inner.textContent = "";
           inner.removeAttribute("aria-busy");
-          const retryNode = this.#createRetryErrorNode(errorText, () => {
-            // 只移除自己這組再重送同一組。不取消宿主的「已處理」標記，
-            // 否則重試成功後捲出再捲回來，整段會再翻一次、多出一份譯文
-            this.#resendOwnGroup(wrapper, nodes, hostNode, deLang);
-          });
+          const failedGroup = {
+            nodes,
+            hostNode,
+            deLang,
+            autoTried,
+            // 懸停快捷鍵指定翻譯的一段：重送時也要帶著，否則結果和原文一樣時又被拿掉、什麼都沒出現
+            force,
+            // 重新翻譯失敗的一組：重試也不讀快取，否則拿回來的是原本想換掉的舊譯文
+            refresh,
+            // 逾時、連不上、5xx、一般的限流：之後可能自己好，可以自動補翻一次。
+            // AI 服務的逾時除外：服務商可能已經在產生、照樣計費，等讀者自己按重試
+            transient: isTransientTranslateError(err, {
+              apiType: this.#apiSetting.apiType,
+            }),
+            marker: null, // 重試圖示（下面建好再填），用來看它有沒有進到畫面上
+            inView: undefined, // 圖示上一次回報時在不在畫面上；還沒回報過是 undefined
+            closePanel: null, // 關掉這個圖示的錯誤浮層（下面建好再填）
+          };
+          const retryNode = this.#createRetryErrorNode(
+            errorText,
+            () => {
+              // 按一個圖示，這個 frame 失敗的組全部重送（見 #retryFailedGroups）。
+              // 每一組都只移除自己這組再重送同一組，不取消宿主的「已處理」標記，
+              // 否則重試成功後捲出再捲回來，整段會再翻一次、多出一份譯文
+              this.#retryFailedGroups(wrapper, failedGroup);
+            },
+            {
+              retryHint: !isContextInvalidatedError(err),
+              exposeClose: (close) => {
+                failedGroup.closePanel = close;
+              },
+            }
+          );
           inner.appendChild(retryNode);
+          failedGroup.marker = retryNode;
+          this.#rememberFailedGroup(wrapper, failedGroup);
         }
       } catch (retryErr) {
         kissLog("retry icon error: ", retryErr.message);
@@ -2437,9 +3199,57 @@ export class Translator {
     }
   }
 
+  // 序列化後的文字拿來比較或判斷有沒有內容用的樣子：去掉包裝用的占位標籤、解開基本的 HTML 實體、
+  // 空白併成一個。dropPlaceholders 連 {1} 這類占位符（圖片、行內程式碼、換行）也去掉
+  #comparableText(text, dropPlaceholders = false) {
+    const { openRegex, closeRegex, placeholderRegex } = this.#placeholderConfig;
+    // 這幾個正規表示式帶 g 旗標，先把 lastIndex 歸零
+    openRegex.lastIndex = 0;
+    closeRegex.lastIndex = 0;
+    placeholderRegex.lastIndex = 0;
+
+    let result = String(text ?? "")
+      .replace(openRegex, "")
+      .replace(closeRegex, "");
+    if (dropPlaceholders) {
+      result = result.replace(placeholderRegex, " ");
+    }
+    const entities = {
+      "&amp;": "&",
+      "&lt;": "<",
+      "&gt;": ">",
+      "&quot;": '"',
+      "&#39;": "'",
+      "&nbsp;": " ",
+    };
+    return Translator.collapseSpaces(
+      result.replace(
+        /&(?:amp|lt|gt|quot|#39|nbsp);/g,
+        (entity) => entities[entity]
+      )
+    );
+  }
+
+  // 翻譯回來的文字和送出去的一模一樣（只差在空白、占位標籤、實體的寫法），而且是短句。
+  // 長的段落原封不動回來多半是模型沒有翻，照舊顯示出來，使用者才看得出這一段有問題
+  #isUnchangedShortText(sourceText, translatedText) {
+    const source = this.#comparableText(sourceText);
+    if (!source) return false;
+    const translated = this.#comparableText(
+      Array.isArray(translatedText) ? translatedText[0] : translatedText
+    );
+    if (source !== translated) return false;
+    return (
+      this.#comparableText(sourceText, true).length <=
+      Translator.UNCHANGED_TEXT_MAX_LENGTH
+    );
+  }
+
   // 只移除單一組的譯文容器（本次請求自己的 wrapper），不取消宿主的「已處理」標記：
   // 宿主可能已被新一輪翻譯重新標記，用 #removeTranslationElement 會讓它日後重複翻譯
   #removeOwnWrapper(wrapper) {
+    // 這一組要換掉或移除了，不再算失敗的組（已經不在頁面上的也要拿掉）
+    this.#forgetFailedGroup(wrapper);
     if (!wrapper?.isConnected) return;
 
     this.#withViewportAnchor(() => {
@@ -2454,10 +3264,216 @@ export class Translator {
   }
 
   // 換掉自己這一組再用目前這一輪重送同一組（重試、或舊一輪結束時 wrapper 還在頁面上）。
-  // 宿主維持「已處理」標記，其他組的譯文不動，所以不會重複翻譯整段
-  #resendOwnGroup(wrapper, nodes, hostNode, deLang) {
+  // 宿主維持「已處理」標記，其他組的譯文不動，所以不會重複翻譯整段。
+  // autoTried、force、refresh 照原本這一組的帶下去（見 #translateNodeGroup）
+  #resendOwnGroup(
+    wrapper,
+    nodes,
+    hostNode,
+    deLang,
+    { autoTried = false, force = false, refresh = false } = {}
+  ) {
+    // 凍結之後不重送：容器（多半是重試圖示）留著，換掉它也只會再失敗一次
+    if (this.#frozen) return;
     this.#removeOwnWrapper(wrapper);
-    this.#translateNodeGroup(nodes, hostNode, deLang);
+    this.#translateNodeGroup(nodes, hostNode, deLang, {
+      autoTried,
+      force,
+      refresh,
+    });
+  }
+
+  // 記下失敗的一組（重試圖示已經畫好），並開始留意它有沒有進到畫面上、網路有沒有恢復
+  #rememberFailedGroup(wrapper, group) {
+    this.#failedGroups.set(wrapper, group);
+    this.#startRecoveryWatch();
+    this.#failedIo.observe(group.marker);
+  }
+
+  #forgetFailedGroup(wrapper) {
+    const group = this.#failedGroups.get(wrapper);
+    if (!group) return;
+    this.#failedGroups.delete(wrapper);
+    this.#failedIo.unobserve(group.marker);
+    // 圖示要被換掉了：浮層如果還開著（讀者正停在圖示上看錯誤原因）一起關掉，
+    // 否則會留一塊「翻譯失敗」蓋在已經翻好的文字上；章節 iframe 不會捲動，沒有別的機會清掉
+    group.closePanel?.();
+    if (!this.#failedGroups.size) {
+      this.#stopRecoveryWatch();
+    }
+  }
+
+  #forgetAllFailedGroups() {
+    this.#failedGroups.forEach((group) => group.closePanel?.());
+    this.#failedGroups.clear();
+    this.#failedIo.disconnect();
+    this.#stopRecoveryWatch();
+  }
+
+  // 還在頁面上的失敗組。網頁自己換掉內容時不會經過我們的清理，
+  // 已經不在頁面上的在這裡順便拿掉，紀錄才不會一直抓著那些節點
+  #liveFailedGroups() {
+    for (const wrapper of [...this.#failedGroups.keys()]) {
+      if (!wrapper.isConnected) {
+        this.#forgetFailedGroup(wrapper);
+      }
+    }
+    return [...this.#failedGroups];
+  }
+
+  // 可以照原樣重送的失敗組：還在頁面上，而且宿主不是等著整段重翻。
+  // 換了翻譯服務或語言之後，只有當時在觀察範圍內的段落會馬上重翻；其他段落（例如閱讀器先翻的
+  // 下一頁）要等進到畫面上，才由 #performSyncNode 整段清掉重翻。這種段落上的失敗組如果先重送，
+  // 進到畫面時又會整段再送一次（翻到那一頁時兩個觀察者同一刻回報，就是連送兩次），
+  // 所以留給 #performSyncNode 處理；圖示留著，讀者按它本身還是會重送
+  #resendableFailedGroups() {
+    return this.#liveFailedGroups().filter(([, group]) => {
+      const appliedRule = this.#processedNodes.get(group.hostNode);
+      return !appliedRule || !this.#needsRetranslate(appliedRule);
+    });
+  }
+
+  // 失敗的段落（重試圖示）進到畫面上時自動補翻：例如先翻的下一頁當時失敗，現在翻過去了；
+  // 或失敗的段落捲出去又捲回來。看的是圖示本身而不是整個段落：跨頁的段落圖示在後面那一頁，
+  // 段落的前半段早就在畫面上了。第一次回報只記下圖示當時在不在畫面上
+  // （失敗時就在眼前的不馬上重送：那時服務多半還沒恢復），之後從畫面外進來才補翻
+  #createFailedObserver() {
+    return new IntersectionObserver(
+      (entries) => {
+        const entered = new Set();
+        entries.forEach((entry) => {
+          const wrapper = entry.target.closest?.(
+            `.${Translator.KISS_CLASS.warpper}`
+          );
+          const group = this.#failedGroups.get(wrapper);
+          if (!group) return;
+          if (entry.isIntersecting && group.inView === false) {
+            entered.add(wrapper);
+          }
+          group.inView = entry.isIntersecting;
+        });
+        this.#autoRetryFailedGroups(entered);
+      },
+      { threshold: 0.01 }
+    );
+  }
+
+  // 按了重試圖示：先重送被按的那一組，再把這個 frame 其他還失敗的組一起重送
+  // （斷線一下常常整頁、連同先翻好的下一頁都失敗，不必一個一個按）。
+  // 每一組送出的內容和只重試那一組時一樣，照常進批次佇列，通常合成一兩個請求；翻好的組不會動到。
+  // 整批包在同一次錨點保護裡：只量一次版面，章節 iframe 也只請閱讀器重排一次
+  #retryFailedGroups(clicked, clickedGroup) {
+    // 圖示所在的容器已經不在頁面上（關閉翻譯或重新掃描之前留下的舊圖示）：什麼都不送，
+    // 否則會在新一輪的譯文旁邊再插一份
+    if (!clicked?.isConnected) return;
+
+    // 凍結之後（擴充功能已失效）重送也沒用：圖示留著，請管理器提示重新整理頁面
+    if (this.#frozen) {
+      reportContextLost({ inUse: true });
+      return;
+    }
+
+    const others = this.#resendableFailedGroups().filter(
+      ([wrapper]) => wrapper !== clicked
+    );
+    this.#withViewportAnchor(
+      () => {
+        [[clicked, clickedGroup], ...others].forEach(([wrapper, group]) =>
+          this.#resendOwnGroup(
+            wrapper,
+            group.nodes,
+            group.hostNode,
+            group.deLang,
+            {
+              autoTried: group.autoTried,
+              force: group.force,
+              refresh: group.refresh,
+            }
+          )
+        );
+      },
+      { batch: true }
+    );
+  }
+
+  // 自動補翻失敗的組，不用讀者自己找圖示按。三個時機：失敗的段落進到畫面上（only 是那幾組的容器，
+  // 見 #createFailedObserver）、網路恢復、回到這個分頁（後兩個補這個 frame 全部；
+  // 按「上一頁」從往返快取回來也算回到分頁，見 resume）。
+  // 只補「暫時性」的失敗（逾時、連不上、5xx、不是額度用完的限流）；金鑰錯誤、額度用完、
+  // 其他 4xx、擴充功能失效這些重送也沒用的，一律等讀者自己按。
+  // AI 服務的逾時也不自動補：服務商可能已經開始產生內容，重送會重複計費（見 isTransientTranslateError）。
+  // 每一組只自動補一次：補翻時帶著 autoTried，再失敗就不會再自動送，不會形成重送迴圈。
+  // 送出前就先從紀錄拿掉（#removeOwnWrapper），幾個時機同時發生也只會送一次
+  #autoRetryFailedGroups(only = null) {
+    if (!this.#failedGroups.size || (only && !only.size)) return;
+    // 瀏覽器說還沒連線、分頁在背景、擴充功能已失效：現在送一定白費，先不用掉那一次機會
+    if (
+      navigator.onLine === false ||
+      document.visibilityState === "hidden" ||
+      isExtContextLost()
+    ) {
+      return;
+    }
+
+    const due = this.#resendableFailedGroups().filter(
+      ([wrapper, group]) =>
+        group.transient && !group.autoTried && (!only || only.has(wrapper))
+    );
+    if (!due.length) return;
+
+    this.#withViewportAnchor(
+      () => {
+        due.forEach(([wrapper, { nodes, hostNode, deLang, force, refresh }]) =>
+          this.#resendOwnGroup(wrapper, nodes, hostNode, deLang, {
+            autoTried: true,
+            force,
+            refresh,
+          })
+        );
+      },
+      { batch: true }
+    );
+  }
+
+  // 有失敗的組時才聽「網路恢復」與「回到分頁」；都補完或清掉之後就不聽了
+  #startRecoveryWatch() {
+    if (this.#recoveryWatching) return;
+    this.#recoveryWatching = true;
+    window.addEventListener("online", this.#boundRecoveryHandler);
+    document.addEventListener("visibilitychange", this.#boundRecoveryHandler);
+  }
+
+  #stopRecoveryWatch() {
+    if (this.#recoveryTimer) {
+      clearTimeout(this.#recoveryTimer);
+      this.#recoveryTimer = null;
+    }
+    if (!this.#recoveryWatching) return;
+    this.#recoveryWatching = false;
+    window.removeEventListener("online", this.#boundRecoveryHandler);
+    document.removeEventListener(
+      "visibilitychange",
+      this.#boundRecoveryHandler
+    );
+  }
+
+  // 🔒 只認瀏覽器自己發的事件：網頁能對 window 派送假的 online，
+  //    沒有這個檢查就能在讀者沒操作時叫我們重送翻譯請求
+  #handleRecoveryEvent(event) {
+    if (!isTrustedEvent(event)) return;
+    if (
+      event.type === "visibilitychange" &&
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+
+    // 連續幾個事件（喚醒時常常 online 與 visibilitychange 一起來）合併成一次
+    clearTimeout(this.#recoveryTimer);
+    this.#recoveryTimer = setTimeout(() => {
+      this.#recoveryTimer = null;
+      this.#autoRetryFailedGroups();
+    }, Translator.AUTO_RETRY_DELAY);
   }
 
   // 获取悬停气泡的样式，如果用户未设置则使用默认样式
@@ -2537,11 +3553,13 @@ overflow-wrap: anywhere !important;`;
   }
 
   // 气泡模式下翻译目标节点，处理请求竞态与错误边界
-  async #translateHoverBubbleNode(node) {
+  // force：使用者按懸停快捷鍵指定這一段，不因為語言偵測的結果跳過（同 #processNode）
+  async #translateHoverBubbleNode(node, { force = false } = {}) {
     if (!Translator.isElementOrFragment(node)) return;
     if (this.#hoverBubbleTarget === node && this.#hoverBubbleNode) return;
 
-    const text = node.textContent || "";
+    // 注音（振假名）的讀音不送翻譯，和整頁翻譯一樣（見 #serializeForTranslation）
+    const text = this.#textWithout(node, Translator.RUBY_ANNOTATION_SELECTOR);
     if (this.#isInvalidText(text)) {
       this.#hideHoverBubble();
       return;
@@ -2556,16 +3574,24 @@ overflow-wrap: anywhere !important;`;
       const { fromLang = "auto", toLang } = this.#rule;
       const { langDetector, skipLangs = [] } = this.#setting;
       if (fromLang === "auto") {
-        deLang = await tryDetectLang(text, langDetector);
+        // 偵測用的文字與語言旁證和整頁翻譯相同（見 #processNode）
+        deLang = await tryDetectLang(this.#detectionText(node), langDetector, {
+          hintLang: this.#declaredLang(node),
+          toLang,
+        });
         if (
           deLang &&
           (toLang.slice(0, 2) === deLang.slice(0, 2) ||
             skipLangs.includes(deLang))
         ) {
-          if (this.#hoverBubbleRunId === currentRunId) {
-            this.#hideHoverBubble();
+          if (!force) {
+            if (this.#hoverBubbleRunId === currentRunId) {
+              this.#hideHoverBubble();
+            }
+            return;
           }
-          return;
+          // 使用者指定要翻：不拿猜錯的結果當原文語言，交給翻譯服務自己判斷
+          deLang = "";
         }
       }
 
@@ -2577,7 +3603,11 @@ overflow-wrap: anywhere !important;`;
         return;
       }
 
-      if (!trText || isSame) {
+      // 譯文和原文一模一樣的短句不必再顯示一次；按快捷鍵指定的照樣顯示（同 #translateNodeGroup）
+      if (
+        !trText ||
+        (!force && (isSame || this.#isUnchangedShortText(text, trText)))
+      ) {
         this.#hideHoverBubble();
         return;
       }
@@ -2585,6 +3615,14 @@ overflow-wrap: anywhere !important;`;
       this.#showHoverBubble(Array.isArray(trText) ? trText[0] : trText);
     } catch (err) {
       kissLog("hover bubble translate error: ", this.#formatErrorDetail(err));
+      // 擴充功能已失效：和整頁翻譯一樣凍結（氣泡跟著收掉），改由頁面上方的提示說明
+      if (
+        isContextInvalidatedError(err) &&
+        reportContextLost({ inUse: true })
+      ) {
+        this.freeze();
+        return;
+      }
       if (
         this.#hoverBubbleRunId !== currentRunId ||
         this.#hoverBubbleTarget !== node
@@ -2599,6 +3637,7 @@ overflow-wrap: anywhere !important;`;
   #serializeForTranslation(nodes, termsStyle) {
     let replaceCounter = 0; // {{n}}
     let wrapCounter = 0; // <tagn>
+    let hasTerms = false; // 有沒有換過自訂術語
     const placeholderMap = new Map();
     const { startDelimiter, endDelimiter } = this.#placeholderConfig;
 
@@ -2632,6 +3671,7 @@ overflow-wrap: anywhere !important;`;
             );
             const fullMatch = args[0];
             const termValue = this.#termValues[matchedIndex];
+            hasTerms = true;
 
             return pushReplace(
               `<i class="${Translator.KISS_CLASS.term}" style="${termsStyle}">${termValue || fullMatch}</i>`
@@ -2659,12 +3699,10 @@ overflow-wrap: anywhere !important;`;
           return "";
         }
 
-        let matchesKeepSelector = false;
-        try {
-          matchesKeepSelector = node.matches(this.#rule.keepSelector);
-        } catch (err) {
-          kissLog("keepSelector match error", this.#rule.keepSelector, err);
-        }
+        const matchesKeepSelector = this.#matchesKeep(
+          node,
+          "keepSelector match error"
+        );
 
         // 與 #shouldBreak 一致：同時符合忽略清單與 keepSelector 時保留在譯文裡，
         // 否則它既不是分段點也不會被送出，會從譯文中消失
@@ -2672,10 +3710,21 @@ overflow-wrap: anywhere !important;`;
           return "";
         }
 
+        // XML 文件（XHTML）的 tagName 是小寫，比對前統一轉大寫
+        const upperTagName = node.tagName?.toUpperCase();
+
+        // 注音（振假名）不送翻譯、也不放進譯文副本，不論有沒有開富文本；網頁上的原文不動，讀音照舊顯示。
+        // 規則的 keepSelector 指名要保留時照規則
+        if (
+          !matchesKeepSelector &&
+          Translator.RUBY_ANNOTATION_TAGS.has(upperTagName)
+        ) {
+          return "";
+        }
+
         if (
           (this.#rule.hasRichText === "true" &&
-            // XML 文件（XHTML）的 tagName 是小寫，比對前統一轉大寫
-            Translator.TAGS.REPLACE.has(node.tagName?.toUpperCase())) ||
+            Translator.TAGS.REPLACE.has(upperTagName)) ||
           matchesKeepSelector ||
           // node.matches(this.#ignoreSelector) ||
           !node.textContent.trim()
@@ -2711,7 +3760,9 @@ overflow-wrap: anywhere !important;`;
 
         if (
           this.#rule.hasRichText === "true" &&
-          Translator.TAGS.WARP.has(node.tagName?.toUpperCase()) &&
+          Translator.TAGS.WARP.has(upperTagName) &&
+          // ruby 拿掉讀音之後只剩被注音的字，不必再包一層占位標籤（還原回來會是沒有讀音的空 ruby）
+          upperTagName !== "RUBY" &&
           // 只當標記用的包裝不帶格式，換成占位標籤只會逼譯文照原文的句子邊界切開
           !node.matches(Translator.MARKER_SELECTOR)
         ) {
@@ -2763,7 +3814,7 @@ overflow-wrap: anywhere !important;`;
       pushReplace(whitespace === "\t" ? "&#9;" : "&#10;")
     );
 
-    return [processedString, placeholderMap];
+    return [processedString, placeholderMap, hasTerms];
   }
 
   // 将翻译后的文本与之前序列化时抽离的 HTML 占位符、标签和术语映射进行合并还原，恢复原网页的富文本格式与 DOM 结构
@@ -2894,12 +3945,24 @@ overflow-wrap: anywhere !important;`;
   }
 
   // 发起翻译请求
+  // refreshCache：重新翻譯，不讀快取（見 apis/index.js）；isUrgent：批次佇列的急件判斷（見 #urgencyOf）。
+  // 兩個都只跟著這一次請求，不放在實例上：串流、重送都是非同步的，放在實例上會被別的請求讀到
   #translateFetch(
     text,
     deLang = "",
     onStreamChunk = null,
-    textFormat = TEXT_FORMAT_TEXT
+    textFormat = TEXT_FORMAT_TEXT,
+    { refreshCache = false, isUrgent } = {}
   ) {
+    // 🔒 規則選的翻譯服務已經不在清單裡（被刪除、或匯入了別台電腦的規則）：#apiSetting 會退回預設的
+    //    Google 2，而且不經過「沒有金鑰」的判斷。使用者允許改用 Google 才照舊，否則送出前就停下
+    if (
+      !this.#apisMap.has(this.#rule.apiSlug) &&
+      !isKeyFallbackActive(this.#setting)
+    ) {
+      return Promise.reject(createMissingServiceError());
+    }
+
     const { toLang } = this.#rule;
     const fromLang = deLang || this.#rule.fromLang;
     const rawApiSetting = { ...this.#apiSetting };
@@ -2923,6 +3986,8 @@ overflow-wrap: anywhere !important;`;
       textFormat,
       // 開關打開、而且使用者同意使用第三方服務才會改用 Google（見 config/setting.js）
       fallbackOnMissingKey: isKeyFallbackActive(this.#setting),
+      ...(refreshCache && { refreshCache: true }),
+      isUrgent,
     });
   }
 
@@ -2941,6 +4006,8 @@ overflow-wrap: anywhere !important;`;
         this.#rootNodes.forEach((root) => this.#cleanupAllTranslations(root)),
       { batch: true }
     );
+    // 關閉翻譯或重新掃描：失敗的組都不算了（包括已經不在根節點底下、上面清不到的）
+    this.#forgetAllFailedGroups();
   }
 
   // 清理节点下面所有译文dom
@@ -3061,6 +4128,7 @@ overflow-wrap: anywhere !important;`;
       }
 
       this.#translationNodes.delete(el);
+      this.#forgetFailedGroup(el);
       el.remove();
 
       // todo: 可能不应深度清除
@@ -3200,13 +4268,33 @@ overflow-wrap: anywhere !important;`;
   }
 
   // 刷新节点翻译
+  // 清掉譯文之後一律拿掉「已處理」記號：被跳過、或譯文和原文一樣被拿掉的段落沒有譯文可清，
+  // 記號留著的話 #processNode 直接返回，換了譯文語言或翻譯服務也不會重翻。
+  // 沒有譯文的段落只在整頁翻譯開著時重翻（關著時是懸停翻譯碰過的段落，不替使用者送出）
   #refreshNode(node) {
+    const hadTranslation = this.#findTranslationWrappers(node).length > 0;
     this.#cleanupDirectTranslations(node);
-    this.#processNode(node);
+    this.#processedNodes.delete(node);
+    if (hadTranslation || this.#enabled) {
+      this.#processNode(node);
+    }
+  }
+
+  // 段落當初套用的規則和現在的差在翻譯服務、語言或富文本：譯文要整段重翻
+  #needsRetranslate(appliedRule) {
+    const { apiSlug, fromLang, toLang, hasRichText } = this.#rule;
+    return (
+      appliedRule.apiSlug !== apiSlug ||
+      appliedRule.fromLang !== fromLang ||
+      appliedRule.toLang !== toLang ||
+      appliedRule.hasRichText !== hasRichText
+    );
   }
 
   // 使指定节点的状态与当前的全局同步
   #performSyncNode(node) {
+    // 凍結之後不同步：規則不同時會先清掉這一段的譯文再重翻，凍結後只剩清掉
+    if (this.#frozen) return;
     const appliedRule = this.#processedNodes.get(node);
     if (!appliedRule) {
       this.#enabled && this.#processNode(node);
@@ -3223,11 +4311,7 @@ overflow-wrap: anywhere !important;`;
       transOrder = "original-first",
     } = this.#rule;
 
-    const needsRefresh =
-      appliedRule.apiSlug !== apiSlug ||
-      appliedRule.fromLang !== fromLang ||
-      appliedRule.toLang !== toLang ||
-      appliedRule.hasRichText !== hasRichText;
+    const needsRefresh = this.#needsRetranslate(appliedRule);
 
     // 需要重新翻译
     if (needsRefresh) {
@@ -3243,6 +4327,14 @@ overflow-wrap: anywhere !important;`;
       this.#refreshNode(node); // 会自动应用新样式
       return;
     }
+
+    this.#syncDisplayOnly(node, appliedRule);
+  }
+
+  // 只同步顯示方式（譯文樣式、譯文位置、要不要收起原文）。都是搬動已經在頁面上的節點，
+  // 不會送出請求：服務或語言改了要重新翻譯的判斷留在 #performSyncNode
+  #syncDisplayOnly(node, appliedRule) {
+    const { textStyle, transOnly, transOrder = "original-first" } = this.#rule;
 
     // 样式规则过时
     if (appliedRule.textStyle !== textStyle) {
@@ -3264,6 +4356,81 @@ overflow-wrap: anywhere !important;`;
     }
   }
 
+  // 規則只改了顯示方式時，把頁面上已經有譯文的段落一次同步完，不等它們各自捲進畫面。
+  // 以前只同步畫面上的段落，其餘的捲到才變：往回捲時前面的內容邊捲邊縮；
+  // 閱讀器裡先翻好的下一頁，翻過去才從舊的樣子跳成新的，頁數也跟著一頁一頁變
+  #syncTranslatedHosts() {
+    // 懸停時暫時放回來的原文先收回去（見 #showOriginalTemporarily），
+    // 否則下面會照「原文已收起」的紀錄去搬已經放回頁面的原文
+    this.#clearTransOnlyRevertTimer();
+    if (this.#transOnlyRevertTarget) {
+      this.#hideOriginalTemporarily(this.#transOnlyRevertTarget);
+    }
+
+    const hosts = new Set();
+    this.#rootNodes.forEach((root) => {
+      root
+        .querySelectorAll(`.${Translator.KISS_CLASS.warpper}`)
+        .forEach((wrapper) => {
+          // 只碰已經處理過的段落；沒處理過的交給 #performSyncNode，這裡不替它開始翻譯
+          const host = wrapper.parentNode;
+          if (host && this.#processedNodes.has(host)) hosts.add(host);
+        });
+    });
+    if (!hosts.size) return;
+
+    // 閱讀器的章節 iframe（Kobo）：只同步畫面上第一段和它後面的段落。
+    // 章節不能捲動、補償不了：前面幾頁一起變短（或變長）的話，目前這一頁的內容會整個移走，
+    // 讀到哪裡就找不到了。前面的段落照舊等翻回去時才同步；畫面上沒有段落時整章都照舊
+    let isInScope = () => true;
+    // 開著「立即翻譯全部段落」（transAllnow）時段落不經過可見性觀察，沒有「翻回去時才同步」這回事：
+    // 留著不同步就永遠不會變，所以整章一次同步（以前是整章清掉重翻，版面的變化一樣，只是不再重送請求）
+    if (this.#hostRelayout && !this.#scanAllnow) {
+      const first = this.#firstViewNode();
+      if (!first) return;
+      isInScope = (host) => {
+        if (host === first) return true;
+        const position = first.compareDocumentPosition(host);
+        return (
+          !(position & Node.DOCUMENT_POSITION_DISCONNECTED) &&
+          !!(position & Node.DOCUMENT_POSITION_FOLLOWING)
+        );
+      };
+    }
+
+    // 整批只量一次版面、只請閱讀器重排一次
+    this.#withViewportAnchor(
+      () =>
+        hosts.forEach((host) => {
+          // 一段出錯不拖累其他段落
+          try {
+            const appliedRule = this.#processedNodes.get(host);
+            if (appliedRule && isInScope(host)) {
+              this.#syncDisplayOnly(host, appliedRule);
+            }
+          } catch (err) {
+            kissLog("sync translated host", err);
+          }
+        }),
+      { batch: true }
+    );
+  }
+
+  // 畫面上的段落裡，照文件順序最前面的那一個
+  #firstViewNode() {
+    let first = null;
+    this.#viewNodes.forEach((node) => {
+      if (!node.isConnected) return;
+      if (
+        !first ||
+        node.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING
+      ) {
+        first = node;
+      }
+    });
+    return first;
+  }
+
   // 停止监听，重置参数
   #resetOptions() {
     this.#removeShadowRootListener();
@@ -3275,7 +4442,9 @@ overflow-wrap: anywhere !important;`;
     this.#observedNodes = new WeakSet();
     this.#translationNodes = new WeakMap();
     this.#processedNodes = new WeakMap();
+    this.#forcedHosts = new WeakSet();
     this.#plainTextPreprocessingNodes = new WeakSet();
+    this.#forgetAllFailedGroups(); // 停止時也在這裡拿掉網路恢復的監聽與計時器
     this.#io = this.#createIntersectionObserver();
   }
 
@@ -3325,6 +4494,13 @@ overflow-wrap: anywhere !important;`;
     this.#transOnlyRevertEnabled = true;
 
     this.#boundTransOnlyMouseOver = (e) => {
+      // 滑鼠到了別處（另一段譯文、這一段以外）：先把正在顯示的原文收回去。
+      // 一般是 mouseout 收的，這裡再擋一次，不會同時有兩段開著
+      const shown = this.#transOnlyRevertTarget;
+      if (shown && !this.#isInTransOnlyRevertZone(shown, e.target)) {
+        this.#hideOriginalTemporarily(shown);
+      }
+
       const wrapper = e.target.closest?.(`.${Translator.KISS_CLASS.warpper}`);
       if (wrapper) {
         const data = this.#translationNodes.get(wrapper);
@@ -3332,22 +4508,28 @@ overflow-wrap: anywhere !important;`;
         if (this.#transOnlyRevertTarget === wrapper) return;
 
         this.#clearTransOnlyRevertTimer();
-        const delay = parseFloat(this.#rule.transOnlyRevertDelay) || 0.5;
-        this.#transOnlyRevertTimer = setTimeout(() => {
-          this.#showOriginalTemporarily(wrapper, data);
-        }, delay * 1000);
+        // 先記著這一段，滑鼠在這一段裡真的移動了才開始計時（見下方 mousemove）：
+        // 翻頁或捲動時，內容從靜止的滑鼠底下換過去，瀏覽器也會送 mouseover。
+        // 用鍵盤或點一下翻頁時，滑鼠常停在文字上，不能每翻一頁就把底下那一段換成原文
+        this.#transOnlyRevertPending = wrapper;
+      }
+    };
+
+    this.#boundTransOnlyMouseMove = (e) => {
+      const wrapper = this.#transOnlyRevertPending;
+      if (
+        !wrapper ||
+        e.target?.closest?.(`.${Translator.KISS_CLASS.warpper}`) !== wrapper
+      ) {
         return;
       }
-
-      if (this.#transOnlyRevertTarget) {
-        const data = this.#translationNodes.get(this.#transOnlyRevertTarget);
-        if (data) {
-          const origNodes = data.nodes || [];
-          for (const node of origNodes) {
-            if (node === e.target || node.contains?.(e.target)) return;
-          }
-        }
-      }
+      this.#transOnlyRevertPending = null;
+      const data = this.#translationNodes.get(wrapper);
+      if (!data || !data.isHide) return;
+      const delay = parseFloat(this.#rule.transOnlyRevertDelay) || 0.5;
+      this.#transOnlyRevertTimer = setTimeout(() => {
+        this.#showOriginalTemporarily(wrapper, data);
+      }, delay * 1000);
     };
 
     this.#boundTransOnlyMouseOut = (e) => {
@@ -3358,17 +4540,8 @@ overflow-wrap: anywhere !important;`;
       }
 
       const wrapper = this.#transOnlyRevertTarget;
-      const related = e.relatedTarget;
-
-      if (related && (wrapper.contains(related) || related === wrapper)) return;
-
-      const data = this.#translationNodes.get(wrapper);
-      if (data && related) {
-        const origNodes = data.nodes || [];
-        for (const node of origNodes) {
-          if (node === related || node.contains?.(related)) return;
-        }
-      }
+      // relatedTarget 是 null（滑鼠離開文件）也算離開
+      if (this.#isInTransOnlyRevertZone(wrapper, e.relatedTarget)) return;
 
       this.#clearTransOnlyRevertTimer();
       this.#hideOriginalTemporarily(wrapper);
@@ -3376,6 +4549,35 @@ overflow-wrap: anywhere !important;`;
 
     document.addEventListener("mouseover", this.#boundTransOnlyMouseOver);
     document.addEventListener("mouseout", this.#boundTransOnlyMouseOut);
+    document.addEventListener("mousemove", this.#boundTransOnlyMouseMove, {
+      passive: true,
+    });
+  }
+
+  // 暫時顯示原文時，滑鼠還在「這一段」裡就繼續顯示。
+  // 以前只認譯文容器和原文節點本身：一般段落的原文是文字節點，文字節點收不到滑鼠事件，
+  // 滑鼠底下的元素其實是段落，兩個都對不上，所以原文一出現就被收回去，
+  // 滑鼠又回到譯文上、計時重來，每隔 transOnlyRevertDelay 閃一次。
+  // 現在以譯文容器所在的段落為範圍；段落裡另一段譯文、另外翻譯的子區塊不算
+  #isInTransOnlyRevertZone(wrapper, node) {
+    if (!node || typeof node.nodeType !== "number") return false;
+    if (wrapper === node || wrapper.contains(node)) return true;
+
+    // 宿主也可能是 ShadowRoot，所以用 parentNode
+    const host = wrapper.parentNode;
+    if (!host?.contains?.(node)) return false;
+
+    let current = node.nodeType === Node.ELEMENT_NODE ? node : node.parentNode;
+    while (current && current !== host) {
+      if (
+        current.classList?.contains(Translator.KISS_CLASS.warpper) ||
+        this.#observedNodes.has(current)
+      ) {
+        return false;
+      }
+      current = current.parentNode;
+    }
+    return true;
   }
 
   #disableTransOnlyRevert() {
@@ -3389,11 +4591,14 @@ overflow-wrap: anywhere !important;`;
 
     document.removeEventListener("mouseover", this.#boundTransOnlyMouseOver);
     document.removeEventListener("mouseout", this.#boundTransOnlyMouseOut);
+    document.removeEventListener("mousemove", this.#boundTransOnlyMouseMove);
     this.#boundTransOnlyMouseOver = null;
     this.#boundTransOnlyMouseOut = null;
+    this.#boundTransOnlyMouseMove = null;
   }
 
   #clearTransOnlyRevertTimer() {
+    this.#transOnlyRevertPending = null;
     if (this.#transOnlyRevertTimer) {
       clearTimeout(this.#transOnlyRevertTimer);
       this.#transOnlyRevertTimer = null;
@@ -3401,6 +4606,17 @@ overflow-wrap: anywhere !important;`;
   }
 
   #showOriginalTemporarily(wrapper, data) {
+    // 計時到的時候還有另一段開著：先收回去，否則下面改掉 #transOnlyRevertTarget 之後，
+    // 那一段的原文就一直留在頁面上、譯文一直藏著
+    const shown = this.#transOnlyRevertTarget;
+    if (shown && shown !== wrapper) {
+      this.#hideOriginalTemporarily(shown);
+    }
+    // 等計時的期間這一段可能已經被移除、重翻或切回雙語，那就不用再放原文
+    if (!wrapper.isConnected || !this.#translationNodes.get(wrapper)?.isHide) {
+      return;
+    }
+
     const { nodes } = data;
     this.#withViewportAnchor(
       () => {
@@ -3419,7 +4635,13 @@ overflow-wrap: anywhere !important;`;
 
   #hideOriginalTemporarily(wrapper) {
     const data = this.#translationNodes.get(wrapper);
-    if (!data) return;
+    if (!data) {
+      // 這一段的譯文已經被清掉（關閉翻譯、重新掃描），沒有東西可收；不留著指向它
+      if (this.#transOnlyRevertTarget === wrapper) {
+        this.#transOnlyRevertTarget = null;
+      }
+      return;
+    }
     const { nodes } = data;
     this.#withViewportAnchor(
       () => {
@@ -3483,13 +4705,15 @@ overflow-wrap: anywhere !important;`;
 
   // 开启翻译
   enable() {
-    if (this.#enabled) return;
+    if (this.#enabled || this.#frozen) return;
     this.#enabled = true;
     this.#rule.transOpen = "true";
     this.#runId++;
 
     if (this.#isInitialized) {
-      if (this.#transAllnow) {
+      // 這一頁是在「立即翻譯全部段落」下掃描的（#scanAllnow），之後設定頁把它關掉了：
+      // 段落沒有在觀察，只重新觀察不會翻任何東西，要重新掃描一次（換成照可見性觀察）
+      if (this.#transAllnow || this.#scanAllnow) {
         this.rescan();
       } else {
         this.#reIOViewNodes();
@@ -3507,6 +4731,7 @@ overflow-wrap: anywhere !important;`;
 
   // 翻译页面标题
   async #translateTitle() {
+    if (this.#frozen) return;
     const docInfo = getDocInfo();
     if (!docInfo?.title) return;
 
@@ -3527,7 +4752,14 @@ overflow-wrap: anywhere !important;`;
     this.#rule.transOpen = "false";
     this.#runId++;
 
-    this.#cleanupAllNodes();
+    // 清掉譯文、放回規則改過的行內樣式在同一次錨點保護裡：只量一次版面，閱讀器也只重排一次
+    this.#withViewportAnchor(
+      () => {
+        this.#cleanupAllNodes();
+        this.#restoreAppendedStyles();
+      },
+      { batch: true }
+    );
     clearFetchPool();
     clearAllBatchQueue();
 
@@ -3541,7 +4773,7 @@ overflow-wrap: anywhere !important;`;
 
   // 重新扫描页面
   rescan() {
-    if (!this.#isInitialized) return;
+    if (!this.#isInitialized || this.#frozen) return;
     this.#runId++;
 
     this.#cleanupAllNodes();
@@ -3551,6 +4783,110 @@ overflow-wrap: anywhere !important;`;
 
     // 重新初始化
     this.#init();
+  }
+
+  // 從往返快取回到這一頁（按「上一頁」「下一頁」，見 TranslatorManager 的 pageshow）。頁面和翻譯器的狀態都原封不動，
+  // 翻好的譯文照樣有效：不再像 rescan() 那樣整頁清掉重翻（譯文全部消失再出現、「僅顯示譯文」時先閃一下原文、
+  // 畫面外的段落要捲到才翻回來，快取過期時還要重新計費）。只補離開當下沒翻完的：
+  // - 失敗的組（重試圖示）照失敗紀錄馬上自動補翻一次，規則同網路恢復、回到分頁（見 #autoRetryFailedGroups）：
+  //   只補暫時性的失敗；AI 服務的逾時、金鑰錯誤、額度用完這些照舊等讀者自己按重試圖示
+  // - 還在等回應的組不動：進往返快取時瀏覽器會關掉和背景頁的訊息通道，這種失敗請求池會自己重送
+  //   （見 libs/pool.js），一模一樣的請求也共用同一個結果，這裡再送一次只會多清掉、放回一次
+  // - 觀察範圍內的段落重新觀察一次：離開前還沒處理的照常翻，翻好的只同步顯示方式、不送請求
+  // 不遞增 #runId，在路上的請求回來照常寫入。關著翻譯、已凍結（擴充功能已更新）或還沒開始時什麼都不做
+  resume() {
+    if (!this.#enabled || this.#frozen || !this.#isInitialized) return;
+    this.#autoRetryFailedGroups();
+    this.#reIOViewNodes();
+  }
+
+  // 只重掃網頁換過內容的那一塊（Turbo 載入完一個 frame，見 TranslatorManager 的 turbo:frame-load）：
+  // 跟網頁自己加內容時一樣排進重掃佇列（見 #queueForRescan），只清掉、重翻那一區，不再整頁清掉重翻。
+  // frame 本身就是重掃的範圍，不往上找區塊（見 #findExactRescanContainer）
+  rescanSubtree(target) {
+    if (!this.#isInitialized || this.#frozen) return;
+    if (!Translator.isElementOrFragment(target)) return;
+    this.#rescanExactTargets.add(target);
+    this.#queueForRescan(target);
+  }
+
+  // 重新翻譯畫面上的段落（Popup 與網頁面板的按鈕，見 MSG_TRANS_REFRESH）：AI 偶爾翻壞一段時，
+  // 不必清掉全部快取、讓讀過的內容都重新計費。這幾段不讀快取、也不跟正在路上的一般請求共用，
+  // 一定重新送出；新的譯文照樣寫回快取，蓋掉舊的那一筆（見 apis/index.js 的 refreshCache）。
+  // - 只動畫面上的段落（見 #isOnScreen）：一般網頁不含 rootMargin 多看的上下一大段，畫面外的譯文不動、不重送
+  // - 還在等回應的段落跳過，等它自己回來
+  // - 只動有譯文或重試圖示的段落：譯文和原文一樣而被拿掉的段落（人名、數字、短標籤）畫面上看不出差別，
+  //   不白白再計費一次
+  // - 只剩重試圖示的段落照失敗紀錄重送那幾組（同按重試圖示，見 #failedGroups）；
+  //   有譯文的段落整段清掉重翻，跟換了翻譯服務時一樣（見 #refreshNode）；
+  //   按懸停快捷鍵指定要翻的段落照樣帶 force，否則語言偵測又會跳過它（見 #forcedHosts）
+  // 清掉舊譯文的部分包在同一次錨點保護裡；新的載入中容器要等語言偵測完，之後照一般的
+  // #translateNodeGroup 流程放上去（同 #refreshNode），不在這一次錨點保護裡。
+  // 回傳重新送出的段落數；關著翻譯或已凍結時什麼都不做、回傳 0
+  retranslateVisible() {
+    if (!this.#enabled || this.#frozen) return 0;
+
+    const candidates = new Set(this.#viewNodes);
+    // 「立即翻譯全部段落」時段落不經過可見性觀察，#viewNodes 是空的：改從頁面上的譯文找段落。
+    // 章節 iframe 不這樣找（它的視窗是整章的寬度，量位置分不出哪一頁在畫面上）；
+    // 跨來源的子 iframe 也不這樣找：量不到自己在外層視窗的位置，整個 iframe 在畫面外時
+    // 它的段落一樣會被當成在畫面上（見 #isOnScreen），按一下就把整個 iframe 重新送出、再計費一次
+    if (
+      this.#scanAllnow &&
+      !this.#hostRelayout &&
+      this.#canReachTopViewport()
+    ) {
+      this.#rootNodes.forEach((root) =>
+        root
+          .querySelectorAll(`.${Translator.KISS_CLASS.warpper}`)
+          .forEach((wrapper) => candidates.add(wrapper.parentNode))
+      );
+    }
+    const hosts = [...candidates].filter(
+      (host) =>
+        this.#processedNodes.has(host) &&
+        this.#findTranslationWrappers(host).length > 0 &&
+        this.#isOnScreen(host) &&
+        !this.#hasPendingTranslation(host)
+    );
+    if (!hosts.length) return 0;
+
+    // 懸停時暫時放回來的原文先收回去（同 #syncTranslatedHosts），清掉譯文時才不會照舊紀錄搬錯原文
+    this.#clearTransOnlyRevertTimer();
+    if (this.#transOnlyRevertTarget) {
+      this.#hideOriginalTemporarily(this.#transOnlyRevertTarget);
+    }
+    const failed = new Map(this.#liveFailedGroups());
+    this.#withViewportAnchor(
+      () =>
+        hosts.forEach((host) => {
+          const wrappers = [...this.#findTranslationWrappers(host)];
+          if (wrappers.length && wrappers.every((el) => failed.has(el))) {
+            wrappers.forEach((wrapper) => {
+              const group = failed.get(wrapper);
+              this.#resendOwnGroup(
+                wrapper,
+                group.nodes,
+                group.hostNode,
+                group.deLang,
+                {
+                  autoTried: group.autoTried,
+                  force: group.force,
+                  refresh: true,
+                }
+              );
+            });
+            return;
+          }
+          // 失敗的組也在這裡一起清掉（#removeTranslationElement 會拿掉它的紀錄），整段重翻
+          this.#cleanupDirectTranslations(host);
+          const force = this.#forcedHosts.has(host);
+          this.#processedNodes.delete(host);
+          this.#processNode(host, { refresh: true, force });
+        }),
+      { batch: true }
+    );
+    return hosts.length;
   }
 
   // 切换是否翻译
@@ -3592,6 +4928,8 @@ overflow-wrap: anywhere !important;`;
   // 停止运行
   stop() {
     this.disable();
+    // 關著翻譯時懸停翻譯的段落也會附加樣式（那時 disable 直接返回），停止時一樣放回去
+    this.#restoreAppendedStyles();
     this.#resetOptions();
     this.#disableMouseHover();
     this.#disableTransOnlyRevert();
@@ -3601,10 +4939,51 @@ overflow-wrap: anywhere !important;`;
     this.#isInitialized = false;
   }
 
+  // 擴充功能的執行環境失效（重新載入或更新）之後凍結：管理器發現失效時呼叫，
+  // 翻譯請求自己發現時也會呼叫（見 #translateNodeGroup 的 catch）。
+  // 和 stop() 不同，已經翻好的譯文留在頁面上：讀者還在讀，「僅顯示譯文」時原文也收在譯文容器裡；
+  // 只停掉之後會送請求或改動頁面的東西，再把等不到譯文的載入中容器拿掉。
+  // - 不遞增 #runId：過期請求的處理在 wrapper 還在頁面上時會重送一次，重送只會再失敗。
+  // - 不停 #hostRelayout：它不碰擴充功能 API，拿掉載入中的容器後章節變短要請閱讀器重排一次，
+  //   之後讀者改字級時譯文還在頁面上，也還需要它對頁數。
+  // - 失敗的重試圖示留著（#failedGroups 不清）：按了會改成提示重新整理（見 #retryFailedGroups）。
+  freeze() {
+    if (this.#frozen) return;
+    this.#frozen = true;
+
+    this.#removeShadowRootListener();
+    this.#debouncedFindShadowRoot.cancel();
+    this.#io.disconnect();
+    this.#mo.disconnect();
+    this.#rescanQueue.clear();
+    this.#rescanExactTargets.clear();
+    this.#failedIo.disconnect();
+    this.#stopRecoveryWatch();
+    this.#disableMouseHover();
+    clearFetchPool();
+    clearAllBatchQueue();
+
+    // 經 #removeOwnWrapper 拿掉：一併從失敗紀錄移除；整批只量一次版面、只請閱讀器重排一次
+    const wrapperSelector = `.${Translator.KISS_CLASS.warpper}`;
+    this.#withViewportAnchor(
+      () =>
+        this.#rootNodes.forEach((root) =>
+          root
+            .querySelectorAll(`${wrapperSelector} [aria-busy="true"]`)
+            .forEach((inner) =>
+              this.#removeOwnWrapper(inner.closest(wrapperSelector))
+            )
+        ),
+      { batch: true }
+    );
+  }
+
   // 更新规则
   updateRule(newRule) {
+    if (this.#frozen) return;
     let hasChanged = false;
     let needsRescan = false;
+    const changedKeys = [];
     const oldTransAllnow = this.#transAllnow;
     const oldRootMargin = this.#rootMargin;
     // 🔒 執行期更新可能由網頁發出：只套用白名單內、值合法的欄位（見 libs/ruleSecurity.js）。
@@ -3616,6 +4995,8 @@ overflow-wrap: anywhere !important;`;
         this.#rule[key] !== patch[key]
       ) {
         this.#rule[key] = patch[key];
+        this.#runtimeOverrides[key] = patch[key];
+        changedKeys.push(key);
         if (
           key === "autoScan" ||
           key === "blockSelector" ||
@@ -3639,10 +5020,36 @@ overflow-wrap: anywhere !important;`;
       (oldTransAllnow !== this.#transAllnow ||
         String(oldRootMargin) !== String(this.#rootMargin));
 
+    // 「滑鼠停留時顯示原文」只開關懸停的監聽（#syncTransOnlyRevert），不改譯文的樣子、也不必重翻。
+    // 只改了它（Popup 的開關）就只同步監聽，不走下面的 rescan：開著「立即翻譯全部段落」時
+    // 那會把整頁譯文清掉重翻一次。和其他欄位一起改時，照其他欄位的處理
+    const displayKeys = changedKeys.filter((key) => key !== "transOnlyRevert");
+    if (changedKeys.length > 0 && displayKeys.length === 0) {
+      this.#syncTransOnlyRevert();
+      return;
+    }
+
+    // 只改了顯示方式（僅顯示譯文、譯文樣式、譯文位置）：已經翻好的段落直接換個樣子，
+    // 整頁一次同步完。不重新掃描、不重送請求；開著「立即翻譯全部段落」（transAllnow）時也一樣，
+    // 以前會走到下面的 rescan()，把整頁譯文清掉再全部重翻一次
+    if (
+      this.#enabled &&
+      displayKeys.length > 0 &&
+      displayKeys.every((key) => Translator.DISPLAY_ONLY_RULE_KEYS.has(key))
+    ) {
+      this.#syncTranslatedHosts();
+      // 畫面上還沒翻的段落照舊重新觀察一次
+      this.#reIOViewNodes();
+      this.#syncTransOnlyRevert();
+      return;
+    }
+
+    // 這一頁是在「立即翻譯全部段落」下掃描的（#scanAllnow）時也重新掃描：段落沒有在觀察，
+    // 設定頁即時關掉這個選項之後，只重新觀察的話換了服務或語言也不會重翻
     if (
       needsRescan ||
       needsTriggerRescan ||
-      (this.#enabled && this.#transAllnow)
+      (this.#enabled && (this.#transAllnow || this.#scanAllnow))
     ) {
       this.rescan();
       this.#syncTransOnlyRevert();
@@ -3653,6 +5060,37 @@ overflow-wrap: anywhere !important;`;
       this.#reIOViewNodes();
       this.#syncTransOnlyRevert();
     }
+  }
+
+  // 換設定前用過的金鑰（見 updateSetting、#errorSecrets）；只在這個分頁的記憶體裡，不寫進儲存
+  #retiredSecrets = new Set();
+
+  // 設定頁改了翻譯服務（金鑰、模型、網址）、提示詞，或「沒有金鑰時改用 Google」：開著的分頁直接換上
+  // （見 TranslatorManager 的設定監看）。只收 libs/liveSetting.js 列的欄位，換掉後重建服務查找表；
+  // 不重新掃描、不重翻已經翻好的段落，之後送出的請求（含按重試圖示）才用新的設定。
+  // 已經排進佇列的請求維持排入時帶的設定。規則選的服務被刪掉時，#translateFetch 照舊依
+  // 「找不到服務」的規則處理（沒同意改用 Google 就不送出），和重新整理後一樣。
+  // 「立即翻譯全部段落」與預讀距離也在服務設定裡：這裡不重新掃描，這一頁照原本的觀察方式（#scanAllnow），
+  // 下一次重新掃描（關掉再打開翻譯、換服務或語言、Kobo 換章、重新整理）才換成新的
+  updateSetting(newSetting) {
+    if (this.#frozen) return;
+    const patch = pickLiveSettingPatch(newSetting);
+    if (Object.keys(patch).length === 0) return;
+
+    // 已經排進佇列的請求還帶著換掉前的金鑰：那些請求失敗時，錯誤文字一樣要把舊金鑰遮掉
+    collectConfiguredKeys(this.#apisMap.values()).forEach((key) =>
+      this.#retiredSecrets.add(key)
+    );
+    // 原地換欄位：劃詞翻譯框、輸入框翻譯的開關（tranboxSetting、inputRule）留在同一個物件裡
+    Object.assign(this.#setting, patch);
+    this.#apisMap = new Map(
+      (Array.isArray(this.#setting.transApis)
+        ? this.#setting.transApis
+        : []
+      ).map((api) => [api.apiSlug, api])
+    );
+    // 占位符的寫法跟著服務設定走
+    this.#placeholderCache = null;
   }
 
   #syncTransOnlyRevert() {
@@ -3671,6 +5109,11 @@ overflow-wrap: anywhere !important;`;
 
   get rule() {
     return { ...this.#rule };
+  }
+
+  // 啟動之後經由 updateRule 實際改過的規則欄位與目前的值（副本）
+  get runtimeOverrides() {
+    return { ...this.#runtimeOverrides };
   }
 
   get eventName() {

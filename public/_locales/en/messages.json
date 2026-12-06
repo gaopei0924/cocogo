@@ -12,7 +12,7 @@
     "message": "Toggle Translation"
   },
   "toggle_translate_only": {
-    "message": "Show Translation Only"
+    "message": "Toggle Hide Original"
   },
   "toggle_style": {
     "message": "Toggle Styles"

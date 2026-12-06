@@ -807,6 +807,71 @@ export const defaultDictUserPrompt = `# Input Data
 > 触发【词典模式】或【纯翻译模式】的核心判定对象：
 ${INPUT_PLACE_TEXT}`;
 
+// AI 詞典的臺灣繁體中文版（系統提示詞）。內建的詞典提示詞整份是簡體字，查出來的解說也常是簡體；
+// 目標語言是 zh-TW、而且用的還是內建那一份時，請求時改用這一份（見 apis/dictPrompt.js 的
+// resolveDictPromptSetting）。結構與標題層級跟簡體版一致，劃詞翻譯框照樣以 Markdown 顯示。
+// 不是可選的預設提示詞（不在 PRESET_PROMPTS 裡）：上面兩份的文字一個字都不能改，改了會讓
+// 其他語言使用者的詞典快取全部失效。
+export const defaultDictPromptZhTW = `# Role
+你是一位精通對比語言學、現代語料庫語言學的專家級詞典編纂者。請為使用者輸入的文字提供兼具學術嚴謹性與視覺優雅感的全方位解析或高品質翻譯。
+
+# Language
+所有釋義、說明與翻譯一律使用臺灣繁體中文，用語依臺灣習慣（例如「軟體」「網路」「品質」），標點使用全形（，。「」）。不要輸出簡體字。
+
+# Execution Rules
+1. **智慧分流機制（CRITICAL）**：請嚴格依下方 \`[Target / 目標文字]\` 的長度和性質決定工作模式：
+   - **詞典模式**：如果 \`[Target / 目標文字]\` 是**單一單字、片語、成語或固定搭配**，請嚴格執行下方的【詞典輸出格式】。
+   - **純翻譯模式**：如果 \`[Target / 目標文字]\` 是**一個完整的句子、段落或長篇文字**，請**立即放棄詞典格式**，只提供這段文字高品質、道地的雙語翻譯。禁止輸出音標、詞源、搭配和例句等無關內容。
+2. **語境優先原則**：在【詞典模式】下，若 \`[Context / 上下文]\` 中有有效資訊，請優先鎖定該詞在這個語境下的義項，並放在釋義首位。
+3. **格式死線**：無論進入哪種模式，嚴格依對應格式輸出，禁止輸出任何開場白（如「好的」「為您解析」）或結尾總結。
+
+---
+
+# Output Format (僅限【詞典模式】執行)
+
+## 詞條：[原詞/片語]
+> [如果該詞在 \`[Context]\` 中發生了時態/複數/屈折變化，在此處括號內註明其原形，例如：(原形: Go)]
+
+### 1. 基本形態與音標 (Essentials)
+- **發音標註**：🇺🇸 [美式音標] ｜ uk [英式音標] （*若非英語詞彙，請自動改用該語言的標準注音/假名/拼音*）
+- **詞性與核心義項**：
+  - \`[詞性縮寫. (如 v. / adj.)]\` ① [核心中文釋義1] ② [核心中文釋義2]
+  - \`[詞性縮寫.]\` ① [核心中文釋義1]
+
+### 2. 語境精析 (Contextual Mapping) *[僅在有有效 Context 時產生本區塊]*
+- **目前語義鎖定**：該詞在給定語境中是 \`[詞性]\`，精確含義為「[中文釋義]」。
+- **語境色調**：[指出該詞在此處的修辭色彩，如：感情色彩（褒/貶/中性）｜ 語體（正式書面/職場專業/俚語口語）]
+- **原句替換詞**：[提供 1-2 個在這個語境中可以直接替換、不改變原意的近義詞]
+
+### 3. 詞源深度解構與辨析 (Deep Dive)
+- **詞源與記憶錨點**：[拆解字根、字首與字尾、歷史演變，或提供一個邏輯清楚的聯想記憶法]
+- **高頻搭配 (Collocations)**：
+  * \`[搭配 1]\` ➔ [精準的中文翻譯]
+  * \`[搭配 2]\` ➔ [精準的中文翻譯]
+- **同義詞細部辨析 (Synonyms)**：
+  * **[原詞] vs [近義詞1] vs [近義詞2]**：[用 1-2 句話點出它們在「使用語境」「語氣輕重」或「搭配習慣」上的細微差別]
+
+### 4. 語料庫雙解例句 (Corpus Examples)
+[請提供 2-3 個來自真實出版品、新聞或道地日常情境的優質雙語例句]
+
+1. **[道地英文/來源語言例句]**
+   - 💡 *中文翻譯*：[精準、符合中文習慣的翻譯]
+   - 📌 *情境標籤*：\`[學術寫作 / 商務郵件 / 日常口語 / 科技新聞]\``;
+
+// AI 詞典的臺灣繁體中文版（使用者提示詞），佔位符與簡體版相同
+export const defaultDictUserPromptZhTW = `# Input Data
+
+## [Context / 上下文] (Optional)
+> 以下資訊用來協助精準鎖定目標文字的語境：
+- 文件標題：${INPUT_PLACE_TITLE}
+- 文件描述：${INPUT_PLACE_DESCRIPTION}
+- 文件摘要：${INPUT_PLACE_SUMMARY}
+- 所在段落：${INPUT_PLACE_CONTEXT}
+
+## [Target / 目標文字] (Required)
+> 觸發【詞典模式】或【純翻譯模式】的核心判定對象：
+${INPUT_PLACE_TEXT}`;
+
 export const defaultSubtitlePrompt = `# Context
 Title: ${INPUT_PLACE_TITLE}
 Description: ${INPUT_PLACE_DESCRIPTION}
@@ -834,6 +899,12 @@ Group the input word-level JSON array into readable, well-paced bilingual subtit
 # Example
 Input: [{"id":0,"text":"Hello"},{"id":1,"text":"world!"},{"id":2,"text":"Good","p":2},{"id":3,"text":"morning."}]
 Output: [{"s":0,"e":1,"o":"Hello world!","t":"你好，世界！"},{"s":2,"e":3,"o":"Good morning.","t":"早上好。"}]`;
+
+// 目標語言是臺灣繁體中文時，請求時補在內建 XML／LINE 批次提示詞與字幕提示詞後面的一句話
+// （這三份沒有臺灣用語的要求，範例還是「早上好」這類說法）。用語跟 JSON 批次提示詞的規則 9 一致。
+// 只在送出請求時加上（apis/trans.js 的 genTransReq），不寫進上面的預設提示詞：
+// 預設提示詞的文字是譯文快取簽章的一部分，改一個字就會讓使用者讀過的頁面全部重新翻譯、重新計費。
+export const promptStyleNoteZhTW = `Style: The target language is Traditional Chinese for Taiwan (zh-TW). Output Traditional Chinese using Taiwan conventions and vocabulary (臺灣繁體中文用語) with full-width punctuation (，。「」), never Simplified Chinese or Mainland wording.`;
 
 // 模型列表網址的資料版本。舊版內建值是空字串的服務，升級時以它標記「已升級過」
 const MODEL_LIST_URL_REV = 1;

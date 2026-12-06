@@ -38,7 +38,7 @@ const flushAsync = async () => {
   }
 };
 
-const createTranslator = () =>
+const createTranslator = (rule = {}) =>
   new Translator({
     rule: {
       transOpen: "true",
@@ -51,6 +51,7 @@ const createTranslator = () =>
       scanAll: "false",
       transTitle: "false",
       apiSlug: baseApi.apiSlug,
+      ...rule,
     },
     setting: {
       uiLang: "en",
@@ -77,13 +78,17 @@ describe("Translator reads ahead in reader chapter frames", () => {
   const show = (...numbers) => report(true, numbers);
   const hide = (...numbers) => report(false, numbers);
 
+  const buildChapter = (count) => {
+    document.body.innerHTML = `<main id="root">${Array.from(
+      { length: count },
+      (_, i) => `<p id="p${i + 1}">${paragraphText(i + 1)}</p>`
+    ).join("")}</main>`;
+  };
+
   beforeEach(() => {
     jest.useFakeTimers();
     document.documentElement.innerHTML = "<head></head><body></body>";
-    document.body.innerHTML = `<main id="root">${Array.from(
-      { length: COUNT },
-      (_, i) => `<p id="p${i + 1}">${paragraphText(i + 1)}</p>`
-    ).join("")}</main>`;
+    buildChapter(COUNT);
     requests = [];
     apiTranslate.mockImplementation((args) => {
       requests.push({ args });
@@ -116,14 +121,24 @@ describe("Translator reads ahead in reader chapter frames", () => {
     jest.clearAllMocks();
   });
 
-  const startInReader = async () => {
+  const startInReader = async (rule) => {
     createHostRelayout.mockImplementation(() => ({
       schedule: jest.fn(),
       stop: jest.fn(),
     }));
-    createTranslator();
+    createTranslator(rule);
     await flushAsync();
     expect(requests).toHaveLength(0);
+  };
+
+  // 「僅顯示譯文」：譯文一回來，原文就收進譯文容器的備份裡（不在段落的 textContent 裡了）
+  const startTranslationOnly = async (rule = {}) => {
+    buildChapter(16);
+    apiTranslate.mockImplementation((args) => {
+      requests.push({ args });
+      return Promise.resolve({ trText: "譯文", isSame: false });
+    });
+    await startInReader({ transOnly: "true", ...rule });
   };
 
   test("translates the screen and then about one screen ahead", async () => {
@@ -167,6 +182,56 @@ describe("Translator reads ahead in reader chapter frames", () => {
     await flushAsync();
 
     expect(requested()).toEqual([COUNT - 1, COUNT]);
+  });
+
+  test("translation-only: hidden originals still count, so the lead stays one screen", async () => {
+    await startTranslationOnly();
+
+    // 畫面上四段 800 字，先翻後面 800 字（四段）；譯文都回來了，原文收起來
+    show(1, 2, 3, 4);
+    await flushAsync();
+    expect(requested()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(paragraph(5).textContent).not.toContain("Paragraph 5");
+    expect(paragraph(5).textContent).toContain("譯文");
+
+    // 翻到下一頁：畫面上四段都只剩譯文，份量還是照收起來的原文算 800 字，往後翻四段
+    // （算成 0 個字的話只會翻下限的三段）
+    requests.length = 0;
+    hide(1, 2, 3, 4);
+    show(5, 6, 7, 8);
+    await flushAsync();
+    expect(requested()).toEqual([9, 10, 11, 12]);
+
+    // 再回報一次：後面翻好的四段也算進份量，不會每回報一次就再往後翻
+    requests.length = 0;
+    show(5, 6, 7, 8);
+    await flushAsync();
+    expect(requested()).toEqual([]);
+  });
+
+  test("translation-only: an original shown again on hover is not counted twice", async () => {
+    await startTranslationOnly({
+      transOnlyRevert: "true",
+      transOnlyRevertDelay: "0.1",
+    });
+    show(1, 2, 3, 4);
+    await flushAsync();
+    requests.length = 0;
+
+    // 滑鼠停在第 5 段的譯文上：原文暫時放回段落裡（備份是空的），這一段仍只算一次
+    const wrapper = paragraph(5).querySelector(
+      `.${Translator.KISS_CLASS.warpper}`
+    );
+    wrapper.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    // 滑鼠真的移動了才開始計時（內容從靜止的滑鼠底下換過去時不算）
+    wrapper.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    jest.advanceTimersByTime(200);
+    expect(paragraph(5).textContent).toContain("Paragraph 5");
+
+    hide(1, 2, 3, 4);
+    show(5, 6, 7, 8);
+    await flushAsync();
+    expect(requested()).toEqual([9, 10, 11, 12]);
   });
 
   test("ordinary pages still translate only what is on screen", async () => {

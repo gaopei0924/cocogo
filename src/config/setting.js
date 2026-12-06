@@ -116,6 +116,23 @@ export const OPT_TRANBOX_BTN_POSITION_ALL = [
 ];
 export const OPT_TRANBOX_INTERACT_CLICK = "click"; // 单击翻译框内选中文本触发新翻译
 export const OPT_TRANBOX_INTERACT_DBLCLICK = "dblclick"; // 双击翻译框内选中文本触发新翻译
+// 翻譯框裡譯文與字典的文字大小：值對應放大倍數。上方的服務、語言選單與原文欄位不跟著放大
+export const OPT_TRANBOX_TEXT_SIZE_STANDARD = "standard";
+const TRANBOX_TEXT_ZOOM = new Map([
+  ["small", 0.9],
+  [OPT_TRANBOX_TEXT_SIZE_STANDARD, 1],
+  ["large", 1.15],
+  ["xlarge", 1.3],
+]);
+export const OPT_TRANBOX_TEXT_SIZE_ALL = [...TRANBOX_TEXT_ZOOM.keys()];
+/**
+ * 翻譯框閱讀區的放大倍數。舊設定沒有這個欄位、或匯入了之後版本才有的值時，一律當成標準大小。
+ *
+ * @param {string} [textSize] tranboxSetting.textSize
+ * @returns {number}
+ */
+export const getTranboxTextZoom = (textSize) =>
+  TRANBOX_TEXT_ZOOM.get(textSize) ?? 1;
 export const DEFAULT_TRANBOX_SHORTCUT = ["AltLeft", "KeyS"]; // 呼出划词翻译面板的键盘快捷键
 export const DEFAULT_TRANBOX_SETTING = {
   transOpen: true, // 是否启用划词翻译功能
@@ -137,6 +154,7 @@ export const DEFAULT_TRANBOX_SETTING = {
   // 翻譯框高度跟著內容（2026-12 起新安裝預設開啟）：關閉時框固定約 800x600，短句翻譯下面整片空白。
   // 已經存過設定的安裝維持原本的值
   autoHeight: true,
+  textSize: OPT_TRANBOX_TEXT_SIZE_STANDARD, // 譯文與字典的文字大小（舊設定沒有這個欄位時同標準）
   triggerMode: OPT_TRANBOX_TRIGGER_CLICK, // 划词触发翻译的行为模式
   btnPositionMode: OPT_TRANBOX_BTN_POSITION_FIXED, // 划词后弹出按钮的定位模式
   tranboxInteractMode: "-", // 翻译框内交互模式（"-"表示禁用）
@@ -190,6 +208,11 @@ export const DEFAULT_SUBTITLE_SETTING = {
   hoverLookupMode: OPT_ENHANCE_MOBILE_OFF, // 鼠标悬停到字幕单词上时是否弹出查词面板
   showList: OPT_ENHANCE_MOBILE_OFF, // 是否在侧边/右侧显示字幕全文滚动历史面板
   hideSubtitleButton: false, // 是否隐藏 YouTube 播放器中的字幕功能按钮
+  // 句子快速鍵（上一句、重聽這一句、下一句），ShortcutInput 錄下的 e.code 陣列。
+  // 預設不設定：單一字母鍵可能和 YouTube 或其他擴充功能的按鍵衝突，由使用者自己選
+  prevLineShortcut: [],
+  replayLineShortcut: [],
+  nextLineShortcut: [],
   aiContextSlug: "-", // 是否为字幕启用智能上下文，以获取更好的代词翻译效果
   segPromptMode: PROMPT_MODE_FOLLOW_API, // AI 断句提示词来源：接口默认或指定 subtitle prompt
   segPromptSlug: DEFAULT_SUBTITLE_PROMPT_SLUG, // 指定的 subtitle prompt slug，仅在指定提示词模式下生效
@@ -232,6 +255,29 @@ export const DEFAULT_MOUSE_HOVER_SETTING = {
   bubbleStyle: DEFAULT_MOUSE_HOVER_BUBBLE_STYLE, // 气泡模式的容器 CSS
 };
 
+// 翻譯快取可以保留幾天。預設 7 天（與 config/storage.js 的 DEFAULT_CACHE_TIMEOUT 相同）
+export const DEFAULT_CACHE_DAYS = 7;
+export const CACHE_DAYS_OPTIONS = [DEFAULT_CACHE_DAYS, 30, 90];
+
+/**
+ * 設定裡的快取保留天數。選項以外的值（舊設定沒有這個欄位、匯入或同步來的怪值）一律當成預設的 7 天，
+ * 快取不會因為一個壞掉的設定值就被立刻清光或永遠留著。
+ *
+ * @param {*} cacheDays 設定裡的 cacheDays
+ * @returns {number} 7、30 或 90
+ */
+export const normalizeCacheDays = (cacheDays) =>
+  CACHE_DAYS_OPTIONS.includes(cacheDays) ? cacheDays : DEFAULT_CACHE_DAYS;
+
+/**
+ * 快取保留天數換成秒（libs/cache.js 判斷過期用秒）。
+ *
+ * @param {*} cacheDays 設定裡的 cacheDays
+ * @returns {number}
+ */
+export const cacheDaysToSeconds = (cacheDays) =>
+  normalizeCacheDays(cacheDays) * 24 * 3600;
+
 // --- 全局默认设置对象，存储于 local storage ---
 export const DEFAULT_SETTING = {
   version: CURRENT_SETTINGS_VERSION,
@@ -246,6 +292,7 @@ export const DEFAULT_SETTING = {
   newlineLength: TRANS_NEWLINE_LENGTH,
   httpTimeout: DEFAULT_HTTP_TIMEOUT, // 接口请求超时时间
   clearCache: false, // 每次浏览器重启时，是否自动清空翻译结果的本地网络缓存
+  cacheDays: DEFAULT_CACHE_DAYS, // 翻譯快取保留幾天（7／30／90）；只有擴充功能的背景頁會讀，油猴與網頁版固定 7 天
   injectRules: true, // 页面加载时是否自动匹配并注入云端订阅的翻译规则
   fabClickAction: 1, // 悬浮球单击行为：1=直接切换整页翻译（对齐沉浸式翻译的点球即翻体验），0=弹出控制面板
   // injectWebfix: true, // 是否注入修复补丁(作废)

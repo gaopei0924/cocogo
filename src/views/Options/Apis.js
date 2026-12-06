@@ -45,11 +45,20 @@ import { apiTranslate } from "../../apis";
 import { canFetchModelList, fetchModelList } from "../../libs/modelList";
 import Box from "@mui/material/Box";
 import ReusableAutocomplete from "./ReusableAutocomplete";
+import AiTermsHelper from "./AiTermsHelper";
 import ApiActionBar from "./ApiActionBar";
 import { ApiFormAccordion, ApiFormSection } from "./ApiFormSection";
 import UnsavedChangesDialog from "./UnsavedChangesDialog";
 import useInAppLinkGuard from "./useInAppLinkGuard";
 import { FILL_COLUMN_SX, FILL_ITEM_SX } from "./fillViewport";
+import { hasUserApiKey, isConfiguredApi } from "./apiKeyOnboarding";
+import { buildApiDeleteMessage } from "./apiDeleteConfirm";
+import { findApiUsages } from "../../libs/apiUsage";
+import {
+  KEY_STATUS_FALLBACK,
+  describeMissingKey,
+  needsKeyFallback,
+} from "../../apis/keyFallback";
 import {
   pickInitialApiSlug,
   readRequestedApiSlug,
@@ -118,6 +127,7 @@ import {
   getPromptDisplayName,
   getSubtitlePromptOptions,
   MODEL_SUGGESTIONS,
+  isKeyFallbackActive,
 } from "../../config";
 import ValidationInput from "../../hooks/ValidationInput";
 import { usePromptList } from "../../hooks/Prompt";
@@ -172,6 +182,30 @@ const UNAVAILABLE_NOTICE_KEYS = {
 };
 
 const isUnavailableApi = (apiType) => API_SPE_TYPES.unavailable.has(apiType);
+
+// 網頁翻譯（全域規則）選的服務已經不在清單裡（被刪除，或規則是從別台電腦匯入的）
+const PAGES_STATUS_GONE = "gone";
+
+/**
+ * 刪除前讀一次最新的規則，查這些服務被哪些地方選用。只讀不寫：這一頁不掛 useRules，
+ * 它的 useStorage 會把資料寫回去並排一次同步。讀不到規則時只看設定裡的用途，照樣可以刪。
+ *
+ * @param {Array<{apiSlug: string, name: string}>} apis 要刪除的服務
+ * @param {Object} setting 全域設定
+ * @returns {Promise<Array<{name: string, usages: Array}>>}
+ */
+const readApiUsages = async (apis, setting) => {
+  let rules = [];
+  try {
+    rules = (await getRulesWithDefault()) || [];
+  } catch (err) {
+    kissLog("read rules for api usage", err);
+  }
+  return apis.map(({ apiSlug, name }) => ({
+    name,
+    usages: findApiUsages(apiSlug, { rules, setting }),
+  }));
+};
 
 function getApiIconSrc(apiType) {
   const iconFile = API_ICON_FILES[apiType];
@@ -329,11 +363,20 @@ function SensitiveTextField({ value = "", onChange, inputProps, ...props }) {
 }
 
 const ApiFields = forwardRef(function ApiFields(
-  { apiSlug, deleteApi, copyApi, onCollapse, inUse = false, onUseForPages },
+  {
+    apiSlug,
+    deleteApi,
+    copyApi,
+    onCollapse,
+    inUse = false,
+    onUseForPages,
+    pagesStatus = null,
+  },
   ref
 ) {
   const { api, update, reset } = useApiItem(apiSlug);
   const { prompts } = usePromptList();
+  const { setting } = useSetting();
   const i18n = useI18n();
   const alert = useAlert();
   const [formData, setFormData] = useState(() => api || {});
@@ -490,11 +533,16 @@ const ApiFields = forwardRef(function ApiFields(
   };
 
   const handleDelete = async () => {
+    const name = activeFormData?.apiName || apiSlug;
+    // 正在使用的服務：確認框列出哪些地方在用、刪除後會怎樣；沒人用的維持原本那一句
+    const targets = await readApiUsages([{ apiSlug, name }], setting);
     const isConfirmed = await confirm({
-      message: i18n("delete_api_confirm").replace(
-        "{name}",
-        activeFormData?.apiName || apiSlug
-      ),
+      message: buildApiDeleteMessage({
+        i18n,
+        question: i18n("delete_api_confirm").replace("{name}", name),
+        targets,
+        fallbackActive: isKeyFallbackActive(setting),
+      }),
       confirmText: i18n("delete"),
       cancelText: i18n("cancel"),
       danger: true,
@@ -656,6 +704,41 @@ const ApiFields = forwardRef(function ApiFields(
     }
   }, [apiSlug, apiType, httpTimeout, key, modelListStatus, modelListUrl]);
 
+  // 網頁翻譯（全域規則）選的服務還沒有金鑰、或已經不在清單裡，而眼前這個服務可以用：
+  // 在表單最上面提醒，並給一個明顯的按鈕直接改用。一律看「已儲存」的設定（api），不看還沒存的表單內容。
+  // 免費服務（Google…）沒有東西可設定，不會每選一個就被建議改用；
+  // 全域規則指到不存在的服務時則任何能用的服務都可以換上去
+  const pagesGone = pagesStatus?.status === PAGES_STATUS_GONE;
+  const savedApiReady =
+    Boolean(api) && !api.isDisabled && !isUnavailableApi(api.apiType);
+  const canUseForPages =
+    Boolean(onUseForPages) &&
+    !inUse &&
+    savedApiReady &&
+    (pagesGone ? !needsKeyFallback(api) : isConfiguredApi(api));
+  const showPagesNotice =
+    Boolean(pagesStatus) &&
+    Boolean(onUseForPages) &&
+    !inUse &&
+    (pagesGone || canUseForPages);
+  const pagesNoticeText = () => {
+    if (pagesGone) {
+      return i18n(
+        pagesStatus.fallback
+          ? "api_pages_notice_gone_fallback"
+          : "api_pages_notice_gone_missing"
+      );
+    }
+    // 沒有金鑰時實際怎麼處理要看使用者同不同意改用 Google：不能一律說「改用 Google 翻譯」
+    return i18n(
+      pagesStatus.status === KEY_STATUS_FALLBACK
+        ? "api_pages_notice_fallback"
+        : "api_pages_notice_missing"
+    ).replace("{inUse}", () => pagesStatus.inUseName || "");
+  };
+  const handleUseForPages = () =>
+    onUseForPages?.(apiSlug, activeFormData?.apiName || apiSlug);
+
   const isAiApi = API_SPE_TYPES.ai.has(apiType);
   const hasUrlAndKey =
     !API_SPE_TYPES.machine.has(apiType) && apiType !== OPT_TRANS_BUILTINAI;
@@ -667,6 +750,41 @@ const ApiFields = forwardRef(function ApiFields(
       {isUnavailableApi(apiType) && (
         <Alert severity="warning">
           {i18n(UNAVAILABLE_NOTICE_KEYS[apiType] || "engine_unavailable")}
+        </Alert>
+      )}
+
+      {showPagesNotice && (
+        <Alert
+          severity={
+            pagesStatus.status === KEY_STATUS_FALLBACK ? "info" : "warning"
+          }
+        >
+          {pagesNoticeText()}
+          <Box sx={{ mt: 0.5 }}>
+            {canUseForPages
+              ? i18n("api_pages_notice_switch").replace(
+                  "{name}",
+                  () => activeFormData?.apiName || apiSlug
+                )
+              : i18n("api_pages_notice_pick")}
+          </Box>
+          {canUseForPages && (
+            // 停用的按鈕不會觸發滑鼠事件，外面包一層 span 提示才出得來
+            <Tooltip
+              title={isModified ? i18n("api_use_for_pages_save_first") : ""}
+            >
+              <Box component="span" sx={{ display: "inline-block", mt: 1 }}>
+                <Button
+                  size="small"
+                  variant="contained"
+                  onClick={handleUseForPages}
+                  disabled={isModified}
+                >
+                  {i18n("api_use_for_pages")}
+                </Button>
+              </Box>
+            </Tooltip>
+          )}
         </Alert>
       )}
 
@@ -1083,6 +1201,7 @@ const ApiFields = forwardRef(function ApiFields(
                       name="useContext"
                       value={useContext}
                       label={i18n("use_context")}
+                      helperText={i18n("use_context_helper")}
                       onChange={handleChange}
                     >
                       <MenuItem value={false}>{i18n("disable")}</MenuItem>
@@ -1221,7 +1340,7 @@ const ApiFields = forwardRef(function ApiFields(
           <TextField
             size="small"
             label={i18n("ai_terms")}
-            helperText={i18n("ai_terms_helper")}
+            helperText={<AiTermsHelper value={aiTerms} />}
             name="aiTerms"
             value={aiTerms}
             onChange={handleChange}
@@ -1271,11 +1390,15 @@ const ApiFields = forwardRef(function ApiFields(
         onCopy={handleCopy}
         onReset={handleReset}
         onDelete={handleDelete}
-        showUseForPages={Boolean(onUseForPages) && !inUse && !isDisabled}
-        useForPagesDisabled={isModified}
-        onUseForPages={() =>
-          onUseForPages?.(apiSlug, activeFormData?.apiName || apiSlug)
+        // 上面的提醒已經有同一個按鈕時，這裡不再放第二個
+        showUseForPages={
+          Boolean(onUseForPages) &&
+          !inUse &&
+          !isDisabled &&
+          !(showPagesNotice && canUseForPages)
         }
+        useForPagesDisabled={isModified}
+        onUseForPages={handleUseForPages}
       />
     </Stack>
   );
@@ -1285,6 +1408,7 @@ function ApiListItem({
   api,
   selected,
   inUse,
+  hasKey = false,
   bulkMode,
   checked,
   dragging,
@@ -1395,6 +1519,21 @@ function ApiListItem({
               variant="outlined"
               label={i18n("api_in_use")}
               sx={{ mt: 0.5, height: 20, fontSize: "0.75rem" }}
+            />
+          )}
+          {/* 已經填了自己的金鑰：一眼看出哪些服務設定過。只標有沒有，不顯示金鑰內容或長度 */}
+          {hasKey && (
+            <Chip
+              size="small"
+              variant="outlined"
+              label={i18n("api_has_key")}
+              sx={{
+                mt: 0.5,
+                ml: inUse ? 0.5 : 0,
+                mr: 0.5,
+                height: 20,
+                fontSize: "0.75rem",
+              }}
             />
           )}
           {isUnavailableApi(api.apiType) && (
@@ -1527,6 +1666,31 @@ export default function Apis() {
   );
   const [inUseApiSlug, setInUseApiSlug] = useState(null);
   const alert = useAlert();
+  const { setting } = useSetting();
+  const fallbackActive = isKeyFallbackActive(setting);
+
+  // 網頁翻譯（全域規則）選的服務現在的狀況，給表單上方的提醒用：
+  // 還沒有金鑰（改用 Google 翻譯，或不送出）、或已經不在清單裡。一切正常、還沒讀到規則時是 null
+  const pagesStatus = useMemo(() => {
+    if (!inUseApiSlug || transApis.length === 0) {
+      return null;
+    }
+    const inUseApi = transApis.find((api) => api.apiSlug === inUseApiSlug);
+    if (!inUseApi) {
+      return { status: PAGES_STATUS_GONE, fallback: fallbackActive };
+    }
+    const keyStatus = describeMissingKey(inUseApi, fallbackActive);
+    if (!keyStatus) {
+      return null;
+    }
+    return {
+      status: keyStatus.status,
+      inUseName:
+        keyStatus.status === KEY_STATUS_FALLBACK
+          ? keyStatus.fromApiName
+          : keyStatus.apiName,
+    };
+  }, [fallbackActive, inUseApiSlug, transApis]);
 
   // 「用這個服務翻譯網頁」：把全域規則（*）的翻譯服務換成這個；個人規則、訂閱規則不動
   const handleUseForPages = useCallback(
@@ -1710,11 +1874,26 @@ export default function Apis() {
   }, [checkedApiSlugs, disableApis, runAfterUnsavedCheck]);
 
   const confirmDeleteCheckedApis = useCallback(async () => {
+    // 選取的服務裡有正在使用的：確認框逐一列出哪些地方在用、刪除後會怎樣
+    const targets = await readApiUsages(
+      transApis
+        .filter((api) => checkedApiSlugs.includes(api.apiSlug))
+        .map((api) => ({
+          apiSlug: api.apiSlug,
+          name: api.apiName || api.apiSlug,
+        })),
+      setting
+    );
     const isConfirmed = await confirm({
-      message: i18n(
-        "delete_selected_apis_confirm",
-        "Delete {count} selected interfaces?"
-      ).replace("{count}", checkedApiCount),
+      message: buildApiDeleteMessage({
+        i18n,
+        question: i18n(
+          "delete_selected_apis_confirm",
+          "Delete {count} selected interfaces?"
+        ).replace("{count}", checkedApiCount),
+        targets,
+        fallbackActive,
+      }),
       confirmText: i18n("delete"),
       cancelText: i18n("cancel"),
       danger: true,
@@ -1725,7 +1904,16 @@ export default function Apis() {
       setCheckedApiSlugs([]);
       setDetailKey((key) => key + 1);
     }
-  }, [checkedApiCount, checkedApiSlugs, confirm, deleteApis, i18n]);
+  }, [
+    checkedApiCount,
+    checkedApiSlugs,
+    confirm,
+    deleteApis,
+    fallbackActive,
+    i18n,
+    setting,
+    transApis,
+  ]);
 
   const handleDeleteCheckedApis = useCallback(() => {
     runAfterUnsavedCheck(confirmDeleteCheckedApis);
@@ -1952,6 +2140,7 @@ export default function Apis() {
                   api={api}
                   selected={api.apiSlug === selectedApiSlug}
                   inUse={api.apiSlug === inUseApiSlug}
+                  hasKey={hasUserApiKey(api)}
                   bulkMode={bulkMode}
                   checked={checkedApiSlugSet.has(api.apiSlug)}
                   dragging={api.apiSlug === draggingApiSlug}
@@ -1993,6 +2182,7 @@ export default function Apis() {
                 onUseForPages={
                   inUseApiSlug === null ? undefined : handleUseForPages
                 }
+                pagesStatus={pagesStatus}
               />
             )}
           </Box>

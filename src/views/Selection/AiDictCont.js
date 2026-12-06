@@ -11,10 +11,34 @@ import {
   formatServiceErrorLog,
   formatServiceErrorText,
 } from "../../libs/pageErrorText";
+import { canRetryServiceError } from "../../libs/serviceRetry";
 import { BrowserTtsBtn } from "./AudioBtn";
 import CopyBtn from "./CopyBtn";
+import RetryBtn from "./RetryBtn";
 
 const pendingRequests = new Map();
+
+/**
+ * 某個元件不再等這個請求時呼叫：等這一輪 effect 跑完，沒有任何元件在等了才取消。
+ * React 換字、關框時先跑舊 effect 的清理、再跑新的 effect（StrictMode 也會連跑兩次），
+ * 同一個請求被下一次 effect 接手時不能取消，否則接手的元件只會拿到取消、什麼都不顯示。
+ * 取消後立刻從 pendingRequests 拿掉，之後同一個字再查會重新送出。
+ * 取消代表還沒生成完的字典不會存進快取；有人還在等時照舊跑完。
+ *
+ * @param {string} requestKey 請求去重 Key
+ * @param {Object} pending pendingRequests 裡的項目
+ */
+function releasePending(requestKey, pending) {
+  queueMicrotask(() => {
+    if (pending.settled || pending.subscribers.size > 0) {
+      return;
+    }
+    if (pendingRequests.get(requestKey) === pending) {
+      pendingRequests.delete(requestKey);
+    }
+    pending.controller.abort();
+  });
+}
 
 /**
  * 生成 AI 词典请求去重 Key。
@@ -50,6 +74,8 @@ export default function AiDictCont({
   const [markdown, setMarkdown] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // 按「重試」時加一，讓下面的 effect 再送一次（失敗的請求已經從 pendingRequests 拿掉，也不會進快取）
+  const [retryNonce, setRetryNonce] = useState(0);
   const apiSettingKey = JSON.stringify(apiSetting || {});
 
   useEffect(() => {
@@ -75,35 +101,52 @@ export default function AiDictCont({
       }
     };
 
-    (async () => {
-      try {
-        setLoading(true);
-        setMarkdown("");
-        setError("");
+    setLoading(true);
+    setMarkdown("");
+    setError("");
 
-        // 多个相同组件实例共享同一个进行中请求，减少 AI 接口重复调用。
-        let pending = pendingRequests.get(requestKey);
-        if (!pending) {
-          pending = {
-            subscribers: new Set(),
-            promise: null,
-          };
-          pending.promise = apiDict({
+    // 多个相同组件实例共享同一个进行中请求，减少 AI 接口重复调用。
+    // 在 effect 裡同步登記：清理時才找得到這次登記的請求（見 releasePending）
+    let pending = pendingRequests.get(requestKey);
+    if (!pending) {
+      const created = {
+        subscribers: new Set(),
+        promise: null,
+        controller: new AbortController(),
+        settled: false,
+      };
+      let request;
+      try {
+        request = Promise.resolve(
+          apiDict({
             text,
             fromLang,
             toLang,
             apiSetting,
             context,
             onStreamChunk: (chunk) => {
-              pending.subscribers.forEach((subscriber) => subscriber(chunk));
+              created.subscribers.forEach((subscriber) => subscriber(chunk));
             },
-          }).finally(() => {
-            pendingRequests.delete(requestKey);
-          });
-          pendingRequests.set(requestKey, pending);
+            // 換字或關框、而且沒有別的元件在等時取消，不讓舊的字典繼續生成、繼續花額度
+            signal: created.controller.signal,
+          })
+        );
+      } catch (err) {
+        request = Promise.reject(err);
+      }
+      created.promise = request.finally(() => {
+        created.settled = true;
+        if (pendingRequests.get(requestKey) === created) {
+          pendingRequests.delete(requestKey);
         }
+      });
+      pendingRequests.set(requestKey, created);
+      pending = created;
+    }
+    pending.subscribers.add(handleStreamChunk);
 
-        pending.subscribers.add(handleStreamChunk);
+    (async () => {
+      try {
         const result = await pending.promise;
 
         if (active) {
@@ -131,16 +174,29 @@ export default function AiDictCont({
 
     return () => {
       active = false;
-      pendingRequests.get(requestKey)?.subscribers.delete(handleStreamChunk);
+      pending.subscribers.delete(handleStreamChunk);
+      releasePending(requestKey, pending);
     };
-  }, [text, fromLang, toLang, apiSettingKey, context]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, fromLang, toLang, apiSettingKey, context, retryNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 🔒 詞典顯示在網頁讀得到的 open shadow root 裡：只顯示狀態碼與簡短說明，細節已記到 kissLog
   if (error) {
     return (
-      <Alert severity="error">
-        {formatServiceErrorText(error, { i18n, apiSetting })}
-      </Alert>
+      <>
+        <Alert severity="error">
+          {formatServiceErrorText(error, { i18n, apiSetting })}
+        </Alert>
+        {canRetryServiceError(error) && (
+          <RetryBtn
+            onRetry={() => {
+              // 同一次渲染就收起按鈕、顯示載入中：連按兩下也只會再送一次
+              setError("");
+              setLoading(true);
+              setRetryNonce((nonce) => nonce + 1);
+            }}
+          />
+        )}
+      </>
     );
   }
 

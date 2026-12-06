@@ -105,26 +105,29 @@ export function createLoadingSVG() {
 
 /**
  * 动态创建翻译失败重试图标 SVG 元素节点并绑定悬浮高亮事件
+ * 圖示直接畫在網頁上，底色可能是白的也可能是閱讀器的夜間模式，所以用不透明的 #d32f2f：
+ * 白底 4.98:1、黑底 4.22:1，兩邊都超過非文字的 3:1（原本 #F44336 加 0.7 透明度在白底只有 2.61:1）。
+ * 滑鼠移上去改成稍微放大，不再靠透明度區分。
  * @returns {SVGElement}
  */
 export function createRetrySVG() {
   const svg = createSVGElement("svg", {
     viewBox: "0 0 24 24",
     style:
-      "display: inline-block; width: 1em; height: 1em; vertical-align: middle; cursor: pointer; opacity: 0.7;",
+      "display: inline-block; width: 1em; height: 1em; vertical-align: middle; cursor: pointer;",
   });
 
   svg.addEventListener("mouseenter", () => {
-    svg.style.opacity = "1";
+    svg.style.transform = "scale(1.2)";
   });
   svg.addEventListener("mouseleave", () => {
-    svg.style.opacity = "0.7";
+    svg.style.transform = "";
   });
 
   // 圆弧还原箭头路径 (↻)
   const path = createSVGElement("path", {
     d: "M17.65 6.35A7.958 7.958 0 0 0 12 4C7.58 4 4.01 7.58 4.01 12S7.58 20 12 20c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
-    fill: "#F44336",
+    fill: "#d32f2f",
   });
 
   svg.appendChild(path);

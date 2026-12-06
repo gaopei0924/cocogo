@@ -10,6 +10,7 @@ import { MSG_OPEN_OPTIONS, MSG_POPUP_TOGGLE, newI18n } from "../../config";
 import PopupCont from "../Popup/PopupCont";
 import { isExt } from "../../libs/client";
 import { sendBgMsg } from "../../libs/msg";
+import { runDetached } from "../../libs/extContext";
 import {
   OPTIONS_API_PATH,
   buildApiSettingPath,
@@ -29,9 +30,10 @@ export default function Action({ translator, processActions }) {
   const windowSize = useWindowSize();
 
   // 点击“设置”图标，在浏览器新标签页中打开扩展 Options 设置页
+  // 擴充功能更新後舊分頁送不出去：不丟錯，改由頁面上方提示重新整理（見 libs/extContext.js 的 runDetached）
   const handleOpenSetting = useCallback(() => {
     if (isExt) {
-      sendBgMsg(MSG_OPEN_OPTIONS);
+      runDetached(() => sendBgMsg(MSG_OPEN_OPTIONS), { inUse: true });
     } else {
       window.open(process.env.REACT_APP_OPTIONSPAGE, "_blank");
     }
@@ -42,10 +44,14 @@ export default function Action({ translator, processActions }) {
   const handleOpenApiSetting = useCallback((apiSlug) => {
     const linkable = isLinkableApiSlug(apiSlug) ? apiSlug : undefined;
     if (isExt) {
-      sendBgMsg(MSG_OPEN_OPTIONS, {
-        path: OPTIONS_API_PATH,
-        apiSlug: linkable,
-      });
+      runDetached(
+        () =>
+          sendBgMsg(MSG_OPEN_OPTIONS, {
+            path: OPTIONS_API_PATH,
+            apiSlug: linkable,
+          }),
+        { inUse: true }
+      );
     } else {
       window.open(
         `${process.env.REACT_APP_OPTIONSPAGE}#${buildApiSettingPath(linkable)}`,

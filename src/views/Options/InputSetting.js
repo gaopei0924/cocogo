@@ -22,6 +22,7 @@ import { useApiList } from "../../hooks/Api";
 import ValidationInput from "../../hooks/ValidationInput";
 import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
 import { formatShortcut, shortcutLabels } from "../../libs/shortcutLabel";
+import { getStaleApiSelect } from "./staleApiSelect";
 
 /**
  * 网页输入框快捷输入翻译设置页面 (InputSetting)
@@ -34,7 +35,7 @@ export default function InputSetting() {
   // 输入查词规则 Hook 状态
   const { inputRule, updateInputRule } = useInputRule();
   // 全局启用的 API 服务商列表
-  const { enabledApis } = useApiList();
+  const { enabledApis, transApis } = useApiList();
 
   // 通用表单更改提交方法
   const handleChange = (e) => {
@@ -66,6 +67,14 @@ export default function InputSetting() {
     showDot,
     blacklist = "",
   } = inputRule;
+
+  // 選用的服務已被刪除或停用時，選單補上一個標示用的選項，不留一片空白（見 staleApiSelect.js）
+  const staleApi = getStaleApiSelect({
+    value: apiSlug,
+    options: enabledApis,
+    transApis,
+    i18n,
+  });
 
   return (
     <Box>
@@ -99,12 +108,15 @@ export default function InputSetting() {
                 value={apiSlug}
                 label={i18n("translate_service")}
                 onChange={handleChange}
+                error={staleApi.error}
+                helperText={staleApi.helperText}
               >
                 {enabledApis.map((api) => (
                   <MenuItem key={api.apiSlug} value={api.apiSlug}>
                     {api.apiName}
                   </MenuItem>
                 ))}
+                {staleApi.items}
               </TextField>
             </Grid>
             {/* 输入源语言 */}

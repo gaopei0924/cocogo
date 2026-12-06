@@ -48,6 +48,7 @@ import { syncSubRules } from "../../libs/subRules";
 import { loadOrFetchSubRules } from "../../libs/subRules";
 import { useAlert } from "../../hooks/Alert";
 import { hasRuleScripts, stripRuleScripts } from "../../libs/ruleSecurity";
+import { checkRules } from "../../libs/rules";
 import { syncShareRules } from "../../libs/sync";
 import { debounce } from "../../libs/utils";
 import {
@@ -58,6 +59,7 @@ import {
   removeDisabledSubRules,
 } from "../../libs/storage";
 import ClearAllIcon from "@mui/icons-material/ClearAll";
+import AiTermsHelper from "./AiTermsHelper";
 import HelpButton from "./HelpButton";
 import { useSyncCaches } from "../../hooks/Sync";
 import DownloadButton from "./DownloadButton";
@@ -71,6 +73,7 @@ import { kissLog } from "../../libs/log";
 import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
 import { useApiList } from "../../hooks/Api";
 import ShowMoreButton from "./ShowMoreButton";
+import { getStaleApiSelect } from "./staleApiSelect";
 import { useConfirm } from "../../hooks/Confirm";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
 
@@ -94,6 +97,7 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
 
   const i18n = useI18n();
   const confirm = useConfirm();
+  const alert = useAlert();
   // 原文語言選項：「auto」顯示成「自動偵測」（i18n 每次渲染都是新函式，不用 useMemo）
   const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
   // 编辑模式下默认禁用输入框，点击编辑按钮后才允许修改
@@ -109,7 +113,7 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
   // 是否展示高级选项（订阅规则查看时不显示 rules，默认展示高级；自定义规则默认折叠高级选项）
   const [showMore, setShowMore] = useState(!rules);
   // 获取当前已启用的翻译服务 API 列表
-  const { enabledApis } = useApiList();
+  const { enabledApis, transApis } = useApiList();
   // 获取自定义文本样式列表
   const { allTextStyles } = useAllTextStyles();
 
@@ -254,9 +258,16 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
       // 编辑保存现有规则
       setDisabled(true);
       rules.put(rule.pattern, formValues);
+      // 儲存後表單只是變回唯讀，看不出有沒有存成功：明說存了哪一條（網址用函式代入，避免 $& 被當成替換語法）
+      alert.success(
+        rule.pattern === GLOBAL_KEY
+          ? i18n("global_rule_saved")
+          : i18n("rule_saved").replace("{0}", () => pattern)
+      );
     } else {
       // 提交添加新规则
       rules.add(formValues);
+      alert.success(i18n("rule_added").replace("{0}", () => pattern));
       setShow(false);
       setFormValues(initialFormValues);
     }
@@ -269,6 +280,14 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
       {i18n("follow_global_rule")}
     </MenuItem>
   );
+  // 規則選的翻譯服務已被刪除或停用時，選單補上一個標示用的選項，不留一片空白（見 staleApiSelect.js）。
+  // 訂閱規則只能看不能改（沒有 rules），不提示「請重新選擇」
+  const staleApi = getStaleApiSelect({
+    value: apiSlug,
+    options: enabledApis,
+    transApis,
+    i18n,
+  });
   // 語言欄位用簡短名稱顯示（renderShortLang），選到「跟隨全域規則」時也要顯示文字而不是 "*"
   const globalLangFallback = (code) =>
     code === GLOBAL_KEY ? i18n("follow_global_rule") : String(code);
@@ -371,6 +390,8 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
                 label={i18n("translate_service")}
                 disabled={disabled}
                 onChange={handleChange}
+                error={!!rules && staleApi.error}
+                helperText={rules ? staleApi.helperText : ""}
               >
                 {GlobalItem}
                 {enabledApis.map((api) => (
@@ -378,6 +399,7 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
                     {api.apiName}
                   </MenuItem>
                 ))}
+                {staleApi.items}
               </TextField>
             </Grid>
             {/* 源语言设置 */}
@@ -708,7 +730,7 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
             <TextField
               size="small"
               label={i18n("ai_terms")}
-              helperText={i18n("ai_terms_helper")}
+              helperText={<AiTermsHelper value={aiTerms} />}
               name="aiTerms"
               value={aiTerms}
               disabled={disabled}
@@ -1092,16 +1114,46 @@ function UserRules({ subRules, rules }) {
 
   // 规则备份文件导入
   const handleImport = async (data) => {
+    let parsed;
     try {
-      const parsed = JSON.parse(data);
+      parsed = JSON.parse(data);
+    } catch (err) {
+      // 選到的不是 JSON 檔：說明要的是哪一種檔案，不只說「出錯了」
+      kissLog("import rules", err);
+      alert.error(i18n("import_rules_none"));
+      return;
+    }
+    try {
       // 🔒 匯入的規則檔來源不可信（可能是別人傳來的）：一律剝除腳本欄位，
       //    否則其中的 injectJs / Hook 會被當成個人規則信任並執行。見 libs/ruleSecurity.js。
       const imported = Array.isArray(parsed) ? parsed : [];
       const scriptedCount = imported.filter(hasRuleScripts).length;
-      await rules.merge(imported.map(stripRuleScripts));
+      const cleaned = imported.map(stripRuleScripts);
+      // 實際會匯入幾條：和 hooks/Rules.js 的 merge 用同一個檢查。一條都沒有（不是規則檔、空的清單）
+      // 就明說沒有匯入，不讓使用者以為成功了
+      const validRules = checkRules(cleaned);
+      if (validRules.length === 0) {
+        alert.error(i18n("import_rules_none"));
+        return;
+      }
+      await rules.merge(cleaned);
+      // 檔案裡有全域規則時，原本的全域規則會被整條換掉，要讓使用者知道（有腳本被移除時也一樣要說）
+      const replacesGlobal = validRules.some(
+        (item) => item.pattern === GLOBAL_KEY
+      );
       if (scriptedCount > 0) {
         alert.warning(
-          i18n("import_rules_scripts_removed").replace("{0}", scriptedCount)
+          i18n(
+            replacesGlobal
+              ? "import_rules_scripts_removed_global"
+              : "import_rules_scripts_removed"
+          ).replace("{0}", scriptedCount)
+        );
+      } else {
+        alert.success(
+          i18n(
+            replacesGlobal ? "import_rules_done_global" : "import_rules_done"
+          ).replace("{0}", validRules.length)
         );
       }
     } catch (err) {

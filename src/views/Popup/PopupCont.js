@@ -1,6 +1,15 @@
-import { useState, useEffect, useMemo, useCallback, useId } from "react";
+import {
+  useState,
+  useEffect,
+  useMemo,
+  useCallback,
+  useId,
+  useRef,
+} from "react";
+import Box from "@mui/material/Box";
 import Stack from "@mui/material/Stack";
 import MenuItem from "@mui/material/MenuItem";
+import ListSubheader from "@mui/material/ListSubheader";
 import FormControlLabel from "@mui/material/FormControlLabel";
 import Switch from "@mui/material/Switch";
 import Tooltip from "@mui/material/Tooltip";
@@ -22,18 +31,32 @@ import {
   MSG_TRANSBOX_TOGGLE,
   MSG_MOUSEHOVER_TOGGLE,
   MSG_TRANSINPUT_TOGGLE,
+  MSG_TRANS_REFRESH,
   OPT_LANGS_FROM_REVERSED as OPT_LANGS_FROM,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
   isKeyFallbackActive,
 } from "../../config";
-import { saveRule } from "../../libs/rules";
+import {
+  SAVE_RULE_DISABLED_ERROR,
+  SITE_RULE_KEYS,
+  getSiteRuleState,
+  saveRule,
+} from "../../libs/rules";
 import {
   KEY_STATUS_MISSING,
   describeMissingKey,
   formatMissingKeyLabel,
+  needsKeyFallback,
 } from "../../apis/keyFallback";
+import {
+  STALE_API_MISSING,
+  describeStaleApiValues,
+  findStaleApiValues,
+  formatStaleApiLabel,
+} from "../../libs/apiUsage";
 import { tryClearCaches } from "../../libs/cache";
 import { kissLog } from "../../libs/log";
+import { reportContextLost } from "../../libs/extContext";
 import { ignoreSelectAutofill } from "../../libs/trustedEvent";
 import { getDomainOptions, truncateMiddle } from "../../libs/url";
 import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
@@ -45,6 +68,7 @@ import {
   hasBlacklistEntry,
   removeBlacklistEntries,
 } from "./blacklistEdit";
+import { isInBlacklist } from "../../libs/blacklist";
 
 const SNACKBAR_CLOSED = { open: false, message: "", severity: "success" };
 
@@ -92,6 +116,32 @@ function HintedSwitch({ label, hint, ...switchProps }) {
 }
 
 /**
+ * 「翻譯服務」選單裡的分組小標題（還沒填金鑰的服務排在它下面）。
+ *
+ * MUI 的 Select 把每個子元素都當成選項，會塞進 role="option"、aria-selected、selected、onClick
+ * 這些屬性。小標題不是選項：這裡只收自己要的 children，其餘一律不往下傳，
+ * 才不會被螢幕閱讀器念成選項、點了也不會選到東西或關掉選單（selected 也不會寫到 <li> 上）。
+ * 沒有 tabindex，鍵盤上下鍵與打字搜尋都會跳過它。
+ */
+function ApiGroupHeader({ children }) {
+  return (
+    <ListSubheader
+      component="li"
+      role="presentation"
+      disableSticky
+      sx={{ lineHeight: "32px" }}
+    >
+      {children}
+    </ListSubheader>
+  );
+}
+// 選單打開時 MUI 會把第一個子元素標成焦點項目；這個標記讓它跳過小標題（ListSubheader 自己也是這樣標）
+ApiGroupHeader.muiSkipListHighlight = true;
+
+// 「一律翻譯這個網站」開關還沒讀到儲存裡的狀態時
+const SITE_AUTO_UNKNOWN = { ready: false, transOpen: false, pattern: "" };
+
+/**
  * Popup 弹窗内容主组件
  *
  * @param {Object} props
@@ -123,8 +173,17 @@ export default function PopupCont({
   const [domainOptions, setDomainOptions] = useState([]);
   // 当前选中的目标域名规则应用范围
   const [selectedDomain, setSelectedDomain] = useState("");
+  // 目前頁面的完整網址：存規則時用它找出這個網站套用的個人規則與沿用的值
+  const [pageHref, setPageHref] = useState("");
+  // 「一律翻譯這個網站」：儲存裡的規則會不會讓這個網站自動翻譯（不是分頁當下的開關）
+  const [siteAuto, setSiteAuto] = useState(SITE_AUTO_UNKNOWN);
+  const [savingSiteAuto, setSavingSiteAuto] = useState(false);
+  // 分頁目前有沒有在翻譯（每次渲染更新，見下方）
+  const transOpenRef = useRef(rule?.transOpen);
   // 全局轻量提示条提示状态
   const [snackbar, setSnackbar] = useState(SNACKBAR_CLOSED);
+  // 關閉時只收起來、內容留著：淡出動畫期間才不會從紅色的錯誤變成一條空白的綠色提示
+  const closeSnackbar = () => setSnackbar((prev) => ({ ...prev, open: false }));
   // 可用的译文显示样式列表
   const { allTextStyles } = useAllTextStyles();
 
@@ -140,33 +199,64 @@ export default function PopupCont({
     [selectedDomain, blacklistValue]
   );
 
+  // 黑名單改完之後的提示。設定頁以外的 updateSetting 要等讀寫完成，回傳有沒有真的寫入
+  // （hooks/Setting.js）。false 有兩種：寫入失敗（例如 Cocogo 更新後還沒重新整理的網頁），
+  // 或儲存裡本來就是這樣（別的分頁剛改好），後者的結果和使用者要的一樣，照樣算成功。
+  // done 由呼叫端判斷；失敗時不說「已加入／已移出」，並請管理器在頁面上方提示重新整理
+  const reportBlacklistResult = useCallback(
+    (done, messageKey, domain) => {
+      if (!done) {
+        reportContextLost({ inUse: true });
+      }
+      setSnackbar({
+        open: true,
+        severity: done ? "success" : "error",
+        message: fillDomain(
+          i18n(done ? messageKey : "popup_blacklist_save_failed"),
+          domain
+        ),
+      });
+    },
+    [i18n]
+  );
+
   // 将当前选中域名加入黑名单的逻辑
-  const handleAddToBlacklist = useCallback(() => {
-    if (!selectedDomain) return;
-    updateSetting((pre) => ({
-      ...pre,
-      blacklist: appendBlacklistEntry(pre?.blacklist, selectedDomain),
-    }));
-    setSnackbar({
-      open: true,
-      severity: "success",
-      message: fillDomain(i18n("popup_blacklist_added"), selectedDomain),
+  const handleAddToBlacklist = useCallback(async () => {
+    const domain = selectedDomain;
+    if (!domain) return;
+    let alreadyIn = false;
+    const changed = await updateSetting((pre) => {
+      alreadyIn = hasBlacklistEntry(pre?.blacklist, domain);
+      return {
+        ...pre,
+        blacklist: appendBlacklistEntry(pre?.blacklist, domain),
+      };
     });
-  }, [selectedDomain, updateSetting, i18n]);
+    reportBlacklistResult(
+      changed !== false || alreadyIn,
+      "popup_blacklist_added",
+      domain
+    );
+  }, [selectedDomain, updateSetting, reportBlacklistResult]);
 
   // 将当前选中域名从黑名单中移除的逻辑（只移除這一筆）
-  const handleRemoveFromBlacklist = useCallback(() => {
-    if (!selectedDomain) return;
-    updateSetting((pre) => ({
-      ...pre,
-      blacklist: removeBlacklistEntries(pre?.blacklist, [selectedDomain]),
-    }));
-    setSnackbar({
-      open: true,
-      severity: "success",
-      message: fillDomain(i18n("popup_blacklist_removed_one"), selectedDomain),
+  const handleRemoveFromBlacklist = useCallback(async () => {
+    const domain = selectedDomain;
+    if (!domain) return;
+    let alreadyOut = false;
+    const changed = await updateSetting((pre) => {
+      alreadyOut = !hasBlacklistEntry(pre?.blacklist, domain);
+      return {
+        ...pre,
+        blacklist: removeBlacklistEntries(pre?.blacklist, [domain]),
+      };
     });
-  }, [selectedDomain, updateSetting, i18n]);
+    reportBlacklistResult(
+      changed !== false || alreadyOut,
+      "popup_blacklist_removed_one",
+      domain
+    );
+  }, [selectedDomain, updateSetting, reportBlacklistResult]);
 
   // 切换“网页双语翻译”开启/关闭状态
   const handleTransToggle = async (e) => {
@@ -183,8 +273,66 @@ export default function PopupCont({
     }
   };
 
+  // 「選取文字翻譯」「滑鼠懸停翻譯」「輸入框翻譯」的開關存進設定（所有網站）：以前只切換這個分頁，
+  // 重新整理、開新分頁或 Kobo 翻到新的一章就又變回設定頁的值。
+  // 存的是開關現在顯示的值（checked），不是再切換一次：送給分頁的訊息是「切換」，每個 frame 各自反過來。
+  // 經 updateSetting 先讀儲存裡最新的設定、只改這一個欄位（hooks/Setting.js），
+  // 不用分頁或面板手上的那一份（可能是舊的；黑名單網站上還被強制關掉，見 common.js）。
+  // 這個網站在這項功能的黑名單裡時不存：內容腳本一啟動就會把它關掉，存了這裡也不會生效，
+  // 在這種網站上開了又關還會把所有網站都關掉。維持只切換這個分頁，並說明原因
+  const saveFeatureSwitch = async (section, field, checked, labelKey) => {
+    const label = i18n(labelKey);
+    const blockedHere = (stored) =>
+      isInBlacklist(pageHref, stored?.[section]?.blacklist);
+    const showTabOnly = () =>
+      setSnackbar({
+        open: true,
+        severity: "info",
+        message: fillDomain(i18n("popup_feature_tab_only"), label),
+      });
+    if (blockedHere(contextSetting)) {
+      showTabOnly();
+      return;
+    }
+
+    let blocked = false;
+    let already = false;
+    // 不更新同步時間（syncMeta: false）：按一下開關不該讓這台的整份設定變成比雲端新，
+    // 下次同步時把別台電腦改好的設定（服務、金鑰、規則）整份蓋掉
+    const changed = await updateSetting(
+      (pre) => {
+        if (blockedHere(pre)) {
+          blocked = true;
+          return pre;
+        }
+        already = pre?.[section]?.[field] === checked;
+        return { ...pre, [section]: { ...pre?.[section], [field]: checked } };
+      },
+      { syncMeta: false }
+    );
+    if (blocked) {
+      showTabOnly();
+      return;
+    }
+    // 和黑名單按鈕一樣：false 可能是寫入失敗，也可能是儲存裡本來就是這個值（別處剛改好）
+    const done = changed !== false || already;
+    if (!done) {
+      reportContextLost({ inUse: true });
+    }
+    let messageKey = "popup_feature_save_failed";
+    if (done) {
+      messageKey = checked ? "popup_feature_on" : "popup_feature_off";
+    }
+    setSnackbar({
+      open: true,
+      severity: done ? "success" : "error",
+      message: fillDomain(i18n(messageKey), label),
+    });
+  };
+
   // 切换“划词翻译框”的开启/关闭状态
   const handleTransboxToggle = async (e) => {
+    const { checked } = e.target;
     try {
       // REVIEW: 如果 setting 未加载完毕而为 null（虽有外层拦截，但由于 React 渲染时序仍有可能），pre.tranboxSetting 会抛出 TypeError。建议此处及后续 Toggle 添加安全校验保护，如 pre?.tranboxSetting
       setSetting((pre) => ({
@@ -200,10 +348,17 @@ export default function PopupCont({
     } catch (err) {
       kissLog("toggle transbox", err);
     }
+    await saveFeatureSwitch(
+      "tranboxSetting",
+      "transOpen",
+      checked,
+      "selection_translate"
+    );
   };
 
   // 切换“鼠标悬停翻译”的开启/关闭状态
   const handleMousehoverToggle = async (e) => {
+    const { checked } = e.target;
     try {
       setSetting((pre) => ({
         ...pre,
@@ -221,10 +376,17 @@ export default function PopupCont({
     } catch (err) {
       kissLog("toggle mousehover", err);
     }
+    await saveFeatureSwitch(
+      "mouseHoverSetting",
+      "useMouseHover",
+      checked,
+      "mousehover_translate"
+    );
   };
 
   // 切换“输入框快捷翻译”的开启/关闭状态
   const handleInputTransToggle = async (e) => {
+    const { checked } = e.target;
     try {
       setSetting((pre) => ({
         ...pre,
@@ -242,6 +404,12 @@ export default function PopupCont({
     } catch (err) {
       kissLog("toggle inputtrans", err);
     }
+    await saveFeatureSwitch(
+      "inputRule",
+      "transOpen",
+      checked,
+      "input_translate"
+    );
   };
 
   // 统一处理翻译规则通用设置项的更新（如自动扫描、扫描全部节点、保留排版、仅显示译文等）
@@ -288,6 +456,122 @@ export default function PopupCont({
     });
   };
 
+  // 重新翻譯畫面上的段落：AI 翻壞一段時不必清掉全部快取，只重送眼前這幾段（不讀快取，AI 服務會再計費）。
+  // Popup 廣播給分頁的每個 frame（Kobo 畫面上的段落在章節 iframe 裡，各自重送自己畫面上的）；
+  // 網頁面板交給管理器，由它經背景頁轉發給子 frame
+  const retranslateHintId = useId();
+  const handleRetranslateVisible = async () => {
+    try {
+      if (!processActions) {
+        await sendTabMsg(MSG_TRANS_REFRESH);
+      } else {
+        processActions({ action: MSG_TRANS_REFRESH });
+      }
+      // 只說「已要求」：各 frame 有沒有真的重送（畫面上沒有翻好的段落、還在等回應、已凍結）這裡不知道
+      setSnackbar({
+        open: true,
+        severity: "info",
+        message: i18n("popup_retranslate_sent"),
+      });
+    } catch (err) {
+      kissLog("retranslate visible", err);
+    }
+  };
+
+  // 讀儲存裡的規則，更新「一律翻譯這個網站」開關。
+  // 讀不到（儲存出錯等）時當成沒開、開關照樣能用，不擋面板上的其他操作。
+  // 沒有網域可存的頁面（例如瀏覽器內建頁）開關本來就不能按，不必讀
+  const refreshSiteAuto = useCallback(async () => {
+    if (!pageHref || getDomainOptions(pageHref).length === 0) {
+      return;
+    }
+    try {
+      const state = await getSiteRuleState(pageHref);
+      setSiteAuto({
+        ready: true,
+        transOpen: state?.transOpen === true,
+        pattern: state?.pattern || "",
+      });
+    } catch (err) {
+      kissLog("read site rule", err);
+      setSiteAuto({ ...SITE_AUTO_UNKNOWN, ready: true });
+    }
+  }, [pageHref]);
+
+  useEffect(() => {
+    refreshSiteAuto();
+  }, [refreshSiteAuto]);
+
+  // 把面板上的修改存成個人規則：「儲存本站規則」與「一律翻譯這個網站」走同一條路（libs/rules.js saveRule）。
+  // 網頁面板（擴充功能的內容腳本）請背景頁存，背景頁用它自己看到的分頁網址，這裡不帶網址
+  const saveSiteRule = async (values, inPlace = false) => {
+    const args = { pattern: selectedDomain, values, inPlace };
+    const saved =
+      isExt && isContent
+        ? await sendBgMsg(MSG_SAVE_RULE, args)
+        : await saveRule({ ...args, href: pageHref });
+    // 兩個入口都會改到自動翻譯的狀態：存完重讀，開關顯示的才是儲存裡的結果
+    await refreshSiteAuto();
+    return saved?.pattern || selectedDomain;
+  };
+
+  // 存檔失敗的提示：同網域有停用的規則時說清楚要去哪裡處理，其他失敗照舊請使用者稍後再試
+  const showSaveRuleError = (err) => {
+    setSnackbar({
+      open: true,
+      severity: "error",
+      message:
+        err?.message === SAVE_RULE_DISABLED_ERROR
+          ? fillDomain(i18n("popup_rule_disabled_exists"), selectedDomain)
+          : i18n("popup_rule_save_failed"),
+    });
+  };
+
+  // 「一律翻譯這個網站」：只改個人規則的 transOpen，其他欄位不動
+  const handleSiteAutoToggle = async (e) => {
+    const enabled = e.target.checked;
+    if (!selectedDomain) {
+      return;
+    }
+
+    setSavingSiteAuto(true);
+    try {
+      const pattern = await saveSiteRule(
+        { transOpen: enabled ? "true" : "false" },
+        true
+      );
+      setSnackbar({
+        open: true,
+        severity: "success",
+        message: fillDomain(
+          i18n(enabled ? "popup_site_auto_on" : "popup_site_auto_off"),
+          pattern
+        ),
+      });
+    } catch (err) {
+      kissLog("save site auto translate", err);
+      showSaveRuleError(err);
+      return;
+    } finally {
+      setSavingSiteAuto(false);
+    }
+
+    // 打開時這一頁還沒在翻譯，就順便開始翻，不用再按一次「翻譯」。
+    // MSG_TRANS_TOGGLE 是「切換」：已經在翻譯時不能送，否則反而把翻譯關掉
+    if (enabled && transOpenRef.current !== "true") {
+      try {
+        setRule((pre) => ({ ...pre, transOpen: "true" }));
+        if (!processActions) {
+          await sendTabMsg(MSG_TRANS_TOGGLE);
+        } else {
+          processActions({ action: MSG_TRANS_TOGGLE });
+        }
+      } catch (err) {
+        kissLog("toggle trans", err);
+      }
+    }
+  };
+
   // 把目前網頁的網域規則存進設定：等真的存好才說成功，失敗要讓使用者知道
   const handleSaveRule = async () => {
     if (!selectedDomain) {
@@ -295,14 +579,15 @@ export default function PopupCont({
     }
 
     try {
-      const curRule = { ...rule, pattern: selectedDomain };
-      if (isExt && isContent) {
-        // 如果是扩展内容脚本，需要向 Background 消息管道请求保存规则
-        await sendBgMsg(MSG_SAVE_RULE, curRule);
-      } else {
-        // 否則直接在本地呼叫 saveRule 儲存
-        await saveRule(curRule);
-      }
+      // 只送面板上改得到的欄位。rule 是分頁裡合併後的整份規則（全域 + 訂閱／內建 + 個人），
+      // 整份照存會把訂閱／內建規則的選擇器、樣式凍結成個人規則，之後它們更新就不再生效
+      const values = Object.fromEntries(
+        SITE_RULE_KEYS.filter((key) => rule?.[key] != null).map((key) => [
+          key,
+          rule[key],
+        ])
+      );
+      await saveSiteRule(values);
       setSnackbar({
         open: true,
         severity: "success",
@@ -310,11 +595,7 @@ export default function PopupCont({
       });
     } catch (err) {
       kissLog("save rule", err);
-      setSnackbar({
-        open: true,
-        severity: "error",
-        message: i18n("popup_rule_save_failed"),
-      });
+      showSaveRuleError(err);
     }
   };
 
@@ -334,6 +615,7 @@ export default function PopupCont({
         }
 
         if (href && typeof href === "string") {
+          setPageHref(href);
           const options = getDomainOptions(href);
           setDomainOptions(options);
           if (options.length > 0) {
@@ -382,9 +664,14 @@ export default function PopupCont({
         .map((api) => ({
           key: api.apiSlug,
           name: api.apiName || api.apiSlug,
+          // 還沒填金鑰（判斷與翻譯時相同：自訂網址或自訂標頭的服務不算）
+          needsKey: needsKeyFallback(api),
         })),
     [setting?.transApis]
   );
+  // 選單裡可以直接用的排前面，還沒填金鑰的排後面；兩組各自維持原本的排序
+  const readyApis = optApis.filter((api) => !api.needsKey);
+  const keylessApis = optApis.filter((api) => api.needsKey);
 
   // 選用的服務還沒填金鑰時標出實際的處理：改用 Google 翻譯，或不送出。
   // 用分頁裡翻譯器的設定（setting），懸停翻譯也用同一個服務；判斷與 apiTranslate 相同
@@ -399,6 +686,33 @@ export default function PopupCont({
   );
   const keyStatusLabel = formatMissingKeyLabel(i18n, keyStatus);
   const keyStatusId = useId();
+
+  // 規則選的服務已被刪除或停用：選單補一個標示用的選項並說明，不留一片空白（判斷見 libs/apiUsage.js）
+  const staleApis = Array.isArray(setting?.transApis)
+    ? findStaleApiValues(ruleApiSlug, {
+        options: optApis.map(({ key }) => key),
+        transApis: setting.transApis,
+      })
+    : [];
+  const staleApiNotice = describeStaleApiValues(i18n, staleApis);
+  const staleApiNoticeId = useId();
+  // 「滑鼠停留時顯示原文」群組的名稱指向「隱藏原文」的文字
+  const transOnlyLabelId = useId();
+  // 選單要指到下方的說明（金鑰提示、已刪除／停用的說明，可能兩個都有），報讀軟體才會把說明一起唸出來
+  const apiSelectDescribedBy = [
+    keyStatusLabel && keyStatusId,
+    staleApiNotice.helperText && staleApiNoticeId,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  // 選單裡的項目多了「未填金鑰」的小字，收起來的欄位仍然只顯示服務名稱；
+  // 規則選的服務已被刪除或停用時不在 optApis 裡，顯示它補上的標示（同選單裡那一項），不留一片空白
+  const renderApiName = (value) => {
+    const api = optApis.find((item) => item.key === value);
+    if (api) return api.name;
+    const stale = staleApis.find((item) => item.slug === value);
+    return stale ? formatStaleApiLabel(i18n, stale) : "";
+  };
 
   // 原文語言選項：「auto」顯示成介面語言的「自動偵測」（約 40 項，每次重算即可，i18n 每次渲染都是新函式）
   const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
@@ -416,10 +730,21 @@ export default function PopupCont({
     textStyle,
     autoScan,
     transOnly,
+    transOnlyRevert,
     hasRichText,
     scanAll,
     isPlainText = false,
   } = rule || {};
+  // 存檔要等一下才回來：回來之後用這個讀「現在」分頁有沒有在翻譯，不用按下開關當時的舊值
+  transOpenRef.current = transOpen;
+
+  // 「一律翻譯這個網站」什麼時候不能按：沒有可存的網域、還沒讀到儲存裡的狀態、正在存，
+  // 或這個網站在黑名單裡（黑名單的網站不會啟動翻譯，存了也不會生效）
+  const siteAutoDisabled =
+    domainOptions.length === 0 ||
+    !siteAuto.ready ||
+    savingSiteAuto ||
+    isInBlacklist(pageHref, blacklistValue);
 
   return (
     <Stack sx={{ p: 2 }} spacing={2}>
@@ -438,6 +763,20 @@ export default function PopupCont({
               i18n("translate_alt"),
               commands["toggleTranslate"],
               uiLang
+            )}
+          />
+        </Grid>
+        {/* 开关：這個網站每次打開都自動翻譯（寫進個人規則；上面的「翻譯」只管這個分頁這一次） */}
+        <Grid item xs={12}>
+          <HintedSwitch
+            name="siteAuto"
+            checked={siteAuto.transOpen}
+            disabled={siteAutoDisabled}
+            onChange={handleSiteAutoToggle}
+            label={i18n("site_auto_translate")}
+            hint={fillDomain(
+              i18n("site_auto_translate_hint"),
+              siteAuto.pattern || selectedDomain
             )}
           />
         </Grid>
@@ -463,18 +802,7 @@ export default function PopupCont({
             hint={i18n("scan_all_nodes_hint")}
           />
         </Grid>
-        {/* 开关：保留排版/富文本翻译 (识别加粗、链接等格式) */}
-        <Grid item xs={6}>
-          <HintedSwitch
-            name="hasRichText"
-            value={hasRichText === "true" ? "false" : "true"}
-            checked={hasRichText === "true"}
-            onChange={handleChange}
-            label={i18n("richtext_alt")}
-            hint={i18n("richtext_hint")}
-          />
-        </Grid>
-        {/* 开关：仅显示译文 (不保留原文) */}
+        {/* 开关：仅显示译文 (不保留原文)。排在左邊：打開時底下的小開關才會在它正下方 */}
         <Grid item xs={6}>
           <FormControlLabel
             control={
@@ -487,6 +815,34 @@ export default function PopupCont({
               />
             }
             label={i18n("transonly_alt")}
+            componentsProps={{ typography: { id: transOnlyLabelId } }}
+          />
+          {/* 「隱藏原文」打開時才出現：滑鼠停在譯文上暫時顯示那一段的原文（規則的 transOnlyRevert，
+              和上面的開關一樣只改這個分頁，「儲存本站規則」才存起來）。
+              放在同一格裡：鍵盤 Tab 的順序和螢幕閱讀器念的順序都緊接在「隱藏原文」後面，
+              群組名稱指向「隱藏原文」，念得出它是哪個開關底下的選項；右邊「保留排版」的位置也不動 */}
+          {transOnly === "true" && (
+            <Box role="group" aria-labelledby={transOnlyLabelId} sx={{ pl: 3 }}>
+              <HintedSwitch
+                name="transOnlyRevert"
+                value={transOnlyRevert === "true" ? "false" : "true"}
+                checked={transOnlyRevert === "true"}
+                onChange={handleChange}
+                label={i18n("transonly_revert")}
+                hint={i18n("transonly_revert_hint")}
+              />
+            </Box>
+          )}
+        </Grid>
+        {/* 开关：保留排版/富文本翻译 (识别加粗、链接等格式) */}
+        <Grid item xs={6}>
+          <HintedSwitch
+            name="hasRichText"
+            value={hasRichText === "true" ? "false" : "true"}
+            checked={hasRichText === "true"}
+            onChange={handleChange}
+            label={i18n("richtext_alt")}
+            hint={i18n("richtext_hint")}
           />
         </Grid>
         {/* 开关：开启页面划词翻译框 */}
@@ -597,8 +953,9 @@ export default function PopupCont({
             select
             SelectProps={{
               MenuProps: { disablePortal: true },
-              SelectDisplayProps: keyStatusLabel
-                ? { "aria-describedby": keyStatusId }
+              renderValue: renderApiName,
+              SelectDisplayProps: apiSelectDescribedBy
+                ? { "aria-describedby": apiSelectDescribedBy }
                 : undefined,
             }}
             size="small"
@@ -606,12 +963,42 @@ export default function PopupCont({
             name="apiSlug"
             label={i18n("translate_service")}
             onChange={handleSelectChange}
-            error={keyStatus?.status === KEY_STATUS_MISSING}
+            error={
+              keyStatus?.status === KEY_STATUS_MISSING || staleApiNotice.error
+            }
             fullWidth
           >
-            {optApis.map(({ key, name }) => (
+            {readyApis.map(({ key, name }) => (
               <MenuItem key={key} value={key}>
                 {name}
+              </MenuItem>
+            ))}
+            {/* 規則選的服務已被刪除或停用：補一個標示用的選項（排在「未填金鑰」小標題前面，不歸進那一組） */}
+            {staleApis.map((stale) => (
+              <MenuItem
+                key={stale.slug}
+                value={stale.slug}
+                disabled={stale.status === STALE_API_MISSING}
+              >
+                {formatStaleApiLabel(i18n, stale)}
+              </MenuItem>
+            ))}
+            {/* 兩組都有才需要小標題；全部都沒填金鑰時，每一項自己的標示就夠了 */}
+            {readyApis.length > 0 && keylessApis.length > 0 && (
+              <ApiGroupHeader>{i18n("popup_api_no_key_group")}</ApiGroupHeader>
+            )}
+            {/* 沒填金鑰的照樣能選：選了之後下面那一行會說明實際怎麼處理，旁邊有「填入金鑰」 */}
+            {keylessApis.map(({ key, name }) => (
+              <MenuItem key={key} value={key}>
+                {name}{" "}
+                <Typography
+                  component="span"
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ ml: 0.5 }}
+                >
+                  {i18n("popup_api_no_key_tag")}
+                </Typography>
               </MenuItem>
             ))}
           </TextField>
@@ -660,6 +1047,30 @@ export default function PopupCont({
                   sx={{ verticalAlign: "baseline", fontWeight: 600 }}
                 >
                   {i18n("key_missing_fix")}
+                </Link>
+              </>
+            )}
+          </Typography>
+        )}
+        {staleApiNotice.helperText && (
+          <Typography
+            id={staleApiNoticeId}
+            variant="caption"
+            color={staleApiNotice.error ? "error" : "text.secondary"}
+            sx={{ px: 1.75 }}
+          >
+            {staleApiNotice.helperText}
+            {handleOpenApiSetting && (
+              <>
+                {" "}
+                <Link
+                  component="button"
+                  type="button"
+                  variant="caption"
+                  onClick={() => handleOpenApiSetting(ruleApiSlug)}
+                  sx={{ verticalAlign: "baseline", fontWeight: 600 }}
+                >
+                  {i18n("apis_setting")}
                 </Link>
               </>
             )}
@@ -747,18 +1158,44 @@ export default function PopupCont({
             {i18n("clear_cache_confirm")}
           </MuiAlert>
         )}
+        {/* 重新翻譯畫面上的段落：翻譯開著才能按。說明（會重新送出、AI 服務再計費、譯文可能一樣）
+            滑鼠移上去時顯示（停用時也看得到），螢幕閱讀器經 aria-describedby 念出來（同 HintedSwitch）。
+            Tooltip 包在 span 外：停用的按鈕收不到滑鼠事件。
+            放在「清除全部快取」的確認訊息下面，確認訊息才會緊接著按出它的那一列 */}
+        <Stack direction="row" justifyContent="flex-start">
+          <Tooltip
+            title={i18n("retranslate_visible_hint")}
+            PopperProps={TOOLTIP_POPPER_PROPS}
+            describeChild
+          >
+            <span>
+              <Button
+                variant="text"
+                onClick={handleRetranslateVisible}
+                disabled={transOpen !== "true"}
+                aria-describedby={retranslateHintId}
+              >
+                {i18n("retranslate_visible")}
+              </Button>
+            </span>
+          </Tooltip>
+          <span id={retranslateHintId} hidden>
+            {i18n("retranslate_visible_hint")}
+          </span>
+        </Stack>
         {/* 底部支持連結及通用设置入口（與無法使用狀態共用） */}
         <PopupFooter onOpenSetting={handleOpenSetting} />
       </Stack>
       {/* 操作成功提示气泡提示条 */}
       <Snackbar
         open={snackbar.open}
-        autoHideDuration={3000}
-        onClose={() => setSnackbar(SNACKBAR_CLOSED)}
+        // 一般訊息 3 秒；錯誤要讀完、照著做，留 10 秒（與設定頁 hooks/Alert.js 相同）
+        autoHideDuration={snackbar.severity === "error" ? 10000 : 3000}
+        onClose={closeSnackbar}
         anchorOrigin={{ vertical: "top", horizontal: "center" }}
       >
         <MuiAlert
-          onClose={() => setSnackbar(SNACKBAR_CLOSED)}
+          onClose={closeSnackbar}
           severity={snackbar.severity}
           variant="filled"
           sx={{ width: "100%" }}

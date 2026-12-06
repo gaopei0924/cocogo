@@ -115,10 +115,15 @@ describe("context menu clicks", () => {
     click({ menuItemId: CMD_OPEN_TRANBOX, selectionText: "hello" }, { id: 8 });
     await settle();
 
-    expect(browser.tabs.sendMessage).toHaveBeenCalledWith(8, {
-      action: MSG_OPEN_TRANBOX,
-      args: { text: "hello" },
-    });
+    // 不知道是哪個 frame 時送給頂層 frame，不送給分頁裡所有 frame（見 background.openTranbox.test.js）
+    expect(browser.tabs.sendMessage).toHaveBeenCalledWith(
+      8,
+      {
+        action: MSG_OPEN_TRANBOX,
+        args: { text: "hello" },
+      },
+      { frameId: 0 }
+    );
   });
 
   test.each([undefined, null, {}, { id: -1 }])(

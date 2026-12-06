@@ -13,6 +13,8 @@ import PopupCont from "./PopupCont";
 import { sendTabMsg, getCurTab, sendBgMsg } from "../../libs/msg";
 import { shieldUntrustedEvents } from "../../libs/trustedEvent";
 import { getDomainOptions } from "../../libs/url";
+import { getSiteRuleState, saveRule } from "../../libs/rules";
+import { MSG_SAVE_RULE, MSG_TRANS_REFRESH } from "../../config";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,7 +55,11 @@ jest.mock("../../libs/cache", () => ({
 }));
 
 jest.mock("../../libs/rules", () => ({
+  SITE_RULE_KEYS: ["transOpen"],
+  SAVE_RULE_DISABLED_ERROR:
+    "save rule: a disabled rule with this pattern exists",
   saveRule: jest.fn(),
+  getSiteRuleState: jest.fn(),
 }));
 
 const RULE = Object.freeze({
@@ -138,6 +144,7 @@ describe("🔒 Popup 下拉選單的隱藏自動填入輸入框", () => {
     jest.clearAllMocks();
     sendBgMsg.mockResolvedValue([]);
     getCurTab.mockResolvedValue({ id: 1, url: "https://sub.example.com/a" });
+    getSiteRuleState.mockResolvedValue({ transOpen: false, pattern: "" });
   });
 
   afterEach(() => {
@@ -155,6 +162,90 @@ describe("🔒 Popup 下拉選單的隱藏自動填入輸入框", () => {
     });
 
     expect(processActions).not.toHaveBeenCalled();
+  });
+
+  // 「一律翻譯這個網站」會寫進個人規則（之後每次打開都自動送出頁面文字）：網頁偽造的點擊不能打開它
+  test("網頁偽造的點擊打不開「一律翻譯這個網站」", async () => {
+    const { scope, processActions } = await mountPopup({ shielded: true });
+    await flush();
+    const siteAuto = scope.querySelector('input[name="siteAuto"]');
+    expect(siteAuto).not.toBeNull();
+    expect(siteAuto.disabled).toBe(false);
+
+    await act(async () => {
+      siteAuto.click();
+    });
+    await flush();
+
+    expect(
+      sendBgMsg.mock.calls.filter(([action]) => action === MSG_SAVE_RULE)
+    ).toEqual([]);
+    expect(saveRule).not.toHaveBeenCalled();
+    expect(processActions).not.toHaveBeenCalled();
+  });
+
+  test("對照組：沒有防護罩時同樣的點擊會請背景頁存規則", async () => {
+    const { scope } = await mountPopup({ shielded: false });
+    await flush();
+
+    await act(async () => {
+      scope.querySelector('input[name="siteAuto"]').click();
+    });
+    await flush();
+
+    expect(sendBgMsg).toHaveBeenCalledWith(
+      MSG_SAVE_RULE,
+      expect.objectContaining({ values: { transOpen: "true" }, inPlace: true })
+    );
+  });
+
+  // 「重新翻譯畫面上的段落」不讀快取、重新送出，AI 服務會再計費一次：
+  // 網頁拿得到面板的 shadow root，偽造的點擊不能替使用者按下去
+  const retranslateButton = (scope) =>
+    [...scope.querySelectorAll("button")].find(
+      (button) => button.textContent === "retranslate_visible"
+    );
+  const refreshRequests = (processActions) => [
+    ...processActions.mock.calls.filter(
+      ([request]) => request?.action === MSG_TRANS_REFRESH
+    ),
+    ...sendBgMsg.mock.calls.filter(([action]) => action === MSG_TRANS_REFRESH),
+    ...sendTabMsg.mock.calls.filter(([action]) => action === MSG_TRANS_REFRESH),
+  ];
+
+  test("網頁偽造的點擊按不下「重新翻譯畫面上的段落」", async () => {
+    const { scope, processActions } = await mountPopup({ shielded: true });
+    const button = retranslateButton(scope);
+    expect(button).toBeDefined();
+    expect(button.disabled).toBe(false);
+
+    await act(async () => {
+      button.click();
+    });
+    await act(async () => {
+      button.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })
+      );
+    });
+    await flush();
+
+    expect(refreshRequests(processActions)).toEqual([]);
+    expect(processActions).not.toHaveBeenCalled();
+    expect(scope.textContent).not.toContain("popup_retranslate_sent");
+  });
+
+  test("對照組：沒有防護罩時同樣的點擊會送出重新翻譯", async () => {
+    const { scope, processActions } = await mountPopup({ shielded: false });
+
+    await act(async () => {
+      retranslateButton(scope).click();
+    });
+    await flush();
+
+    expect(processActions).toHaveBeenCalledWith({
+      action: MSG_TRANS_REFRESH,
+    });
+    expect(refreshRequests(processActions)).toHaveLength(1);
   });
 
   test.each([

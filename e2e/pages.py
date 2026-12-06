@@ -1,4 +1,4 @@
-"""E2E 測試用的網頁：一般文章頁，以及仿 Kobo 網頁閱讀器結構的頁面。
+"""E2E 測試用的網頁：一般文章頁、內嵌跨源框架的頁面，以及仿 Kobo 網頁閱讀器結構的頁面。
 
 仿 Kobo 的頁面照 2026-11-19 讀到的 Kobo Reader v1.16.2 程式做（查證紀錄在 src/config/rules.js）：
 外殼掛在 #root 底下；每一章是 .ReadingOrderView 裡的 div.ReadingItem，內含一個
@@ -26,6 +26,28 @@ ARTICLE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>T
 </body></html>"""
 
 
+# 長頁面：段落比一批多（第 14 組把每批設成 4 段），每 5 封信後面夾一則一模一樣的「Reply to this letter」
+# （像留言底下每則都有的回覆按鈕）。標題、20 封信與回覆共 22 種不同的文字，25 個段落
+LONG_WRITERS = (
+    "Alice Bruno Clara Daniel Elena Felix Grace Henry Irene Jonas "
+    "Karen Lucas Maria Nolan Olive Peter Quinn Rosa Simon Tessa"
+).split()
+
+
+def long_article():
+    paragraphs = []
+    for number, writer in enumerate(LONG_WRITERS, start=1):
+        paragraphs.append(
+            f'<p id="l{number}">{writer} wrote letter {number} about the tides near the old lighthouse.</p>'
+        )
+        if number % 5 == 0:
+            paragraphs.append(f'<p id="r{number // 5}">Reply to this letter</p>')
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Letters</title></head><body>\n'
+        "<h1>Letters from the Harbor</h1>\n" + "\n".join(paragraphs) + "\n</body></html>"
+    )
+
+
 # Shadow DOM 的頁面：載入 1.5 秒後才建立 shadow root（擴充功能要先換掉 attachShadow 才收得到通知）
 SHADOW = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Shadow</title></head><body>
 <p id="outer">A paragraph outside any shadow root.</p>
@@ -35,6 +57,89 @@ SHADOW = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sh
     const root = document.getElementById("host").attachShadow({ mode: "open" });
     root.innerHTML = '<p id="inner">A paragraph inside a shadow root.</p>';
   }, 1500);
+</script>
+</body></html>"""
+
+
+# 好幾個畫面長的文章（60 段，每段兩行左右）：在中間開啟翻譯時，畫面上方也有一大段在預先翻譯的範圍裡
+# 網址是 /road.html（/long.html 是第 14 組的信件頁）
+LONG_ARTICLE_PARAGRAPHS = 60
+LONG_ARTICLE = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>The Long Road</title></head><body>'
+    + "".join(
+        f'<p id="p{i}">Paragraph {i}. The road wound through the hills for many miles, past orchards and '
+        "quiet farms, and nobody in the carriage spoke until the lights of the next town finally came "
+        "into view below them.</p>"
+        for i in range(1, LONG_ARTICLE_PARAGRAPHS + 1)
+    )
+    + "</body></html>"
+)
+# 內容會變動的頁面：「載入更多」把新段落加在最後，前端框架不斷放進空的文字節點。
+# window.loadMore(n) 加 n 段；window.startAnchors() 開始每 200 毫秒動一次，window.stopAnchors() 停止，
+# window.anchorTicks 是動了幾次
+FEED = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Harbor Feed</title></head><body>
+<h1>Harbor Feed</h1>
+<div id="feed">
+  <p id="f1">The ferry leaves the old pier at seven every morning.</p>
+  <p id="f2">Tickets are sold at the small kiosk beside the lighthouse.</p>
+  <p id="f3">Bring a warm coat because the wind on the water is cold.</p>
+</div>
+<script>
+(function () {
+  var feed = document.getElementById("feed"), next = 4, timer = null;
+  window.anchorTicks = 0;
+  // 帶換行與縮排的 HTML 字串（insertAdjacentHTML、jQuery 的 append 都是這樣加內容的）
+  window.loadMore = function (count) {
+    var html = "";
+    for (var i = 0; i < count; i += 1, next += 1) {
+      html += '\\n  <p id="f' + next + '">Post number ' + next + " arrived after the page had loaded.</p>\\n";
+    }
+    feed.insertAdjacentHTML("beforeend", html);
+  };
+  // Vue、Svelte 這類框架的定位節點：容器與段落裡各放一個空的文字節點，容器開頭放一個換行，
+  // 再把兩段之間原有的空白改成另一種空白
+  window.startAnchors = function () {
+    var gap = document.getElementById("f1").nextSibling;
+    timer = setInterval(function () {
+      window.anchorTicks += 1;
+      feed.appendChild(document.createTextNode(""));
+      feed.insertBefore(document.createTextNode("\\n  "), feed.firstChild);
+      document.getElementById("f1").appendChild(document.createTextNode(""));
+      gap.nodeValue = window.anchorTicks % 2 ? "\\n" : "\\n    ";
+    }, 200);
+  };
+  window.stopAnchors = function () { clearInterval(timer); };
+})();
+</script></body></html>"""
+# 內嵌跨源框架的頁面：iframe 載入同一台測試伺服器的文章頁，但網域寫成 localhost，
+# 和外層的 127.0.0.1 不同源（外層讀不到裡面的選取文字）。{port} 由伺服器換成自己的連接埠
+FRAMED = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>The Lighthouse</title></head><body>
+<p id="outer">The town council met on Tuesday to discuss repairs to the lighthouse.</p>
+<iframe id="embed" src="http://localhost:{port}/article.html" style="width:760px;height:360px;border:1px solid #ccc"></iframe>
+</body></html>"""
+
+
+# 輸入框翻譯用的頁面：一般 textarea，與一個自己處理貼上的富文本編輯器
+# （仿 ChatGPT、Slack 這類：攔下貼上、把每一行排成一段 <p>，游標停在最後面）
+EDITOR = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Editor</title></head><body>
+<textarea id="plain" style="width:600px;height:60px">see you at the harbor tomorrow</textarea>
+<div id="rich" contenteditable="true" style="width:600px;min-height:80px;border:1px solid #ccc">First line of the note<br>Second line of the note</div>
+<script>
+  document.getElementById("rich").addEventListener("paste", (event) => {
+    event.preventDefault();
+    const editor = event.currentTarget;
+    const lines = event.clipboardData.getData("text/plain").split("\\n");
+    editor.replaceChildren(...lines.map((line) => {
+      const p = document.createElement("p");
+      p.textContent = line;
+      return p;
+    }));
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
 </script>
 </body></html>"""
 
@@ -154,6 +259,112 @@ def text_chapter(paragraphs=14):
     return _chapter_document("Chapter 1", body)
 
 
+SHORT_SENTENCE = "The lamp in the hallway flickered twice before the old house went quiet again that night."
+
+
+def short_chapter(paragraphs=66):
+    """很多短段落的一章（每段約 100 個字、沒有標題），給「隱藏原文」的先翻下一頁用。
+
+    只顯示譯文時一頁放得下的段落比原文多；每段一樣長、譯文都只有一行，每一頁的段落數才會一樣，
+    「下一頁是不是已經翻好」就不受字型影響。第一段不留上外距：換欄的地方外距會被截掉，
+    只有第一頁的開頭留著，第一頁就會比後面每一頁少放一段。
+    """
+    first = ' style="margin-top:0"'
+    body = "".join(
+        f'<p id="p{i}"{first if i == 1 else ""}>'
+        f'<span class="koboSpan" id="kobo.{i}.1">Paragraph {i}. {SHORT_SENTENCE}</span></p>'
+        for i in range(1, paragraphs + 1)
+    )
+    return _chapter_document("Short paragraphs", body)
+def emphasis_chapter(paragraphs=14):
+    """text_chapter 前面再加兩段斜體：整段斜體的引文，以及句子裡用 <i> 標的書名。"""
+    quote = (
+        '<p id="it1" style="font-style:italic"><span class="koboSpan" id="kobo.it1.1">'
+        "Nobody remembered who had written these lines on the wall of the mill.</span></p>"
+    )
+    title = (
+        '<p id="it2"><span class="koboSpan" id="kobo.it2.1">She read the title, '
+        "<i>The Quiet Harbor</i>, twice before opening the book.</span></p>"
+    )
+    heading = "<h2>Chapter 1</h2>"
+    return text_chapter(paragraphs).replace(heading, heading + quote + title, 1)
+
+
+def long_read(paragraphs=40):
+    """比畫面長好幾倍的一般文章：段落之間留空，從頭捲到底要好幾個畫面。"""
+    body = "".join(
+        f'<p id="a{i}">Paragraph {i}. {LONG_SENTENCE}</p>' for i in range(1, paragraphs + 1)
+    )
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Long Read</title>'
+        "<style>p{margin:0 0 60px;line-height:1.6}</style></head><body><h1>Long Read</h1>"
+        f"{body}</body></html>"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 哪些內容要翻、哪些略過（第 13 組後半）
+# ---------------------------------------------------------------------------
+
+# 仿日文維基百科（Vector 2022 外觀）：側欄目錄整塊在 <nav id="mw-panel-toc"> 裡，
+# 標題與資訊框有只有漢字的短詞。由 context.route 回應 https://ja.wikipedia.org/wiki/…，
+# 網址才比對得到各語言維基百科的內建規則
+WIKI_JA = """<!doctype html><html lang="ja" dir="ltr"><head><meta charset="utf-8"><title>港町 - Wikipedia</title></head>
+<body class="skin-vector-2022"><div class="vector-column-start">
+<nav id="mw-panel-toc" role="navigation" aria-label="目次"><div id="vector-toc" class="vector-toc">
+<ul id="mw-panel-toc-list" class="vector-toc-contents">
+<li id="toc0" class="vector-toc-list-item"><a class="vector-toc-link" href="#"><div class="vector-toc-text">冒頭</div></a></li>
+<li id="toc1" class="vector-toc-list-item"><a class="vector-toc-link" href="#approach"><div class="vector-toc-text"><span class="vector-toc-numb">1</span> <span>アプローチ</span></div></a></li>
+<li id="toc2" class="vector-toc-list-item"><a class="vector-toc-link" href="#history"><div class="vector-toc-text"><span class="vector-toc-numb">2</span> <span>歴史</span></div></a></li>
+</ul></div></nav></div>
+<main id="content"><h1 id="firstHeading">港町</h1>
+<div id="mw-content-text"><div class="mw-parser-output">
+<p id="w1">港町は、海に面した小さな町で、古くから漁業と交易で栄えてきた。</p>
+<h2 id="approach">アプローチ</h2>
+<p id="w2">町へは鉄道とバスで行くことができる。</p>
+<h2 id="history">歴史</h2>
+<p id="w3">江戸時代には港として整備され、多くの船が出入りした。</p>
+<h2 id="outline">概要</h2>
+</div></div></main></body></html>"""
+
+# 繁體中文的網頁：短標題、內文都是中文，整頁翻譯不能送出去；只有英文那段要翻
+ZH_TW = """<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8"><title>港口小鎮</title></head><body>
+<h2 id="z1">關於我們</h2>
+<h2 id="z2">最新消息</h2>
+<p id="z3">歡迎來到港口小鎮，這裡有新鮮的海產和美麗的夕陽。</p>
+<p id="z4">The harbor opens at seven every morning.</p>
+</body></html>"""
+
+# 該跳過的與不該跳過的：分隔線、頁碼這類沒有文字的段落；句尾是版本號的日文句子；帶注音的日文
+RUBY_SENTENCE = (
+    "<ruby>漢字<rt>かんじ</rt></ruby>を<ruby>読<rp>(</rp><rt>よ</rt><rp>)</rp></ruby>む練習をした。"
+)
+SKIP_RULES = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Harbor Notes</title></head><body>
+<h1 id="s0">Notes from the Harbor</h1>
+<p id="s1">The boats came back just before the storm reached the bay.</p>
+<p id="s2">* * *</p>
+<p id="s3">— 12 —</p>
+<p id="s4">(1)</p>
+<p id="s5" lang="ja">最新バージョンは3.12</p>
+<p id="s6" lang="ja">{RUBY_SENTENCE}</p>
+<p id="s7">She wrote the name of the ship on the board and left.</p>
+</body></html>"""
+
+# 同一段注音放在 XHTML 文件裡（XML 文件的 tagName 是小寫；語言標在 xml:lang）
+RUBY_XHTML = f"""<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ja" lang="ja"><head><meta charset="utf-8"/><title>第一章</title></head><body>
+<h2 id="x1">第一章</h2>
+<p id="x2">{RUBY_SENTENCE}</p>
+</body></html>"""
+
+# 模擬服務改成原樣回傳時用：短的人名不必再顯示一次，長的段落照舊顯示
+SAME_TEXT = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Names</title></head><body>
+<p id="e1">GitHub</p>
+<p id="e2">Ada Lovelace</p>
+<p id="e3">{LONG_SENTENCE}</p>
+</body></html>"""
+
+
 def paged_shell(chapter_markup, relayout_on_resize=True):
     """照閱讀器的做法排一章：多欄樣式、量頁數、把 .ReadingItem 的寬度定成「頁數 x 頁寬」。
 
@@ -250,6 +461,55 @@ window.reader = {{ pages: 0, page: 0, ready: false, resizeEvents: 0, relayouts: 
 </script></body></html>"""
 
 
+# ---------------------------------------------------------------------------
+# 第 18 組後半：上一頁回來、關掉翻譯後版面復原、原樣保留的內容
+# ---------------------------------------------------------------------------
+
+# 按「上一頁」回來的文章：頁面自己記下這次是不是從往返快取回來（pageshow 的 persisted），
+# 測試才分得出瀏覽器有沒有真的用往返快取
+BACK_ARTICLE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Harbor Diary</title>
+<script>window.addEventListener("pageshow", function (e) {
+  if (e.persisted) document.documentElement.setAttribute("data-restored", "1");
+});</script></head><body>
+<h1 id="b0">Harbor Diary</h1>
+<p id="b1">The ferry left the harbor at seven, carrying mail and a few sleepy passengers.</p>
+<p id="b2">By the time it reached the island, the fog had lifted from the water.</p>
+<p id="b3">A boy on the pier waved at the captain and ran back to the village.</p>
+<p id="b4">In the evening the same ferry brought back baskets of fish and fresh bread.</p>
+<p><a id="next" href="/back-next">Read the next entry</a></p>
+</body></html>"""
+
+BACK_NEXT = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Next Entry</title></head><body>
+<h1>Next Entry</h1><p id="n1">Nothing much happened on the second day.</p>
+</body></html>"""
+
+# 「最多兩行」的標題（樣式表）與固定高度的摘要（行內樣式）：翻譯時 Cocogo 解開，關掉翻譯後要恢復
+CLAMP = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Clamped Cards</title>
+<style>.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:260px}</style>
+</head><body>
+<h2 id="c1" class="clamp">A very long card title about the old lighthouse keeper who kept the lamp burning through every storm of the winter</h2>
+<p id="c2" style="max-height: 40px; overflow: hidden">The summary under the card is cut to a fixed height by the page itself, so only the first lines show.</p>
+</body></html>"""
+
+# 原樣保留的內容：只有一段指令的清單項目、行內與獨立的 KaTeX 公式（照 KaTeX 的輸出縮寫）
+KATEX_X = (
+    '<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML">'
+    "<semantics><mrow><mi>x</mi><mo>=</mo><mn>1</mn></mrow>"
+    '<annotation encoding="application/x-tex">x=1</annotation></semantics></math></span>'
+    '<span class="katex-html" aria-hidden="true"><span class="base"><span class="mord mathnormal">x</span>'
+    '<span class="mrel">=</span></span><span class="base"><span class="mord">1</span></span></span></span>'
+)
+VERBATIM = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Setup Notes</title>
+<style>.katex-display{{display:block;text-align:center}}</style></head><body>
+<h1 id="v0">Setup Notes</h1>
+<ul><li id="v1"><code>npm install --save-dev harbor-tools</code></li>
+<li id="v2">Install the packages before you build the project.</li></ul>
+<p id="v3">Let {KATEX_X} be the starting value of the counter.</p>
+<p id="v4"><span class="katex-display">{KATEX_X}</span></p>
+<p id="v5">The counter grows by one every time a boat arrives.</p>
+</body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -257,8 +517,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/article"):
             body = ARTICLE
+        elif self.path.startswith("/long"):
+            body = long_article()
         elif self.path.startswith("/shadow"):
             body = SHADOW
+        elif self.path.startswith("/road"):
+            body = LONG_ARTICLE
+        elif self.path.startswith("/framed"):
+            body = FRAMED.replace("{port}", str(self.server.server_address[1]))
+        elif self.path.startswith("/editor"):
+            body = EDITOR
+        elif self.path.startswith("/back-next"):
+            body = BACK_NEXT
+        elif self.path.startswith("/back-article"):
+            body = BACK_ARTICLE
+        elif self.path.startswith("/clamp"):
+            body = CLAMP
+        elif self.path.startswith("/verbatim"):
+            body = VERBATIM
         else:
             body = "<p>404</p>"
         body = body.encode()

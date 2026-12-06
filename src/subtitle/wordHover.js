@@ -4,6 +4,9 @@ import { trustedTypesHelper } from "../libs/trustedTypes.js";
 import { BRAND_COLOR } from "../config/brand.js";
 import { publishAddWord } from "../libs/addWordChannel.js";
 import { isTrustedEvent } from "../libs/trustedEvent";
+import { newI18n } from "../config/i18n.js";
+import { DEFAULT_UI_LANG } from "../libs/uiLanguage.js";
+import { escapeHTML } from "../libs/html.js";
 
 /**
  * 动态向网页 document.head 中注入生词 hover 及详情气泡弹窗所需的 CSS 样式
@@ -139,16 +142,26 @@ export function wrapWordsWithSpans(text) {
 
 // 氣泡標題列：單字與關閉鈕。
 // 不能寫行內 onclick：HTML 會先經過 DOMPurify（trustedTypesHelper.createHTML），事件屬性會被拿掉，
-// 關閉鈕的點擊改由 #setTooltipContent 在寫入內容後另外綁定
+// 關閉鈕的點擊與念給螢幕閱讀器聽的名稱改由 #setTooltipContent 在寫入內容後另外補上
 const tooltipHeaderHtml = (word) => `<div class="kiss-word-tooltip-header">
           <span>${word}</span>
           <button type="button" class="kiss-word-tooltip-close">×</button>
         </div>`;
 
 export class WordTooltipController {
-  constructor({ getVideoContainer, getTimestamp }) {
+  // 氣泡裡的文字跟著介面語言（以前寫死英文的 Looking up... 與中文的「例句」）
+  #i18n;
+
+  /**
+   * @param {object} options
+   * @param {Function} [options.getVideoContainer] 取得播放器容器，用來決定氣泡位置
+   * @param {Function} [options.getTimestamp] 取得目前字幕的時間（毫秒），收進生詞本用
+   * @param {string} [options.uiLang] 介面語言；沒給時用預設的繁體中文
+   */
+  constructor({ getVideoContainer, getTimestamp, uiLang } = {}) {
     this.getVideoContainer = getVideoContainer;
     this.getTimestamp = getTimestamp;
+    this.#i18n = newI18n(uiLang || DEFAULT_UI_LANG);
     this.tooltipEl = null;
     this.hoverTimeout = null;
     this.activeWordEl = null;
@@ -231,9 +244,10 @@ export class WordTooltipController {
 
     this.tooltipEl = document.createElement("div");
     this.tooltipEl.className = "kiss-word-tooltip";
-    this.tooltipEl.innerHTML = trustedTypesHelper.createHTML(
-      '<div class="kiss-word-loading">Looking up...</div>'
-    );
+    const loadingEl = document.createElement("div");
+    loadingEl.className = "kiss-word-loading";
+    loadingEl.textContent = this.#i18n("dict_looking_up");
+    this.tooltipEl.appendChild(loadingEl);
 
     const videoContainer = this.getVideoContainer?.();
     if (videoContainer) {
@@ -278,7 +292,7 @@ export class WordTooltipController {
       });
 
       this.#setTooltipContent(`${tooltipHeaderHtml(word)}
-      <div class="kiss-word-definition">Failed to load definition</div>`);
+      <div class="kiss-word-definition">${this.#text("dict_lookup_failed")}</div>`);
     }
   }
 
@@ -349,7 +363,7 @@ export class WordTooltipController {
 
       if (dictResult.sentences && dictResult.sentences.length > 0) {
         content += `<div class="kiss-word-example">
-            <div class="kiss-word-example-title">例句</div>`;
+            <div class="kiss-word-example-title">${this.#text("dict_examples")}</div>`;
         dictResult.sentences.slice(0, 2).forEach((sentence) => {
           content += `<div class="kiss-word-example-sentence">${sentence.eng}</div>
               <div class="kiss-word-example-translation">${sentence.chs}</div>`;
@@ -362,15 +376,24 @@ export class WordTooltipController {
     }
 
     this.#setTooltipContent(`${tooltipHeaderHtml(word)}
-        <div class="kiss-word-definition">No definition found</div>`);
+        <div class="kiss-word-definition">${this.#text("dict_not_found")}</div>`);
+  }
+
+  // 介面文案要拼進 HTML 字串：先跳脫，譯者寫的 < 或 & 才不會被當成標籤（也不會被 DOMPurify 吃掉）
+  #text(key) {
+    return escapeHTML(this.#i18n(key));
   }
 
   // 寫入氣泡內容並綁定關閉鈕；查詢期間氣泡已被關閉（tooltipEl 為 null）時直接略過
   #setTooltipContent(html) {
     if (!this.tooltipEl) return;
     this.tooltipEl.innerHTML = trustedTypesHelper.createHTML(html);
-    this.tooltipEl
-      .querySelector(".kiss-word-tooltip-close")
-      ?.addEventListener("click", () => this.hideWordTooltip());
+    const closeButton = this.tooltipEl.querySelector(
+      ".kiss-word-tooltip-close"
+    );
+    if (!closeButton) return;
+    // 「×」念不出意思：名稱在清洗之後才補上，DOMPurify 的設定怎麼改都不會把它拿掉
+    closeButton.setAttribute("aria-label", this.#i18n("close"));
+    closeButton.addEventListener("click", () => this.hideWordTooltip());
   }
 }

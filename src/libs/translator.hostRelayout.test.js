@@ -174,6 +174,8 @@ describe("Translator notifies the chapter layout watcher", () => {
     mockSchedule.mockClear();
 
     wrapper.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    // 滑鼠真的移動了才開始計時（內容從靜止的滑鼠底下換過去時不算）
+    wrapper.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
     jest.advanceTimersByTime(1000);
     expect(originalShown()).toBe(true);
 

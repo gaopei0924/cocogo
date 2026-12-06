@@ -69,6 +69,15 @@ const isActiveKeylessService = (api, activeApiSlug) =>
   api.apiSlug === activeApiSlug &&
   KEYLESS_TYPES.has(api.apiType);
 
+// 判斷時要對照的內建預設值：內建金鑰、各類服務的預設網址與模型
+const createServiceContext = (defaultApis, activeApiSlug = "") => ({
+  builtinKeys: new Map(
+    defaultApis.filter((api) => api.key).map((api) => [api.apiType, api.key])
+  ),
+  defaultsByType: new Map(defaultApis.map((api) => [api.apiType, api])),
+  activeApiSlug,
+});
+
 // 需要金鑰的服務（OpenAI、Claude、DeepL…）直接沿用翻譯引擎的判斷：引擎不必改用 Google 翻譯就算設定好了，
 // 包括改成自架或代理網址、在自訂標頭或請求 hook 帶驗證資訊；只填分隔符號的金鑰則仍算沒填
 const isConfiguredService = (
@@ -99,16 +108,43 @@ export function hasConfiguredAiService(
   transApis,
   { activeApiSlug = "", defaultApis = DEFAULT_API_LIST } = {}
 ) {
-  const builtinKeys = new Map(
-    defaultApis.filter((api) => api.key).map((api) => [api.apiType, api.key])
-  );
-  const defaultsByType = new Map(defaultApis.map((api) => [api.apiType, api]));
   const enabled = (Array.isArray(transApis) ? transApis : []).filter(
     (api) => api && !api.isDisabled
   );
 
-  const context = { builtinKeys, defaultsByType, activeApiSlug };
+  const context = createServiceContext(defaultApis, activeApiSlug);
   return enabled.some((api) => isConfiguredService(api, context));
+}
+
+/**
+ * 使用者是否替這個服務填了自己的金鑰。只有分隔符號的不算，內建的公開金鑰也不算
+ * （例如 Google 2 預設就帶著一把公開金鑰）。API 設定清單的「已填金鑰」標記用；只回答有沒有，不透露金鑰內容或長度。
+ *
+ * @param {Object|null|undefined} api 翻譯服務設定
+ * @param {Object} [options]
+ * @param {Array<Object>} [options.defaultApis] 內建服務預設值，用來排除內建金鑰
+ * @returns {boolean}
+ */
+export function hasUserApiKey(api, { defaultApis = DEFAULT_API_LIST } = {}) {
+  return (
+    Boolean(api) &&
+    hasUserKey(api, createServiceContext(defaultApis).builtinKeys)
+  );
+}
+
+/**
+ * 單一服務是否已經設定好、可以直接拿來翻譯：判斷與 hasConfiguredAiService 相同，只是不看它是不是使用中。
+ * 不需要金鑰的免費服務（Google、微軟…）沒有東西可設定，一律不算，才不會每選一個都被建議改用。
+ *
+ * @param {Object|null|undefined} api 翻譯服務設定
+ * @param {Object} [options]
+ * @param {Array<Object>} [options.defaultApis] 內建服務預設值
+ * @returns {boolean}
+ */
+export function isConfiguredApi(api, { defaultApis = DEFAULT_API_LIST } = {}) {
+  return (
+    Boolean(api) && isConfiguredService(api, createServiceContext(defaultApis))
+  );
 }
 
 /**

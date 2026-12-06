@@ -45,19 +45,51 @@ export const useAsync = () => {
  * @param {*} arg 传入参数
  */
 export const useAsyncNow = (fn, arg) => {
-  const { execute, ...asyncState } = useAsync();
+  // 結果連同它是哪一次查詢（fn、arg）一起存：換字後不會先拿上一個字的結果渲染一次，
+  // 比較慢回來的舊查詢也蓋不掉新的結果（翻譯框開著連查好幾個字時，標題、收藏、複製都要對得上目前的字）
+  const [result, setResult] = useState({
+    fn: null,
+    arg: undefined,
+    data: null,
+    error: null,
+  });
 
-  // REVIEW: 此处未对竞态条件(Race Condition)进行处理。
-  // 若引用的 fn 或 arg 发生快速变化，前一次执行的 execute 回调在后一次执行之后才返回，
-  // 依然会触发 setData 将旧的/过期的数据覆盖最新的结果。
-  // 建议增加清理标识（如 let ignore = false），在依赖变化时执行清理以忽略过期请求。
   useEffect(() => {
-    if (fn) {
-      execute(fn, arg);
+    if (!fn) {
+      return;
     }
-  }, [execute, fn, arg]);
 
-  return { ...asyncState };
+    let ignore = false;
+    (async () => {
+      try {
+        const data = await fn(arg);
+        if (!ignore) {
+          setResult({ fn, arg, data, error: null });
+        }
+      } catch (err) {
+        if (!ignore) {
+          setResult({
+            fn,
+            arg,
+            data: null,
+            error: err?.message || "An unknown error occurred",
+          });
+        }
+      }
+    })();
+
+    return () => {
+      ignore = true;
+    };
+  }, [fn, arg]);
+
+  if (!fn) {
+    return { data: null, loading: false, error: null };
+  }
+  if (result.fn !== fn || !Object.is(result.arg, arg)) {
+    return { data: null, loading: true, error: null };
+  }
+  return { data: result.data, loading: false, error: result.error };
 };
 
 /**

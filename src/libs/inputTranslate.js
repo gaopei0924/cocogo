@@ -19,6 +19,7 @@ import { isTrustedEvent } from "./trustedEvent";
 import { apiTranslate } from "../apis";
 import { createLoadingSVG } from "./svg";
 import { logger } from "./log";
+import { formatServiceErrorLog, formatServiceErrorText } from "./pageErrorText";
 
 // ==========================================
 // 核心工具函数：DOM 查找与状态判断
@@ -161,6 +162,8 @@ async function smartReplaceText(node, newText) {
   // 步骤 2: 针对富文本编辑器的优先策略 (Clipboard Paste)
   // ------------------------------------------------
   if (isRichEditor) {
+    // 貼上前的內容：貼上有改到內容、卻沒通過下面的檢查時，要先重新全選再換下一招
+    const textBeforePaste = getNodeText(node);
     try {
       logger.debug("Rich Editor detected: Priority Strategy (Clipboard Paste)");
       const dt = new DataTransfer();
@@ -181,6 +184,17 @@ async function smartReplaceText(node, newText) {
     } catch (e) {
       logger.debug("Strategy Paste failed", e);
     }
+
+    // 編輯器收下了貼上、只是把譯文排成別的樣子（例如分段、自動編號）而沒通過檢查時，
+    // 游標已經停在新內容後面，直接 insertText 會在後面再接一份譯文。先重新全選，下一招才是取代。
+    // 內容完全沒變（編輯器不理會合成的貼上）時照舊，選取還在原處；焦點已經不在這個欄位時也不動
+    if (
+      getNodeText(node) !== textBeforePaste &&
+      getDeepActiveElement() === node
+    ) {
+      performSelectAll();
+      await sleep(50);
+    }
   }
 
   // ------------------------------------------------
@@ -197,7 +211,9 @@ async function smartReplaceText(node, newText) {
   }
 
   // === 策略 2: 标准 Input 处理 (React/Vue 兼容) ===
-  if (node.nodeName === "INPUT" || node.nodeName === "TEXTAREA") {
+  // XHTML（XML）文件裡 nodeName 是小寫，比對前先轉成大寫（與 isEditableTarget、getNodeText 一致）
+  const nodeName = node.nodeName?.toUpperCase();
+  if (nodeName === "INPUT" || nodeName === "TEXTAREA") {
     try {
       setNativeValue(node, newText);
       return true;
@@ -209,10 +225,15 @@ async function smartReplaceText(node, newText) {
   return false;
 }
 
+// 把連續的空白（含換行）壓成一個空格
+const collapseWhitespace = (text) => text.replace(/\s+/g, " ").trim();
+
 // 辅助验证函数
+// 空白壓平後再比：編輯器把每一行排成一段時，innerText 段落之間會多出空行，
+// 內容其實就是譯文，卻會被當成沒寫進去，接著又被下一招再插一份
 function checkSuccess(node, targetText) {
-  const currentText = getNodeText(node);
-  return currentText.includes(targetText.trim());
+  const currentText = collapseWhitespace(getNodeText(node));
+  return currentText.includes(collapseWhitespace(targetText));
 }
 
 // ==========================================
@@ -255,6 +276,7 @@ function removeLoading(loadingId) {
 // 輸入框旁的提示（例如選用的服務還沒填金鑰）：同時只顯示一則，幾秒後自動消失
 const INPUT_NOTICE_ID = "kiss-input-notice";
 const INPUT_NOTICE_DURATION = 6000; // 毫秒
+const INPUT_ERROR_NOTICE_DURATION = 10000; // 翻譯失敗的說明比較長，多留幾秒（毫秒）
 const INPUT_NOTICE_GAP = 6; // 與輸入框的距離 (px)
 const INPUT_NOTICE_MARGIN = 8; // 與視窗邊緣至少保留的距離 (px)
 
@@ -336,6 +358,7 @@ function showInputNotice(node, message) {
         color: #fff;
         font-size: 13px;
         line-height: 1.5;
+        white-space: pre-line;
         box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
         z-index: 2147483647;
         pointer-events: none;
@@ -773,7 +796,16 @@ export class InputTranslator {
 
       const newText =
         (isGoogle2 ? fromGoogle2Text(trText || "") : trText)?.trim() || "";
-      if (!newText || isSame) return;
+      if (isSame) {
+        // 原本什麼都沒發生，使用者會以為沒按到快速鍵
+        this.#noticeIfStillWaiting(
+          node,
+          newI18n(this.#config.uiLang)("input_trans_same_lang"),
+          { rawText }
+        );
+        return;
+      }
+      if (!newText) return;
 
       // AI 翻譯可能要好幾秒。寫回譯文會先 focus() 原輸入框再整段取代，所以等待期間：
       // 使用者已經換到別的欄位，就不要把游標搶回來；還在原欄位但又打了字，就不要蓋掉新打的內容。
@@ -795,9 +827,31 @@ export class InputTranslator {
       const success = await smartReplaceText(node, newText);
       if (!success) {
         logger.warn("Text replacement failed after all strategies.");
+        // 只在欄位還是原文、也就是什麼都沒寫進去時說明。編輯器收下譯文卻改了樣子
+        // （彎引號、自動連結、表情符號代碼）時檢查也會失敗，但譯文其實就在框裡，說寫不進去反而誤導
+        this.#noticeIfStillWaiting(
+          node,
+          newI18n(this.#config.uiLang)("input_trans_write_failed"),
+          { rawText }
+        );
       }
     } catch (err) {
-      logger.error("Translate input error:", err);
+      // 使用者取消（關掉分頁、換頁）不必說明
+      if (err?.name === "AbortError") return;
+      logger.error(
+        "Translate input error:",
+        formatServiceErrorLog(err, { apiSetting })
+      );
+      // 🔒 提示放在網頁 DOM 裡：只放狀態碼、一句白話說明與服務商的簡短訊息，網址與金鑰都拿掉
+      //    （與劃詞翻譯框、網頁上的重試圖示同一套處理，見 libs/pageErrorText.js）
+      this.#noticeIfStillWaiting(
+        node,
+        formatServiceErrorText(err || new Error(), {
+          uiLang: this.#config.uiLang,
+          apiSetting,
+        }),
+        { rawText, duration: INPUT_ERROR_NOTICE_DURATION }
+      );
     } finally {
       removeLoading(loadingId);
       // 恢复显示按钮
@@ -836,13 +890,21 @@ export class InputTranslator {
   }
 
   // 顯示輸入框旁的提示，幾秒後自動消失；新的提示會取代舊的
-  #showNotice(node, message) {
+  #showNotice(node, message, duration = INPUT_NOTICE_DURATION) {
     this.#hideNotice();
     showInputNotice(node, message);
     this.#noticeTimer = setTimeout(() => {
       this.#noticeTimer = null;
       removeInputNotice();
-    }, INPUT_NOTICE_DURATION);
+    }, duration);
+  }
+
+  // 翻譯沒寫回時的說明：使用者還在這個欄位、也沒有接著打字才顯示；
+  // 已經換到別處、又打了字（或欄位被移除）就不打擾。沒給 rawText 時不比對內容
+  #noticeIfStillWaiting(node, message, { rawText, duration } = {}) {
+    if (!node.isConnected || getDeepActiveElement() !== node) return;
+    if (rawText !== undefined && getNodeText(node) !== rawText) return;
+    this.#showNotice(node, message, duration);
   }
 
   #hideNotice() {
@@ -874,5 +936,17 @@ export class InputTranslator {
         : DEFAULT_INPUT_SHORTCUT;
 
     if (wasEnabled) this.enable();
+  }
+
+  /**
+   * 設定頁改了翻譯服務（金鑰、模型）或提示詞：之後按快速鍵翻譯輸入框就用新的設定
+   * （見 TranslatorManager 的設定監看）。和 updateConfig 不同，不重新註冊快速鍵、不收起按鈕，
+   * 也不碰開關；輸入框翻譯仍然一律不改用 Google。
+   * @param {{transApis?: Array<Object>, prompts?: Array<Object>, subtitleSetting?: Object}} apiSetting
+   */
+  updateApiSetting({ transApis, prompts, subtitleSetting } = {}) {
+    if (Array.isArray(transApis)) this.#config.transApis = transApis;
+    if (Array.isArray(prompts)) this.#config.prompts = prompts;
+    if (subtitleSetting) this.#config.subtitleSetting = subtitleSetting;
   }
 }

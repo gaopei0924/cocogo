@@ -70,6 +70,12 @@ jest.mock("./libs/frameHref", () => ({
   resolveFrameHref: jest.fn(),
 }));
 
+// 擴充功能是否已失效由各測試決定（jsdom 沒有擴充功能的 runtime）
+jest.mock("./libs/extContext", () => ({
+  installContextLostFilter: jest.fn(),
+  isContextInvalidatedError: jest.fn(),
+}));
+
 const {
   getSettingWithDefault,
   getFabWithDefault,
@@ -83,6 +89,10 @@ const { resolveFrameHref } = require("./libs/frameHref");
 const { isInBlacklist } = require("./libs/blacklist");
 const { runSubtitle } = require("./subtitle/subtitle");
 const { injectInlineJs } = require("./libs/injector");
+const {
+  installContextLostFilter,
+  isContextInvalidatedError,
+} = require("./libs/extContext");
 const TranslatorManager = require("./libs/translatorManager").default;
 const { run } = require("./common");
 
@@ -383,6 +393,178 @@ describe("common iframe startup", () => {
 
       expect(queryTopFrameState).not.toHaveBeenCalled();
       expect(managerRule().transOpen).toBe("false");
+    });
+  });
+
+  // 讀者在頂層改過的規則欄位（Popup 換了翻譯服務、樣式等）新章節也沿用；
+  // 翻譯服務要這個 frame 讀到的設定裡有才沿用，否則翻譯器會退回預設的 Google 翻譯
+  describe("iframe 沿用頂層改過的規則欄位", () => {
+    const managerRule = () => TranslatorManager.mock.calls[0][0].rule;
+
+    beforeEach(() => {
+      mockIsIframe = true;
+      document.body.innerHTML = "<p>Chapter 2</p>";
+      matchRule.mockResolvedValue({
+        transOpen: "false",
+        apiSlug: "OpenAI",
+        textStyle: "none",
+        highlightWords: "-",
+      });
+      getSettingWithDefault.mockResolvedValue({
+        blacklist: "",
+        tranboxSetting: { blacklist: "", transOpen: true },
+        inputRule: { blacklist: "", transOpen: true },
+        mouseHoverSetting: { blacklist: "", useMouseHover: true },
+        logLevel: 1,
+        transApis: [{ apiSlug: "OpenAI" }, { apiSlug: "DeepSeek" }],
+      });
+    });
+
+    test("新的章節用頂層換過的翻譯服務與樣式", async () => {
+      queryTopFrameState.mockResolvedValue({
+        transOpen: "true",
+        patch: { apiSlug: "DeepSeek", textStyle: "dash_box" },
+      });
+
+      await run();
+
+      expect(managerRule()).toEqual(
+        expect.objectContaining({
+          transOpen: "true",
+          apiSlug: "DeepSeek",
+          textStyle: "dash_box",
+        })
+      );
+    });
+
+    test("這個 frame 的設定裡沒有的翻譯服務不沿用，樣式照樣沿用", async () => {
+      queryTopFrameState.mockResolvedValue({
+        transOpen: "true",
+        patch: { apiSlug: "NotConfigured", textStyle: "dash_box" },
+      });
+
+      await run();
+
+      expect(managerRule().apiSlug).toBe("OpenAI");
+      expect(managerRule().textStyle).toBe("dash_box");
+    });
+  });
+
+  // 子 frame 問頂層最多等 1 秒；背景程式剛被喚醒時答案常常晚到，晚到的答案也要套用
+  describe("頂層狀態逾時之後才到", () => {
+    const managerRule = () => TranslatorManager.mock.calls[0][0].rule;
+    const lateHandler = () => queryTopFrameState.mock.calls[0][1]?.onLate;
+
+    beforeEach(() => {
+      mockIsIframe = true;
+      document.body.innerHTML = "<p>Chapter 2</p>";
+      matchRule.mockResolvedValue({ transOpen: "false", highlightWords: "-" });
+    });
+
+    test("管理器建立前就到了：和準時收到一樣，直接寫進規則", async () => {
+      queryTopFrameState.mockImplementation((_timeout, { onLate }) => {
+        onLate({ transOpen: "true", transOnly: "true" });
+        return Promise.resolve(null);
+      });
+
+      await run();
+
+      expect(managerRule().transOpen).toBe("true");
+      expect(managerRule().transOnly).toBe("true");
+    });
+
+    test("管理器啟動之後才到：交給管理器補上", async () => {
+      const applyLateTopFrameState = jest.fn();
+      TranslatorManager.mockImplementation(() => ({
+        start: mockTranslatorManagerStart,
+        applyLateTopFrameState,
+      }));
+      queryTopFrameState.mockResolvedValue(null);
+
+      await run();
+      expect(managerRule().transOpen).toBe("false");
+
+      lateHandler()({ transOpen: "true" });
+      expect(applyLateTopFrameState).toHaveBeenCalledWith({
+        transOpen: "true",
+      });
+    });
+
+    test("頂層 frame 不詢問，也就沒有晚到的答案", async () => {
+      mockIsIframe = false;
+
+      await run();
+
+      expect(queryTopFrameState).not.toHaveBeenCalled();
+    });
+  });
+
+  // 擴充功能剛好在啟動途中被更新或重新載入：重新整理分頁就好，不是要回報的錯誤
+  describe("啟動時的錯誤", () => {
+    let consoleError;
+
+    beforeEach(() => {
+      consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      consoleError.mockRestore();
+    });
+
+    const banner = () => document.getElementById("cocogo-message");
+
+    test("擴充功能模式最先裝好失效錯誤的攔截，油猴模式不裝", async () => {
+      await run();
+      expect(installContextLostFilter).toHaveBeenCalledTimes(1);
+      expect(installContextLostFilter.mock.invocationCallOrder[0]).toBeLessThan(
+        getSettingWithDefault.mock.invocationCallOrder[0]
+      );
+
+      jest.clearAllMocks();
+      globalThis.GM = { info: {} };
+      try {
+        await run(true);
+      } finally {
+        delete globalThis.GM;
+      }
+      expect(installContextLostFilter).not.toHaveBeenCalled();
+    });
+
+    test("執行環境失效造成的錯誤：不印 console.error，也不顯示紅色橫幅", async () => {
+      const err = new Error("Extension context invalidated.");
+      getSettingWithDefault.mockRejectedValue(err);
+      isContextInvalidatedError.mockImplementation((error) => error === err);
+
+      await run();
+
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(banner()).toBeNull();
+      expect(TranslatorManager).not.toHaveBeenCalled();
+    });
+
+    test("其他錯誤在頂層頁面照舊記錄並顯示橫幅", async () => {
+      jest.useFakeTimers();
+      getSettingWithDefault.mockRejectedValue(new Error("boom"));
+
+      await run();
+
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(banner()).not.toBeNull();
+      expect(banner().textContent).toContain("boom");
+      jest.runOnlyPendingTimers();
+      jest.useRealTimers();
+    });
+
+    // Kobo 的章節 iframe 多一個元素就可能多量一頁；每個 iframe 各畫一條也沒有意義
+    test("子 frame 的錯誤只記錄，不在 iframe 裡畫橫幅", async () => {
+      mockIsIframe = true;
+      document.body.innerHTML = "<p>Chapter 2</p>";
+      matchRule.mockRejectedValue(new Error("boom"));
+
+      await run();
+
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(banner()).toBeNull();
     });
   });
 

@@ -1,12 +1,17 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import PopupCont from "./PopupCont";
-import { sendBgMsg, getCurTab } from "../../libs/msg";
+import { sendBgMsg, sendTabMsg, getCurTab } from "../../libs/msg";
 import { tryClearCaches } from "../../libs/cache";
-import { saveRule } from "../../libs/rules";
+import { getSiteRuleState, saveRule } from "../../libs/rules";
 import { kissLog } from "../../libs/log";
+import { reportContextLost } from "../../libs/extContext";
 import {
   MSG_SAVE_RULE,
+  MSG_TRANS_PUTRULE,
+  MSG_TRANS_TOGGLE,
+  OPT_TRANS_DEEPL,
+  OPT_TRANS_GOOGLE_2,
   OPT_TRANS_OPENAI,
   THIRD_PARTY_CONSENT_DENIED,
   THIRD_PARTY_CONSENT_GRANTED,
@@ -20,11 +25,19 @@ const MOCK_TEXTS = {
   lang_auto_detect: "自動偵測",
   popup_rule_saved: "已儲存本站規則：{0}",
   popup_rule_save_failed: "本站規則儲存失敗，請稍後再試。",
+  popup_rule_disabled_exists: "{0} 已經有一條停用的規則。",
   popup_blacklist_added: "已加入黑名單：{0}",
   popup_blacklist_removed_one: "已移出黑名單：{0}",
+  popup_blacklist_save_failed: "黑名單沒有改成：{0}。",
   key_fallback_service: "Google 翻譯（{name} 尚未設定金鑰）",
   key_missing_service: "{name} 尚未設定金鑰，不會送出翻譯",
   key_missing_fix: "填入金鑰",
+  site_auto_translate: "一律翻譯這個網站",
+  site_auto_translate_hint: "每次打開 {0} 都會自動翻譯",
+  popup_site_auto_on: "之後打開 {0} 都會自動翻譯",
+  popup_site_auto_off: "已取消自動翻譯：{0}",
+  popup_api_no_key_group: "還沒填金鑰",
+  popup_api_no_key_tag: "未填金鑰",
 };
 
 jest.mock("../../libs/msg", () => ({
@@ -68,13 +81,37 @@ jest.mock("../../libs/cache", () => ({
   tryClearCaches: jest.fn(() => Promise.resolve(true)),
 }));
 
+// rules.js 連帶載入儲存與擴充功能 API，這裡只留 PopupCont 用到的；
+// SITE_RULE_KEYS 照抄 rules.js（pickSiteRuleValues 的測試在 libs/rules.test.js）
 jest.mock("../../libs/rules", () => ({
+  SITE_RULE_KEYS: [
+    "apiSlug",
+    "fromLang",
+    "toLang",
+    "textStyle",
+    "transOpen",
+    "transOnly",
+    "transOnlyRevert",
+    "autoScan",
+    "scanAll",
+    "hasRichText",
+  ],
+  // 與 libs/rules.js 相同的字串（requireActual 會載入 webextension-polyfill，所以寫死）
+  SAVE_RULE_DISABLED_ERROR:
+    "save rule: a disabled rule with this pattern exists",
   saveRule: jest.fn(),
+  getSiteRuleState: jest.fn(),
 }));
 
 jest.mock("../../libs/log", () => ({
   ...jest.requireActual("../../libs/log"),
   kissLog: jest.fn(),
+}));
+
+// 寫不進儲存時請管理器提示重新整理（真正的 reportContextLost 會先確認擴充功能真的失效了）
+jest.mock("../../libs/extContext", () => ({
+  ...jest.requireActual("../../libs/extContext"),
+  reportContextLost: jest.fn(),
 }));
 
 async function flush() {
@@ -146,6 +183,7 @@ describe("PopupCont", () => {
     getCurTab.mockResolvedValue({ id: 1, url: "https://example.com/a" });
     saveRule.mockReset();
     saveRule.mockResolvedValue(undefined);
+    getSiteRuleState.mockResolvedValue({ transOpen: false, pattern: "" });
   });
 
   test("labels the main switch with the real shortcut in full-width brackets", async () => {
@@ -262,7 +300,8 @@ describe("PopupCont", () => {
   test("reports the blacklist addition as a past-tense result with a full-width colon", async () => {
     const view = await render();
 
-    act(() => view.button("add_to_blacklist").click());
+    await act(async () => view.button("add_to_blacklist").click());
+    await flush();
 
     expect(view.container.textContent).toContain("已加入黑名單：example.com");
     expect(view.container.textContent).not.toContain("add_to_blacklist: ");
@@ -273,12 +312,59 @@ describe("PopupCont", () => {
     mockContextSetting = { uiLang: "zh_TW", blacklist: "example.com" };
     const view = await render();
 
-    act(() => view.button("remove_from_blacklist").click());
+    await act(async () => view.button("remove_from_blacklist").click());
+    await flush();
 
     expect(view.container.textContent).toContain("已移出黑名單：example.com");
     expect(view.container.textContent).not.toContain("remove_from_blacklist: ");
     view.unmount();
   });
+
+  // 網頁內的面板在 Cocogo 更新後的舊分頁裡：讀寫儲存都失敗，updateSetting 回 false、更新函式沒跑
+  test.each([
+    ["add_to_blacklist", "", "已加入黑名單：example.com"],
+    ["remove_from_blacklist", "example.com", "已移出黑名單：example.com"],
+  ])(
+    "%s: a failed write shows an error instead of the result and asks for the reload hint",
+    async (buttonText, blacklist, successText) => {
+      mockContextSetting = { uiLang: "zh_TW", blacklist };
+      mockUpdateSetting.mockResolvedValue(false);
+      const view = await render();
+
+      await act(async () => view.button(buttonText).click());
+      await flush();
+
+      expect(view.container.textContent).not.toContain(successText);
+      expect(view.container.textContent).toContain(
+        "黑名單沒有改成：example.com。"
+      );
+      expect(reportContextLost).toHaveBeenCalledWith({ inUse: true });
+      view.unmount();
+    }
+  );
+
+  // 別的分頁剛改好：儲存裡本來就是使用者要的樣子，沒有寫入（false）也算成功
+  test.each([
+    ["add_to_blacklist", "", "example.com", "已加入黑名單：example.com"],
+    ["remove_from_blacklist", "example.com", "", "已移出黑名單：example.com"],
+  ])(
+    "%s: nothing to write because storage already matches still reports success",
+    async (buttonText, shown, stored, successText) => {
+      mockContextSetting = { uiLang: "zh_TW", blacklist: shown };
+      mockUpdateSetting.mockImplementation(async (updater) => {
+        updater({ blacklist: stored });
+        return false;
+      });
+      const view = await render();
+
+      await act(async () => view.button(buttonText).click());
+      await flush();
+
+      expect(view.container.textContent).toContain(successText);
+      expect(reportContextLost).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  );
 
   test("shows the saved message only after the rule has really been saved", async () => {
     let finishSave;
@@ -324,6 +410,25 @@ describe("PopupCont", () => {
     expect(view.query(".MuiAlert-filledError")).not.toBe(null);
     // 錯誤細節仍然留在記錄裡，方便查原因
     expect(kissLog).toHaveBeenCalledWith("save rule", expect.any(Error));
+    view.unmount();
+  });
+
+  test("a disabled rule for this site is named instead of a generic failure", async () => {
+    saveRule.mockRejectedValue(
+      new Error("save rule: a disabled rule with this pattern exists")
+    );
+    const view = await render();
+
+    await act(async () => {
+      view.button("save_rule").click();
+    });
+    await flush();
+
+    expect(view.container.textContent).toContain(
+      "example.com 已經有一條停用的規則。"
+    );
+    expect(view.container.textContent).not.toContain("本站規則儲存失敗");
+    expect(view.query(".MuiAlert-filledError")).not.toBe(null);
     view.unmount();
   });
 
@@ -527,10 +632,16 @@ describe("PopupCont service without an API key", () => {
     view.unmount();
   });
 
+  // 服務不在清單時沒有金鑰提示，但選單會指到「已刪除或不存在的服務」的說明
+  // （見 PopupCont.staleService.test.js），所以那一列的 aria-describedby 是有的
   test.each([
-    ["the service has a key", { transApis: [openai({ key: "sk-test" })] }],
-    ["the rule's service is not in the list", { transApis: [] }],
-  ])("shows nothing extra when %s", async (_, setting) => {
+    [
+      "the service has a key",
+      { transApis: [openai({ key: "sk-test" })] },
+      false,
+    ],
+    ["the rule's service is not in the list", { transApis: [] }, true],
+  ])("shows nothing extra when %s", async (_, setting, hasStaleNote) => {
     const view = await renderWith({
       thirdPartyConsent: THIRD_PARTY_CONSENT_GRANTED,
       ...setting,
@@ -538,7 +649,7 @@ describe("PopupCont service without an API key", () => {
 
     expect(view.container.textContent).not.toContain("尚未設定金鑰");
     const combobox = serviceField(view).querySelector('[role="combobox"]');
-    expect(combobox.hasAttribute("aria-describedby")).toBe(false);
+    expect(combobox.hasAttribute("aria-describedby")).toBe(hasStaleNote);
     view.unmount();
   });
 
@@ -596,6 +707,417 @@ describe("PopupCont language selects", () => {
           (option) => option.textContent === "繁體中文 - Traditional Chinese"
         )
     ).toBe(true);
+    view.unmount();
+  });
+});
+
+// 「儲存本站規則」只送面板改得到的欄位；網址與沿用值由 saveRule（網頁面板是背景頁）自己算
+describe("PopupCont save rule payload", () => {
+  const FULL_RULE = {
+    transOpen: "true",
+    apiSlug: "openai",
+    fromLang: "auto",
+    toLang: "zh-TW",
+    textStyle: "reading",
+    transOnly: "true",
+    autoScan: "false",
+    scanAll: "false",
+    hasRichText: "true",
+    isPlainText: true,
+    // 分頁裡合併好的規則還帶著這些，不能存進個人規則
+    selector: "p, li",
+    ignoreSelector: "pre, #root",
+    injectCss: "body { color: red }",
+    terms: "a=b",
+    pattern: "https://readnow.kobo.com/",
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockContextSetting = { uiLang: "zh_TW", blacklist: "" };
+    sendBgMsg.mockResolvedValue([]);
+    getCurTab.mockResolvedValue({ id: 1, url: "https://example.com/a" });
+    saveRule.mockResolvedValue({ pattern: "example.com", removed: false });
+    getSiteRuleState.mockResolvedValue({ transOpen: false, pattern: "" });
+  });
+
+  test("the Popup sends the page url and only the fields the panel can change", async () => {
+    const view = await render({ rule: FULL_RULE });
+
+    await act(async () => {
+      view.button("save_rule").click();
+    });
+    await flush();
+
+    expect(saveRule).toHaveBeenCalledTimes(1);
+    const [args] = saveRule.mock.calls[0];
+    expect(args).toEqual({
+      href: "https://example.com/a",
+      pattern: "example.com",
+      inPlace: false,
+      values: {
+        transOpen: "true",
+        apiSlug: "openai",
+        fromLang: "auto",
+        toLang: "zh-TW",
+        textStyle: "reading",
+        transOnly: "true",
+        autoScan: "false",
+        scanAll: "false",
+        hasRichText: "true",
+      },
+    });
+    view.unmount();
+  });
+
+  test("the in-page panel lets the background read the page url itself", async () => {
+    const view = await render({ rule: FULL_RULE, isContent: true });
+    sendBgMsg.mockClear();
+
+    await act(async () => {
+      view.button("save_rule").click();
+    });
+    await flush();
+
+    const call = sendBgMsg.mock.calls.find(
+      ([action]) => action === MSG_SAVE_RULE
+    );
+    expect(call[1]).not.toHaveProperty("href");
+    expect(call[1].values).not.toHaveProperty("selector");
+    expect(call[1].values).not.toHaveProperty("injectCss");
+    expect(call[1].values).not.toHaveProperty("isPlainText");
+    expect(call[1].inPlace).toBe(false);
+    expect(saveRule).not.toHaveBeenCalled();
+    view.unmount();
+  });
+});
+
+// 「一律翻譯這個網站」：開關顯示儲存裡的狀態，只改 transOpen，打開時順便開始翻譯這一頁
+describe("PopupCont always translate this site", () => {
+  const siteAutoInput = (view) => view.query('input[name="siteAuto"]');
+
+  const renderSiteAuto = async (props = {}) => {
+    const view = await render(props);
+    await flush();
+    return view;
+  };
+
+  const toggleSiteAuto = async (view) => {
+    await act(async () => {
+      siteAutoInput(view).click();
+    });
+    await flush();
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockContextSetting = { uiLang: "zh_TW", blacklist: "" };
+    sendBgMsg.mockResolvedValue([]);
+    getCurTab.mockResolvedValue({ id: 1, url: "https://example.com/a" });
+    saveRule.mockResolvedValue({ pattern: "example.com", removed: false });
+    getSiteRuleState.mockResolvedValue({ transOpen: false, pattern: "" });
+  });
+
+  test("shows the stored state and names the rule it would change", async () => {
+    getSiteRuleState.mockResolvedValue({
+      transOpen: true,
+      pattern: "*.example.com",
+    });
+    const view = await renderSiteAuto();
+
+    expect(getSiteRuleState).toHaveBeenCalledWith("https://example.com/a");
+    const input = siteAutoInput(view);
+    expect(input.checked).toBe(true);
+    expect(input.disabled).toBe(false);
+    expect(input.closest("label").textContent).toBe("一律翻譯這個網站");
+    const hint = view.query(`[id="${input.getAttribute("aria-describedby")}"]`);
+    expect(hint.textContent).toBe("每次打開 *.example.com 都會自動翻譯");
+    // 上面的「翻譯」開關（第一個開關）仍然只看這個分頁現在有沒有在翻譯
+    const [mainSwitch] = view.queryAll('input[type="checkbox"]');
+    expect(mainSwitch).not.toBe(input);
+    expect(mainSwitch.checked).toBe(false);
+    view.unmount();
+  });
+
+  test("turning it on saves only transOpen and starts translating this page", async () => {
+    const setRule = jest.fn();
+    const view = await renderSiteAuto({ setRule });
+    getSiteRuleState.mockResolvedValue({
+      transOpen: true,
+      pattern: "example.com",
+    });
+
+    await toggleSiteAuto(view);
+
+    expect(saveRule).toHaveBeenCalledWith({
+      href: "https://example.com/a",
+      pattern: "example.com",
+      values: { transOpen: "true" },
+      inPlace: true,
+    });
+    expect(sendTabMsg).toHaveBeenCalledTimes(1);
+    expect(sendTabMsg).toHaveBeenCalledWith(MSG_TRANS_TOGGLE);
+    expect(setRule).toHaveBeenCalled();
+    expect(siteAutoInput(view).checked).toBe(true);
+    expect(view.container.textContent).toContain(
+      "之後打開 example.com 都會自動翻譯"
+    );
+    view.unmount();
+  });
+
+  test("does not flip translation off when the page is already translating", async () => {
+    const view = await renderSiteAuto({
+      rule: {
+        transOpen: "true",
+        textStyle: "",
+        apiSlug: "",
+        fromLang: "auto",
+        toLang: "zh-TW",
+      },
+    });
+
+    await toggleSiteAuto(view);
+
+    expect(saveRule).toHaveBeenCalledTimes(1);
+    expect(sendTabMsg).not.toHaveBeenCalledWith(MSG_TRANS_TOGGLE);
+    view.unmount();
+  });
+
+  test("turning it off saves false and leaves the current page alone", async () => {
+    getSiteRuleState.mockResolvedValue({
+      transOpen: true,
+      pattern: "*.example.com",
+    });
+    saveRule.mockResolvedValue({ pattern: "*.example.com", removed: false });
+    const view = await renderSiteAuto();
+    getSiteRuleState.mockResolvedValue({ transOpen: false, pattern: "" });
+
+    await toggleSiteAuto(view);
+
+    expect(saveRule).toHaveBeenCalledWith(
+      expect.objectContaining({ values: { transOpen: "false" }, inPlace: true })
+    );
+    expect(sendTabMsg).not.toHaveBeenCalled();
+    expect(siteAutoInput(view).checked).toBe(false);
+    expect(view.container.textContent).toContain(
+      "已取消自動翻譯：*.example.com"
+    );
+    view.unmount();
+  });
+
+  test("the in-page panel saves through the background and starts translating itself", async () => {
+    const processActions = jest.fn();
+    const view = await renderSiteAuto({ isContent: true, processActions });
+    sendBgMsg.mockClear();
+    sendBgMsg.mockImplementation(async (action) =>
+      action === MSG_SAVE_RULE ? { pattern: "localhost", removed: false } : []
+    );
+
+    await toggleSiteAuto(view);
+
+    expect(sendBgMsg).toHaveBeenCalledWith(MSG_SAVE_RULE, {
+      pattern: "localhost",
+      values: { transOpen: "true" },
+      inPlace: true,
+    });
+    expect(saveRule).not.toHaveBeenCalled();
+    expect(processActions).toHaveBeenCalledWith({ action: MSG_TRANS_TOGGLE });
+    view.unmount();
+  });
+
+  test("a failed save says so and does not start translating", async () => {
+    saveRule.mockRejectedValue(new Error("storage quota"));
+    const view = await renderSiteAuto();
+
+    await toggleSiteAuto(view);
+
+    expect(view.container.textContent).toContain(
+      "本站規則儲存失敗，請稍後再試。"
+    );
+    expect(sendTabMsg).not.toHaveBeenCalled();
+    expect(siteAutoInput(view).checked).toBe(false);
+    expect(kissLog).toHaveBeenCalledWith(
+      "save site auto translate",
+      expect.any(Error)
+    );
+    view.unmount();
+  });
+
+  test("in the in-page panel, a disabled rule reported by the background is named and nothing starts", async () => {
+    const processActions = jest.fn();
+    sendBgMsg.mockImplementation(async (action) => {
+      if (action === MSG_SAVE_RULE) {
+        throw new Error("save rule: a disabled rule with this pattern exists");
+      }
+      return [];
+    });
+    const view = await renderSiteAuto({ isContent: true, processActions });
+
+    await toggleSiteAuto(view);
+
+    // 網頁面板用的是頁面自己的網址（測試環境是 localhost）
+    expect(view.container.textContent).toContain(
+      "localhost 已經有一條停用的規則。"
+    );
+    expect(processActions).not.toHaveBeenCalled();
+    expect(siteAutoInput(view).checked).toBe(false);
+    view.unmount();
+  });
+
+  test("stays disabled until the stored state is known", async () => {
+    getSiteRuleState.mockReturnValue(new Promise(() => {}));
+    const view = await renderSiteAuto();
+
+    expect(siteAutoInput(view).disabled).toBe(true);
+    view.unmount();
+  });
+
+  test("is disabled on a page that has no site to save", async () => {
+    getCurTab.mockResolvedValue({ id: 1, url: "chrome://newtab/" });
+    const view = await renderSiteAuto();
+
+    expect(siteAutoInput(view).disabled).toBe(true);
+    expect(getSiteRuleState).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  test("a failed read leaves the switch usable and off", async () => {
+    getSiteRuleState.mockRejectedValue(new Error("storage broken"));
+    const view = await renderSiteAuto();
+
+    expect(siteAutoInput(view).checked).toBe(false);
+    expect(siteAutoInput(view).disabled).toBe(false);
+    expect(kissLog).toHaveBeenCalledWith("read site rule", expect.any(Error));
+    view.unmount();
+  });
+});
+
+// 翻譯服務選單：可以直接用的排前面，還沒填金鑰的排在小標題下面並標出來
+describe("PopupCont service menu", () => {
+  const api = (apiSlug, apiName, apiType, update = {}) => ({
+    apiSlug,
+    apiName,
+    apiType,
+    key: "",
+    url: "",
+    ...update,
+  });
+  const TRANS_APIS = [
+    api("openai", "OpenAI", OPT_TRANS_OPENAI, { sortOrder: 0 }),
+    api("google2", "Google", OPT_TRANS_GOOGLE_2, { sortOrder: 1 }),
+    api("deepl", "DeepL", OPT_TRANS_DEEPL, { key: "k", sortOrder: 2 }),
+    // 改過網址（自架或代理）就不算缺金鑰，與翻譯時的判斷相同
+    api("proxy", "Proxy GPT", OPT_TRANS_OPENAI, {
+      url: "https://proxy.example/v1/chat/completions",
+      sortOrder: 3,
+    }),
+    api("openai2", "OpenAI 2", OPT_TRANS_OPENAI, { sortOrder: 4 }),
+    api("off", "Disabled", OPT_TRANS_GOOGLE_2, { isDisabled: true }),
+  ];
+
+  const renderMenu = (transApis = TRANS_APIS) =>
+    render({
+      rule: {
+        transOpen: "false",
+        textStyle: "",
+        apiSlug: "openai",
+        fromLang: "auto",
+        toLang: "zh-TW",
+      },
+      setting: { transApis, thirdPartyConsent: THIRD_PARTY_CONSENT_GRANTED },
+    });
+
+  const shownValue = (view) =>
+    view
+      .query('input[name="apiSlug"]')
+      .closest(".MuiInputBase-root")
+      .querySelector('[role="combobox"]').textContent;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockContextSetting = { uiLang: "zh_TW", blacklist: "" };
+    sendBgMsg.mockResolvedValue([]);
+    getCurTab.mockResolvedValue({ id: 1, url: "https://example.com/a" });
+    getSiteRuleState.mockResolvedValue({ transOpen: false, pattern: "" });
+  });
+
+  test("lists ready services first and marks the ones without a key", async () => {
+    const view = await renderMenu();
+    await view.openSelect("apiSlug");
+
+    const listbox = view.query('[role="listbox"]');
+    const rows = [...listbox.children].map((li) => [
+      li.getAttribute("role"),
+      li.textContent,
+    ]);
+    expect(rows).toEqual([
+      ["option", "Google"],
+      ["option", "DeepL"],
+      ["option", "Proxy GPT"],
+      ["presentation", "還沒填金鑰"],
+      ["option", "OpenAI 未填金鑰"],
+      ["option", "OpenAI 2 未填金鑰"],
+    ]);
+    view.unmount();
+  });
+
+  test("the closed field still shows just the service name", async () => {
+    const view = await renderMenu();
+
+    expect(shownValue(view)).toBe("OpenAI");
+    view.unmount();
+  });
+
+  test("the group header is not an option and clicking it changes nothing", async () => {
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const view = await renderMenu();
+    await view.openSelect("apiSlug");
+    const header = [...view.queryAll('[role="listbox"] > li')].find(
+      (li) => li.textContent === "還沒填金鑰"
+    );
+
+    expect(header.hasAttribute("aria-selected")).toBe(false);
+    expect(header.hasAttribute("tabindex")).toBe(false);
+    expect(header.hasAttribute("selected")).toBe(false);
+    await act(async () => {
+      header.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(sendTabMsg).not.toHaveBeenCalled();
+    expect(view.query('[role="listbox"]')).not.toBe(null);
+    // 小標題沒有被塞進 selected 之類的屬性（React 會對寫到 DOM 的非字串屬性報錯）
+    expect(
+      errorSpy.mock.calls.filter(([msg]) => String(msg).includes("non-boolean"))
+    ).toEqual([]);
+    errorSpy.mockRestore();
+    view.unmount();
+  });
+
+  test("a service without a key can still be chosen", async () => {
+    const view = await renderMenu();
+    await view.openSelect("apiSlug");
+
+    await act(async () => {
+      view
+        .query('[role="option"][data-value="openai2"]')
+        .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(sendTabMsg).toHaveBeenCalledWith(MSG_TRANS_PUTRULE, {
+      apiSlug: "openai2",
+    });
+    view.unmount();
+  });
+
+  test("no header when every service lacks a key", async () => {
+    const view = await renderMenu([
+      api("openai", "OpenAI", OPT_TRANS_OPENAI),
+      api("openai2", "OpenAI 2", OPT_TRANS_OPENAI),
+    ]);
+    await view.openSelect("apiSlug");
+
+    expect(view.container.textContent).not.toContain("還沒填金鑰");
+    expect(view.queryAll('[role="option"]')).toHaveLength(2);
     view.unmount();
   });
 });

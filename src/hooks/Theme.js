@@ -128,22 +128,27 @@ export const LIGHT_PALETTE = {
 };
 
 // 暗色模式色板：石板深藍基底（避免死黑），主色與狀態色都提亮，在 paper #1E293B 上 ≥ 5:1
+// 各色的 dark 是實心按鈕滑過時、以及實心提示條（filled Alert）的底色，上面壓的是深色字：
+// 所以 dark 不能太暗。主色原本用品牌色（深色字只有 3.65:1）、錯誤色用 MUI 自動算的暗紅（3.70:1），
+// 都不到 AA 的 4.5:1，這裡明確指定較亮的顏色（主色 5.68:1、次要色 4.99:1、錯誤色 5.07:1）。
+// info、success、warning 用 MUI 自動算的就夠（4.55、5.34、5.54）
 export const DARK_PALETTE = {
   mode: THEME_DARK,
   primary: {
     main: "#22D3EE",
     light: "#67E8F9",
-    dark: BRAND_COLOR,
+    dark: "#14B8D6",
     contrastText: "#083344",
   },
   secondary: {
     main: "#38BDF8",
+    dark: "#0EA5E9",
     contrastText: "#082F49",
   },
   info: { main: "#38BDF8" },
   success: { main: "#4ADE80" },
   warning: { main: "#FBBF24" },
-  error: { main: "#F87171" },
+  error: { main: "#F87171", dark: "#EF4444" },
   background: {
     default: "#0F172A",
     paper: "#1E293B",

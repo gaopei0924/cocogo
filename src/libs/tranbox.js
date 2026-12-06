@@ -134,4 +134,20 @@ export class TransboxManager {
       this.enable();
     }
   }
+
+  /**
+   * 設定頁改了翻譯服務（金鑰、模型）或提示詞：換上新的清單，框開著就重新渲染（見 TranslatorManager 的設定監看）。
+   * 只換這兩項，不碰開關：上面的 update() 會照 props 裡的 transOpen 開關框，讀者在這個分頁關掉的框
+   * （toggle 不改 props）、黑名單網站上關著的框都會被它打開，所以不能用在這裡。
+   * @param {{transApis?: Array<Object>, prompts?: Array<Object>}} apiSetting
+   */
+  updateApiSetting({ transApis, prompts } = {}) {
+    const next = { ...this.#props };
+    if (Array.isArray(transApis)) next.transApis = transApis;
+    if (Array.isArray(prompts)) next.prompts = prompts;
+    this.#props = resolvePromptProps(next);
+    if (this.isEnabled()) {
+      this.#render();
+    }
+  }
 }

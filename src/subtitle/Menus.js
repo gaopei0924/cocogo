@@ -8,6 +8,10 @@ const SWITCH_TRACK_ON = alpha(BRAND_COLOR, 0.8);
 const OPTION_SELECTED_BG = alpha(BRAND_COLOR, 0.3);
 // 不會送出翻譯的提示：深色半透明底上看得清楚的淺紅
 const KEY_NOTICE_ERROR_COLOR = "#ffb4ab";
+// 選單疊在影片上，畫面全白時也要讀得清楚（對比至少 4.5:1）：底色夠深，文字不再靠半透明變淡
+const MENU_BG = "rgba(0,0,0,.85)";
+// 下拉選單目前選的值：比標題淡一點的淺灰，不透明
+const SELECT_VALUE_COLOR = "#c8c8c8";
 
 /**
  * Label 组件 - 单行文本溢出省略包装标签
@@ -31,27 +35,45 @@ function Label({ children }) {
 
 /**
  * MenuItem 组件 - 菜单单项卡片包装器
- * 支持鼠标悬浮 (hover) 时的背景色渐变高亮与不透明度过渡过渡效果
+ * 支持鼠标悬浮 (hover) 时的背景色渐变高亮（文字維持不透明，滑鼠移上去只換底色）
  *
  * @param {object} props
  * @param {React.ReactNode} props.children - 子元素内容
  * @param {Function} props.onClick - 点击事件回调
  * @param {boolean} [props.disabled=false] - 是否禁用点击
+ * @param {string} [props.role] - 輔助技術看到的角色（開關列是 "switch"）
+ * @param {boolean} [props.ariaChecked] - 開關目前的狀態
+ * @param {Function} [props.onKeyDown] - 鍵盤操作；有給才放進 Tab 順序（見 Switch）
  */
-function MenuItem({ children, onClick, disabled = false }) {
+function MenuItem({
+  children,
+  onClick,
+  disabled = false,
+  role,
+  ariaChecked,
+  onKeyDown,
+}) {
   const [hover, setHover] = useState(false);
+  // 可以用鍵盤操作的列：Tab 走得到，焦點停在上面時和滑鼠移上去一樣換底色
+  const keyboard = typeof onKeyDown === "function";
 
   return (
     <div
+      role={role}
+      aria-checked={ariaChecked}
+      aria-disabled={keyboard && disabled ? true : undefined}
+      tabIndex={keyboard ? (disabled ? -1 : 0) : undefined}
+      onKeyDown={onKeyDown}
+      onFocus={keyboard ? () => setHover(true) : undefined}
+      onBlur={keyboard ? () => setHover(false) : undefined}
       style={{
         display: "flex",
         justifyContent: "space-between",
         alignItems: "center",
         padding: "0px 8px",
-        opacity: hover ? 1 : 0.8,
         background: `rgba(255, 255, 255, ${hover ? 0.1 : 0})`,
         cursor: disabled ? "default" : "pointer",
-        transition: "background 0.2s, opacity 0.2s",
+        transition: "background 0.2s",
         borderRadius: 5,
       }}
       onMouseEnter={() => setHover(true)}
@@ -83,8 +105,26 @@ function Switch({ label, name, value, onChange, disabled }) {
     onChange({ name, value: !value });
   }, [disabled, onChange, name, value]);
 
+  // 鍵盤使用者也要能切換（例如按了字幕清單的「×」之後，從這裡再打開清單）：
+  // Enter／空白鍵和點一下一樣。按鍵不再往外傳，否則空白鍵也會被 YouTube 當成播放／暫停
+  const handleKeyDown = useCallback(
+    (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      handleClick();
+    },
+    [handleClick]
+  );
+
   return (
-    <MenuItem onClick={handleClick} disabled={disabled}>
+    <MenuItem
+      onClick={handleClick}
+      disabled={disabled}
+      role="switch"
+      ariaChecked={Boolean(value)}
+      onKeyDown={handleKeyDown}
+    >
       <Label>{label}</Label>
       {/* 开关轨道 (Track) */}
       <div
@@ -156,7 +196,7 @@ function Select({ label, name, value, options, onChange, disabled }) {
         <div
           style={{
             fontSize: 12,
-            opacity: 0.8,
+            color: SELECT_VALUE_COLOR,
             maxWidth: 130,
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -285,6 +325,7 @@ export function Menus({
     blurTranslation, // 是否启用模糊隐藏译文，悬浮时显示的背词模式
     showOrigin, // 是否显示视频平台原生字幕（即关闭本插件的双语字幕渲染模式）
     aiContextSlug, // 选中的上下文增强服务 apiSlug
+    listVisible, // 影片旁的字幕清單現在有沒有顯示
   } = formData;
 
   return (
@@ -293,7 +334,7 @@ export function Menus({
         position: "absolute",
         left: 0,
         bottom: 100,
-        background: "rgba(0,0,0,.6)",
+        background: MENU_BG,
         width: 250,
         lineHeight: "40px",
         fontSize: 16,
@@ -339,6 +380,13 @@ export function Menus({
         name="showOrigin"
         value={showOrigin}
         label={i18n("show_origin_subtitle")}
+      />
+      {/* 字幕清單開關：按了清單的「×」之後從這裡再打開。只記在這個分頁，不寫進設定 */}
+      <Switch
+        onChange={handleChange}
+        name="listVisible"
+        value={listVisible}
+        label={i18n("show_subtitle_list")}
       />
       {/* 广告跳过开关 */}
       <Switch

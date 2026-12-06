@@ -1,5 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { Simulate } from "react-dom/test-utils";
 import Rules from "./Rules";
 import { useRules } from "../../hooks/Rules";
 import { useSubRules } from "../../hooks/SubRules";
@@ -17,8 +18,11 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 // 不是在等待；機器忙的時候單一測試可能超過 Jest 預設的 5 秒，所以放寬到 30 秒。
 jest.setTimeout(30000);
 
+// 介面文字預設就是 key；要看代入的數字或網址時，個別測試把 mockI18nText 換成帶 {0} 的句子
+const mockI18nKeys = (key) => key;
+let mockI18nText = mockI18nKeys;
 jest.mock("../../hooks/I18n", () => ({
-  useI18n: () => (key) => key,
+  useI18n: () => (key) => mockI18nText(key),
 }));
 
 jest.mock("../../hooks/Rules", () => ({
@@ -63,7 +67,12 @@ jest.mock("../../hooks/Api", () => {
   const enabledApis = DEFAULT_API_LIST.filter(
     (api) => api.apiSlug === OPT_TRANS_OPENAI
   );
-  return { useApiList: () => ({ enabledApis }) };
+  // 設定裡還有一個停用中的服務：選單不列，但規則可能還選著它
+  const transApis = [
+    ...enabledApis,
+    { apiSlug: "Paused", apiName: "Paused service", isDisabled: true },
+  ];
+  return { useApiList: () => ({ enabledApis, transApis }) };
 });
 
 jest.mock("../../hooks/CustomStyles", () => {
@@ -385,6 +394,44 @@ describe("Options Rules personal tab", () => {
     view.unmount();
   });
 
+  // 術語輸入框下方即時顯示認得幾條（AiTermsHelper）；全形標點寫的術語也算
+  test("the glossary field of a new rule shows how many terms were recognised", async () => {
+    const view = renderRules();
+    await openPersonalTab(view);
+
+    const clickButton = async (text) => {
+      const button = Array.from(view.container.querySelectorAll("button")).find(
+        (item) => item.textContent === text
+      );
+      await act(async () => {
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await flushEffects();
+    };
+    await clickButton("add");
+    await clickButton("more");
+
+    const field = view.container.querySelector('textarea[name="aiTerms"]');
+    const helperText = () =>
+      document.getElementById(field.getAttribute("aria-describedby"))
+        .textContent;
+    expect(helperText()).toBe("ai_terms_helper");
+
+    // React 以原生的 value setter 與 input 事件認得輸入
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value"
+    ).set;
+    await act(async () => {
+      setValue.call(field, "Hermione，妙麗；Ron,榮恩");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(helperText()).toBe("ai_terms_helperai_terms_count");
+
+    view.unmount();
+  });
+
   test("shows an explanation instead of a blank area when there are no personal rules", async () => {
     useRules.mockReturnValue({
       list: [{ pattern: "*", selector: "p" }],
@@ -498,6 +545,321 @@ describe("Options Rules personal import", () => {
 
     expect(mockMergeRules).toHaveBeenCalledWith(rules);
     expect(mockAlert.warning).not.toHaveBeenCalled();
+
+    view.unmount();
+  });
+
+  // 匯入後要說結果：以前匯入成功、匯入了空檔案或選錯檔案，畫面上都沒有任何反應
+  describe("feedback", () => {
+    afterEach(() => {
+      mockI18nText = mockI18nKeys;
+    });
+
+    async function importRawFile(view, text) {
+      const input = view.container.querySelector('input[type="file"]');
+      const file = new File([text], "rules.json", { type: "application/json" });
+      Object.defineProperty(input, "files", {
+        value: [file],
+        configurable: true,
+      });
+      await act(async () => {
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+    }
+
+    test("says how many rules were imported", async () => {
+      mockI18nText = (key) =>
+        key === "import_rules_done" ? "imported {0}" : key;
+      const view = renderRules();
+      await openPersonalTab(view);
+
+      await importRulesFile(view, [
+        { pattern: "a.example", selector: "article" },
+        { pattern: "b.example" },
+        // 重複的網址與不是規則的項目不算
+        { pattern: "a.example" },
+        "not a rule",
+      ]);
+
+      expect(mockMergeRules).toHaveBeenCalledTimes(1);
+      expect(mockAlert.success).toHaveBeenCalledTimes(1);
+      expect(mockAlert.success).toHaveBeenCalledWith("imported 2");
+      expect(mockAlert.error).not.toHaveBeenCalled();
+
+      view.unmount();
+    });
+
+    test("mentions that the global rule was replaced when the file contains one", async () => {
+      mockI18nText = (key) =>
+        key === "import_rules_done_global" ? "imported {0} with global" : key;
+      const view = renderRules();
+      await openPersonalTab(view);
+
+      await importRulesFile(view, [
+        { pattern: "*", selector: "p" },
+        { pattern: "a.example" },
+      ]);
+
+      expect(mockAlert.success).toHaveBeenCalledWith("imported 2 with global");
+
+      view.unmount();
+    });
+
+    test("a file with scripts keeps the warning instead of the success message", async () => {
+      const view = renderRules();
+      await openPersonalTab(view);
+
+      await importRulesFile(view, [
+        { pattern: "evil.example", injectJs: "alert(1)" },
+      ]);
+
+      expect(mockMergeRules).toHaveBeenCalledTimes(1);
+      expect(mockAlert.warning).toHaveBeenCalledWith(
+        "import_rules_scripts_removed"
+      );
+      expect(mockAlert.success).not.toHaveBeenCalled();
+
+      view.unmount();
+    });
+
+    // 只說「腳本被移除」的話，使用者不會知道原本的全域規則（翻譯服務、語言、樣式）已經被整條換掉
+    test("a file with scripts and a global rule also says the global rule was replaced", async () => {
+      mockI18nText = (key) =>
+        key === "import_rules_scripts_removed_global"
+          ? "{0} scripts removed, global replaced"
+          : key;
+      const view = renderRules();
+      await openPersonalTab(view);
+
+      await importRulesFile(view, [
+        { pattern: "*", selector: "p" },
+        { pattern: "evil.example", injectJs: "alert(1)" },
+      ]);
+
+      expect(mockMergeRules).toHaveBeenCalledTimes(1);
+      expect(mockAlert.warning).toHaveBeenCalledTimes(1);
+      expect(mockAlert.warning).toHaveBeenCalledWith(
+        "1 scripts removed, global replaced"
+      );
+      expect(mockAlert.success).not.toHaveBeenCalled();
+
+      view.unmount();
+    });
+
+    test.each([
+      ["an object instead of a list", "{}"],
+      ["an empty list", "[]"],
+      ["a list without any rule", '[1, "x", {"selector": "p"}]'],
+      ["a settings backup", '{"transApis": [], "uiLang": "zh_TW"}'],
+      ["something that is not JSON", "pattern,selector\nexample.com,p"],
+    ])("%s imports nothing and says so", async (_, text) => {
+      const view = renderRules();
+      await openPersonalTab(view);
+
+      await importRawFile(view, text);
+
+      expect(mockMergeRules).not.toHaveBeenCalled();
+      expect(mockAlert.error).toHaveBeenCalledTimes(1);
+      expect(mockAlert.error).toHaveBeenCalledWith("import_rules_none");
+      expect(mockAlert.success).not.toHaveBeenCalled();
+
+      view.unmount();
+    });
+  });
+});
+
+// 儲存或新增規則後要有回饋：以前表單只是變回唯讀（或直接收起來），看不出有沒有存成功
+describe("Options Rules save feedback", () => {
+  const { DEFAULT_RULE, GLOBLA_RULE } = jest.requireActual("../../config");
+  const mockAddRule = jest.fn();
+
+  const buttonByText = (container, text) => {
+    const button = [...container.querySelectorAll("button")].find(
+      (item) => item.textContent.trim() === text
+    );
+    if (!button) {
+      throw new Error(`Unable to find button ${text}`);
+    }
+    return button;
+  };
+
+  const clickButton = async (container, text) => {
+    await act(async () => {
+      buttonByText(container, text).click();
+    });
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockI18nText = (key) =>
+      ({ rule_saved: "saved {0}", rule_added: "added {0}" })[key] || key;
+    useRules.mockReturnValue({
+      list: [
+        { ...DEFAULT_RULE, pattern: "example.com", selector: "article" },
+        { ...GLOBLA_RULE },
+      ],
+      put: mockPutRule,
+      add: mockAddRule,
+    });
+    mockSubRules = createSubRules({ selectedRules: [] });
+    useSubRules.mockImplementation(() => mockSubRules);
+    useSyncCaches.mockReturnValue({
+      dataCaches: {},
+      updateDataCache: mockUpdateDataCache,
+      deleteDataCache: mockDeleteDataCache,
+      reloadSync: mockReloadSync,
+    });
+  });
+
+  afterEach(() => {
+    mockI18nText = mockI18nKeys;
+  });
+
+  test("saving the global rule confirms it", async () => {
+    const view = renderRules();
+    await flushEffects();
+
+    // 沒有修改時不能儲存：先恢復預設讓表單有變動
+    await clickButton(view.container, "edit");
+    expect(buttonByText(view.container, "save").disabled).toBe(true);
+    await clickButton(view.container, "restore_default");
+    await clickButton(view.container, "save");
+
+    expect(mockPutRule).toHaveBeenCalledTimes(1);
+    expect(mockAlert.success).toHaveBeenCalledTimes(1);
+    expect(mockAlert.success).toHaveBeenCalledWith("global_rule_saved");
+
+    view.unmount();
+  });
+
+  test("saving a personal rule names the site", async () => {
+    const view = renderRules();
+    await openPersonalTab(view);
+    const summary = [...view.container.querySelectorAll("p")].find(
+      (item) => item.textContent === "example.com"
+    );
+    await act(async () => {
+      summary.click();
+    });
+
+    await clickButton(view.container, "edit");
+    await clickButton(view.container, "restore_default");
+    await clickButton(view.container, "save");
+
+    expect(mockPutRule).toHaveBeenCalledTimes(1);
+    expect(mockPutRule.mock.calls[0][0]).toBe("example.com");
+    expect(mockAlert.success).toHaveBeenCalledWith("saved example.com");
+
+    view.unmount();
+  });
+
+  test("adding a rule names the new site; an invalid form says nothing", async () => {
+    const view = renderRules();
+    await openPersonalTab(view);
+    await clickButton(view.container, "add");
+    await flushEffects();
+
+    // 網址還沒填：不能儲存，也不能說已新增
+    await clickButton(view.container, "save");
+    expect(mockAddRule).not.toHaveBeenCalled();
+    expect(mockAlert.success).not.toHaveBeenCalled();
+
+    const input = view.container.querySelector('[name="pattern"]');
+    await act(async () => {
+      Simulate.change(input, {
+        target: { name: "pattern", value: "new.example" },
+      });
+    });
+    await clickButton(view.container, "save");
+
+    expect(mockAddRule).toHaveBeenCalledTimes(1);
+    expect(mockAddRule.mock.calls[0][0].pattern).toBe("new.example");
+    expect(mockAlert.success).toHaveBeenCalledWith("added new.example");
+
+    view.unmount();
+  });
+});
+
+// 規則選的翻譯服務已經刪除或停用時，選單要標出來，不能一片空白
+describe("Options Rules service select", () => {
+  const { DEFAULT_RULE, GLOBLA_RULE } = jest.requireActual("../../config");
+
+  const openRule = async (rule) => {
+    useRules.mockReturnValue({
+      list: [rule, { ...GLOBLA_RULE }],
+      put: mockPutRule,
+    });
+    const view = renderRules();
+    await openPersonalTab(view);
+    const summary = [...view.container.querySelectorAll("p")].find(
+      (item) => item.textContent === rule.pattern
+    );
+    await act(async () => {
+      summary.click();
+    });
+    return view;
+  };
+
+  const selectTexts = (container) =>
+    [...container.querySelectorAll(".MuiSelect-select")].map(
+      (el) => el.textContent
+    );
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSubRules = createSubRules({ selectedRules: [] });
+    useSubRules.mockImplementation(() => mockSubRules);
+    useSyncCaches.mockReturnValue({
+      dataCaches: {},
+      updateDataCache: mockUpdateDataCache,
+      deleteDataCache: mockDeleteDataCache,
+      reloadSync: mockReloadSync,
+    });
+  });
+
+  test("a deleted service is marked and flagged as an error", async () => {
+    const view = await openRule({
+      ...DEFAULT_RULE,
+      pattern: "gone.example",
+      apiSlug: "Deleted service",
+    });
+
+    expect(selectTexts(view.container)).toContain("api_option_missing");
+    expect(view.container.textContent).toContain("api_option_missing_helper");
+
+    view.unmount();
+  });
+
+  test("a disabled service is marked with a hint to enable it again", async () => {
+    const view = await openRule({
+      ...DEFAULT_RULE,
+      pattern: "paused.example",
+      apiSlug: "Paused",
+    });
+
+    expect(selectTexts(view.container)).toContain("api_option_disabled");
+    expect(view.container.textContent).toContain("api_option_disabled_helper");
+    expect(view.container.textContent).not.toContain(
+      "api_option_missing_helper"
+    );
+
+    view.unmount();
+  });
+
+  test.each([
+    ["a listed service", "OpenAI"],
+    ["follow global rule", "*"],
+  ])("%s gets no marker", async (_, apiSlug) => {
+    const view = await openRule({
+      ...DEFAULT_RULE,
+      pattern: "fine.example",
+      apiSlug,
+    });
+
+    const text = view.container.textContent;
+    expect(text).not.toContain("api_option_missing");
+    expect(text).not.toContain("api_option_disabled");
 
     view.unmount();
   });

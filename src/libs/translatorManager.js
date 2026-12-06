@@ -9,6 +9,7 @@ import {
   MSG_HOVERNODE_TOGGLE,
   MSG_INPUT_TRANSLATE,
   MSG_RELAY_TO_FRAMES,
+  STOKEY_SETTING,
   newI18n,
 } from "../config";
 import { touchTapListener } from "./touch";
@@ -26,6 +27,7 @@ import {
   MSG_TRANS_TOGGLE_STYLE,
   MSG_TRANS_GETRULE,
   MSG_TRANS_PUTRULE,
+  MSG_TRANS_REFRESH,
   MSG_OPEN_TRANBOX,
   MSG_TRANSBOX_TOGGLE,
   MSG_POPUP_TOGGLE,
@@ -33,9 +35,25 @@ import {
   MSG_TRANSINPUT_TOGGLE,
 } from "../config";
 import { kissLog, logger } from "./log";
-import { pickRuntimeRulePatch } from "./ruleSecurity";
-import { isFrameRelayAction, sanitizeFrameRelayArgs } from "./frameRelay";
+import { isTrustedEvent } from "./trustedEvent";
+import { pickFrameInheritPatch, pickRuntimeRulePatch } from "./ruleSecurity";
+import {
+  isFrameRelayAction,
+  isPostMessageRelayAction,
+  sanitizeFrameRelayArgs,
+} from "./frameRelay";
 import { DEFAULT_UI_LANG } from "./uiLanguage";
+import {
+  CONTEXT_CHECK_INTERVAL,
+  CONTEXT_LOST_EVENT,
+  notifyTopFrameContextLost,
+  reportContextLost,
+  watchExtContext,
+} from "./extContext";
+import { createReloadHintTexts, showReloadHint } from "./reloadHint";
+import { pickTopFrameState, pickUsableFramePatch } from "./frameState";
+import { getSettingWithDefault, onStorageKeyChanged } from "./storage";
+import { diffLiveSetting } from "./liveSetting";
 
 /**
  * 解析網頁可觸達管道（油猴模式的 window message）送來的訊息。
@@ -48,6 +66,10 @@ const parsePageMessage = (data) => {
   const { action, args } = data;
   return typeof action === "string" && action ? { action, args } : null;
 };
+
+// 同一輪 SPA 刷新請求的範圍，數字大的蓋過小的（見 #scheduleSpaRefresh）：
+// restart 重建子模組 > rescan 整頁重掃 > frame 只重掃載入完的 Turbo frame > resume 從往返快取回來、只補沒翻完的
+const SPA_REFRESH_RANK = { resume: 0, frame: 1, rescan: 2, restart: 3 };
 
 /**
  * 前台翻译业务的总生命周期管理器。
@@ -83,12 +105,41 @@ export default class TranslatorManager {
   #spaRefreshTimer = null;
   #pendingSpaRefresh = null;
   #pendingSpaRefreshReason = "";
+  // 這一輪載入完成的 Turbo frame（只重掃它們，見 #handleSpaNavigation）
+  #pendingSpaRefreshTargets = new Set();
+  // 這一輪也有從往返快取回來的補翻：只重掃 frame 時不包含補翻，要另外做（rescan、restart 已經包含）
+  #pendingSpaResume = false;
 
   // 绑定后的 handler 必须稳定保存，才能在 stop/restart 时准确 remove。
   #innerMessageHandler = null;
   #browserMessageHandler = null;
   #pageRestoreHandler = null;
   #spaNavigationHandler = null;
+
+  // 擴充功能的執行環境失效（重新載入或更新）之後的收工，見 #handleContextLost。
+  // 只用於擴充功能模式；油猴模式沒有會失效的執行環境。
+  #contextLost = false;
+  #stopContextWatch = null;
+  #frameContextLostHandler = null;
+  #reloadHintTexts = null; // 「請重新整理頁面」的文字，趁執行環境還活著時先準備好
+  #reloadHintRequested = false; // 子 frame 只請頂層提示一次
+
+  // 設定頁存了新的翻譯服務、金鑰、提示詞時，開著的分頁直接換上（見 #refreshLiveSetting）。
+  // 只用於擴充功能模式；每個分頁的每個 frame 都會收到通知，先等一下合併連續的寫入再讀
+  static LIVE_SETTING_DELAY = 300;
+  #stopSettingWatch = null;
+  #settingWatchTimer = null;
+
+  // 啟動之後讀者在這個 frame 切換過翻譯開關：晚到的頂層狀態整個不再套用
+  // （見 applyLateTopFrameState）
+  #stateTouched = false;
+  // 啟動之後讀者在這個 frame 改過的規則欄位（換樣式、Popup 改規則）：
+  // 晚到的頂層狀態只略過這些欄位，翻譯開關照樣跟上
+  #touchedRuleKeys = new Set();
+
+  // 讀者啟動後在這個 frame 實際改過的規則欄位（見 Translator 的 runtimeOverrides）。
+  // 平常直接讀翻譯器的；這裡留一份快照，SPA 換頁重建翻譯器時交接給新的實例
+  #runtimeOverrides = {};
 
   // 运行期子模块实例。它们可能挂载 DOM，因此随 restart 销毁并重建。
   _translator = null;
@@ -125,6 +176,14 @@ export default class TranslatorManager {
     this.#browserMessageHandler = this.#handleBrowserMessage.bind(this);
     this.#pageRestoreHandler = this.#handlePageRestore.bind(this);
     this.#spaNavigationHandler = this.#handleSpaNavigation.bind(this);
+    // 子 frame 經 DOM 事件請頂層「現在檢查一次」（見 libs/extContext.js 的 CONTEXT_LOST_EVENT）。
+    // 🔒 網頁也能派送這個事件：reportContextLost 自己確認真的失效才會通知，還活著時什麼都不做。
+    //    真的失效之後，網頁派送它頂多讓沒在用的分頁也出現提示（按鈕只認真實點擊），可以接受：
+    //    改成不信這個事件，只有子 frame 在翻譯的頁面就收不到提示
+    this.#frameContextLostHandler = () => reportContextLost({ inUse: true });
+    if (!isUserscript) {
+      this.#reloadHintTexts = createReloadHintTexts(setting?.uiLang);
+    }
   }
 
   /**
@@ -153,6 +212,10 @@ export default class TranslatorManager {
     if (!this.#transboxOnly) {
       this.#setupSpaListeners();
     }
+    if (!this.#isUserscript) {
+      this.#setupContextWatch();
+      this.#setupSettingWatch();
+    }
     this.#isActive = true;
     logger.info("TranslatorManager started.");
   }
@@ -169,6 +232,8 @@ export default class TranslatorManager {
       logger.info("TranslatorManager is not running.");
       return;
     }
+    // 執行環境已失效：重建出來的子模組什麼都做不了，還會把留在頁面上的譯文清掉
+    if (this.#contextLost) return;
 
     // 必须在 destroy 前快照：Translator.stop() 会把实例内 rule.transOpen 改成 false。
     const state = this.#snapshotRuntimeState();
@@ -176,6 +241,7 @@ export default class TranslatorManager {
 
     this.#setting = state.setting;
     this.#rule = state.rule;
+    this.#runtimeOverrides = state.runtimeOverrides;
     this.#fabConfig = state.fabConfig;
     this.#favWords = state.favWords;
 
@@ -198,6 +264,8 @@ export default class TranslatorManager {
 
     this.#clearSpaRefreshTimer();
     this.#teardownSpaListeners();
+    this.#teardownContextWatch();
+    this.#teardownSettingWatch();
 
     if (this.#isUserscript) {
       // 🔒 與 #setupMessageListeners 對稱：只有油猴 iframe 註冊過 window message 監聽
@@ -205,7 +273,7 @@ export default class TranslatorManager {
         window.removeEventListener("message", this.#innerMessageHandler);
       }
     } else {
-      browser.runtime.onMessage.removeListener(this.#browserMessageHandler);
+      this.#removeBrowserMessageListener();
     }
 
     this.#clearShortcuts.forEach((clear) => clear());
@@ -244,6 +312,7 @@ export default class TranslatorManager {
       favWords: this.#cloneConfig(this.#favWords),
       isUserscript: this.#isUserscript,
       isIframe: this.#isIframe,
+      runtimeOverrides: this.#cloneConfig(this.#runtimeOverrides),
     });
 
     this._transboxManager = new TransboxManager(
@@ -314,6 +383,9 @@ export default class TranslatorManager {
     return {
       setting: this.#cloneConfig(this._translator?.setting || this.#setting),
       rule: this.#cloneConfig(this._translator?.rule || this.#rule),
+      runtimeOverrides: this.#cloneConfig(
+        this._translator?.runtimeOverrides || this.#runtimeOverrides
+      ),
       fabConfig: this.#cloneConfig(this.#fabConfig),
       favWords: this.#cloneConfig(this.#favWords),
     };
@@ -325,6 +397,7 @@ export default class TranslatorManager {
    * 采用两层策略：
    * - document/documentElement 的 MutationObserver 发现 body/html 替换时 restart；
    * - pageshow/turbo 事件没有替换容器时只 rescan，修复 BFCache/Turbo 状态过期。
+   *   從往返快取回來（pageshow persisted）只補沒翻完的，turbo:frame-load 只重掃那個 frame。
    */
   #setupSpaListeners() {
     this.#documentObserver = new MutationObserver(() => {
@@ -416,12 +489,19 @@ export default class TranslatorManager {
   /**
    * BFCache 恢复处理。
    *
-   * 普通首次 pageshow 不需要处理；persisted=true 表示从 BFCache 恢复，
-   * content script 不会重新执行，但 Translator 的内部扫描状态可能过期。
+   * 普通首次 pageshow 不需要处理；persisted=true 表示从 BFCache 恢复（按「上一頁」「下一頁」）。
+   * content script 不会重新执行，頁面和翻譯器的狀態都原封不動：只補離開當下沒翻完的（見 Translator.resume），
+   * 不再整頁清掉重翻。
+   * 在往返快取裡的期間擴充功能可能已經更新：先確認執行環境還在，失效的話交給 #handleContextLost
+   * 凍結、提示，這裡什麼都不做（凍結的翻譯器留著譯文，不能重掃）。
    */
   #handlePageRestore(event) {
     if (event.type === "pageshow" && event.persisted !== true) return;
-    this.#scheduleSpaRefresh("rescan", event.type);
+    // 🔒 真的從往返快取回來時是瀏覽器發出的事件；網頁自己造的 pageshow 不能讓 Cocogo 補送請求
+    // （同 Translator 的 #handleRecoveryEvent 不理偽造的 online）
+    if (!isTrustedEvent(event)) return;
+    if (!this.#isUserscript && reportContextLost()) return;
+    this.#scheduleSpaRefresh("resume", event.type);
   }
 
   /**
@@ -429,8 +509,14 @@ export default class TranslatorManager {
    *
    * Turbo 事件本身不一定替换 body/html，因此默认只请求 rescan。
    * 如果同一轮事件里观察到容器替换，调度器会自动升级为 restart。
+   * turbo:frame-load 只換了那一個 frame 的內容：只重掃它（見 Translator.rescanSubtree）。
+   * 以前整頁清掉重翻，GitHub 這類網站延遲載入的每個 frame 都會讓整頁譯文消失再出現一次。
    */
   #handleSpaNavigation(event) {
+    if (event.type === "turbo:frame-load" && event.target instanceof Element) {
+      this.#scheduleSpaRefresh("frame", event.type, event.target);
+      return;
+    }
     this.#scheduleSpaRefresh("rescan", event.type);
   }
 
@@ -440,8 +526,9 @@ export default class TranslatorManager {
    * 同一次前进/后退可能连续触发 turbo:load、turbo:frame-load、
    * pageshow 和 MutationObserver。这里用 0ms timer 将它们合并，
    * 避免重复 rescan/restart。
+   * 同一輪裡範圍大的蓋過範圍小的（見 SPA_REFRESH_RANK）：整頁都要重掃時，不必再另外重掃 frame 或補翻。
    */
-  #scheduleSpaRefresh(type, reason) {
+  #scheduleSpaRefresh(type, reason, target = null) {
     if (!this.#isActive) return;
 
     if (this.#spaRefreshTimer) {
@@ -450,26 +537,47 @@ export default class TranslatorManager {
     }
 
     // 一旦出现 restart 请求，本轮调度不能被后续 rescan 降级。
-    if (type === "restart" || this.#pendingSpaRefresh !== "restart") {
+    const pending = this.#pendingSpaRefresh;
+    if (!pending || SPA_REFRESH_RANK[type] >= SPA_REFRESH_RANK[pending]) {
       this.#pendingSpaRefresh = type;
       this.#pendingSpaRefreshReason = reason;
     }
-
-    if (type === "restart") {
-      this.#pendingSpaRefreshReason = reason;
+    if (target) {
+      this.#pendingSpaRefreshTargets.add(target);
+    }
+    if (type === "resume") {
+      this.#pendingSpaResume = true;
     }
 
     this.#spaRefreshTimer = setTimeout(() => {
       const refreshType = this.#pendingSpaRefresh;
       const refreshReason = this.#pendingSpaRefreshReason;
+      const targets = [...this.#pendingSpaRefreshTargets];
+      const alsoResume = this.#pendingSpaResume;
       this.#spaRefreshTimer = null;
       this.#pendingSpaRefresh = null;
       this.#pendingSpaRefreshReason = "";
+      this.#pendingSpaRefreshTargets.clear();
+      this.#pendingSpaResume = false;
 
-      if (!this.#isActive) return;
+      // 執行環境已失效：翻譯器已凍結，重掃、重建都只會把留在頁面上的譯文清掉
+      if (!this.#isActive || this.#contextLost) return;
 
       if (refreshType === "restart" || this.#hasDocumentContainerChanged()) {
         this.restart(refreshReason);
+        return;
+      }
+
+      if (refreshType === "resume") {
+        this._translator?.resume();
+        logger.info(`TranslatorManager resumed: ${refreshReason}`);
+        return;
+      }
+
+      if (refreshType === "frame") {
+        targets.forEach((frame) => this._translator?.rescanSubtree(frame));
+        if (alsoResume) this._translator?.resume();
+        logger.info(`TranslatorManager rescanned frames: ${refreshReason}`);
         return;
       }
 
@@ -488,6 +596,8 @@ export default class TranslatorManager {
     this.#spaRefreshTimer = null;
     this.#pendingSpaRefresh = null;
     this.#pendingSpaRefreshReason = "";
+    this.#pendingSpaRefreshTargets.clear();
+    this.#pendingSpaResume = false;
   }
 
   /**
@@ -498,6 +608,150 @@ export default class TranslatorManager {
       document.documentElement !== this.#knownDocumentElement ||
       document.body !== this.#knownBody
     );
+  }
+
+  /**
+   * 監看擴充功能的執行環境有沒有失效（見 libs/extContext.js）。
+   * 定時檢查只給頂層 frame：提示只在頂層顯示，讀者一直停在同一個分頁讀書時也只有它等得到；
+   * 子 frame 靠回到分頁、按下滑鼠這類事件，以及自己的翻譯請求失敗。
+   */
+  #setupContextWatch() {
+    this.#stopContextWatch = watchExtContext({
+      onLost: (detail) => this.#handleContextLost(detail),
+      interval: this.#isIframe ? 0 : CONTEXT_CHECK_INTERVAL,
+    });
+    if (!this.#isIframe) {
+      window.addEventListener(
+        CONTEXT_LOST_EVENT,
+        this.#frameContextLostHandler
+      );
+    }
+  }
+
+  #teardownContextWatch() {
+    this.#stopContextWatch?.();
+    this.#stopContextWatch = null;
+    window.removeEventListener(
+      CONTEXT_LOST_EVENT,
+      this.#frameContextLostHandler
+    );
+  }
+
+  // 執行環境失效後連 runtime.onMessage 都可能讀不到，拆監聽不能丟錯
+  #removeBrowserMessageListener() {
+    try {
+      browser.runtime.onMessage.removeListener(this.#browserMessageHandler);
+    } catch (err) {
+      kissLog("remove runtime listener", err);
+    }
+  }
+
+  // 訂閱設定的變動（onStorageKeyChanged 自己接住執行環境失效時的錯誤）。
+  // 設定頁連續改好幾項時合併成一次，最後一次寫入後才讀
+  #setupSettingWatch() {
+    this.#stopSettingWatch = onStorageKeyChanged(STOKEY_SETTING, () => {
+      clearTimeout(this.#settingWatchTimer);
+      this.#settingWatchTimer = setTimeout(() => {
+        this.#settingWatchTimer = null;
+        this.#refreshLiveSetting();
+      }, TranslatorManager.LIVE_SETTING_DELAY);
+    });
+  }
+
+  #teardownSettingWatch() {
+    clearTimeout(this.#settingWatchTimer);
+    this.#settingWatchTimer = null;
+    this.#stopSettingWatch?.();
+    this.#stopSettingWatch = null;
+  }
+
+  /**
+   * 設定頁存了新的翻譯服務（金鑰、模型、網址）、提示詞，或改了「沒有金鑰時改用 Google」、第三方服務的同意：
+   * 開著的分頁直接換上，之後送出的請求就用新的設定。以前要重新整理，在 Kobo 讀書時就得重新打開書；
+   * 頁面顯示「還沒填金鑰」時，去設定頁填好、回來按重試圖示就翻得出來。
+   * 只換 libs/liveSetting.js 列的欄位；黑名單、快速鍵、翻譯框版面等照舊要重新整理。
+   * 設定頁每改一個開關都會把整份設定寫回去：這幾個欄位沒變就什麼都不做。
+   * 已經翻好的段落不重翻、不重新掃描；翻譯框與輸入框翻譯只換服務清單與提示詞，開關不動。
+   * YouTube 字幕有自己的一份設定，仍要重新整理才會換上。
+   */
+  async #refreshLiveSetting() {
+    if (!this.#isActive || this.#contextLost) return;
+
+    let latest;
+    try {
+      latest = await getSettingWithDefault();
+    } catch (err) {
+      // 擴充功能剛被更新或重新載入：交給 #handleContextLost 收工，不必記錄
+      if (!reportContextLost()) {
+        kissLog("refresh live setting", err);
+      }
+      return;
+    }
+    // 讀設定的期間停止了或失效了
+    if (!this.#isActive || this.#contextLost) return;
+
+    const patch = diffLiveSetting(this.#setting, latest);
+    if (!patch) return;
+
+    // 管理器自己的那份也換掉：SPA 換頁重建子模組（restart）時才不會又拿回舊的設定
+    this.#setting = { ...this.#setting, ...this.#cloneConfig(patch) };
+    this._translator?.updateSetting(this.#cloneConfig(patch));
+    this._transboxManager?.updateApiSetting({
+      transApis: this.#cloneConfig(patch.transApis),
+      prompts: this.#cloneConfig(patch.prompts),
+    });
+    this._inputTranslator?.updateApiSetting({
+      transApis: this.#cloneConfig(patch.transApis),
+      prompts: this.#cloneConfig(patch.prompts),
+      subtitleSetting: this.#cloneConfig(patch.subtitleSetting),
+    });
+    logger.info("TranslatorManager: API settings updated.");
+  }
+
+  /**
+   * 擴充功能被重新載入或更新了：這個分頁裡舊的內容腳本還在跑，但再也連不上背景程式。
+   * 第一次發現時安靜收工：凍結翻譯器（已經翻好的譯文留著，見 Translator.freeze）、
+   * 不再因為 SPA 換頁重建子模組。之後每次被通知只決定要不要提示。
+   *
+   * 提示「請重新整理頁面」的時機：發現的當下這個 frame 正在翻譯，或讀者正在用 Cocogo
+   * （detail.inUse：翻譯請求剛失敗、按了重試圖示、按了懸浮球或面板）。
+   * 沒在用的分頁不提示，否則每次更新，每個開著的分頁都會跳出來。
+   * @param {{inUse?: boolean}} [detail]
+   */
+  #handleContextLost(detail) {
+    if (!this.#isActive) return;
+
+    let inUse = detail?.inUse === true;
+    if (!this.#contextLost) {
+      this.#contextLost = true;
+      inUse = inUse || this._translator?.rule?.transOpen === "true";
+      this.#clearSpaRefreshTimer();
+      this.#teardownSpaListeners();
+      this.#removeBrowserMessageListener();
+      this.#teardownSettingWatch();
+      this._translator?.freeze();
+      logger.info("TranslatorManager: extension context lost.");
+    }
+
+    if (inUse) {
+      this.#requestReloadHint();
+    }
+  }
+
+  /**
+   * 提示只放在頂層頁面（見 libs/reloadHint.js）。子 frame 自己不顯示：
+   * 和頂層同源時（Kobo 的章節）請頂層現在檢查一次，跨源時頂層靠自己的定時檢查。
+   */
+  #requestReloadHint() {
+    if (this.#isIframe) {
+      if (this.#reloadHintRequested) return;
+      this.#reloadHintRequested = true;
+      notifyTopFrameContextLost();
+      return;
+    }
+    showReloadHint(this.#reloadHintTexts, {
+      darkMode: this.#setting?.darkMode,
+    });
   }
 
   /**
@@ -580,7 +834,8 @@ export default class TranslatorManager {
     if (!this.#isIframe) return;
     if (event.source !== window.parent) return;
     const message = parsePageMessage(event.data);
-    if (!message || !isFrameRelayAction(message.action)) return;
+    // 🔒 重新翻譯這類會重新計費的動作不接受 postMessage（見 libs/frameRelay.js）
+    if (!message || !isPostMessageRelayAction(message.action)) return;
     this.#processActions(message);
   }
 
@@ -597,6 +852,12 @@ export default class TranslatorManager {
     }
 
     const result = this.#processActions(message, true);
+    // 「打開翻譯框」只有接手的 frame 回覆 { handled: true }，其餘 frame 不回覆：
+    // 背景頁靠有沒有人回覆，判斷要不要再請頂層開空白框（見 libs/tranboxRouting.js）。
+    // 這個指令的回覆也不必再附上規則與設定
+    if (message?.action === MSG_OPEN_TRANBOX && result?.handled !== true) {
+      return false;
+    }
     const response = result || this.#ruleReply(message);
     sendResponse(response);
     return true;
@@ -607,8 +868,12 @@ export default class TranslatorManager {
    * 背景頁替新的子 frame 問頂層開關時（MSG_TRANS_GETRULE 帶 args.stateOnly，見 background.js 的
    * queryTopFrameStateForSender）只用得到 transOpen 與 transOnly，就只回這兩個，
    * 不必每個 iframe 啟動都把整份設定（約 30 KB）序列化傳過去。Popup 等其他呼叫端照舊拿完整內容。
+   * 讀者啟動後在這個分頁改過的規則欄位（Popup 換了翻譯服務、語言、譯文樣式等）另外放在 patch：
+   * 之後才建立的子 frame（Kobo 翻到新的一章）要跟著用，否則同一本書前後章不一致。
+   * 沒改過就不帶 patch。🔒 只有執行期白名單裡的欄位（本來就會廣播給每個 frame），
+   * 背景頁與子 frame 收到後還會各驗一次。
    * @param {{action?: string, args?: {stateOnly?: boolean}}} message
-   * @returns {{rule: Object, setting?: Object}}
+   * @returns {{rule: Object, setting?: Object, patch?: Object}}
    */
   #ruleReply(message) {
     const rule = this._translator?.rule || this.#rule;
@@ -616,8 +881,12 @@ export default class TranslatorManager {
       message?.action === MSG_TRANS_GETRULE &&
       message.args?.stateOnly === true
     ) {
+      const patch = pickFrameInheritPatch(
+        this._translator?.runtimeOverrides || this.#runtimeOverrides
+      );
       return {
         rule: { transOpen: rule?.transOpen, transOnly: rule?.transOnly },
+        ...(Object.keys(patch).length > 0 ? { patch } : {}),
       };
     }
     return { rule, setting: this._translator?.setting || this.#setting };
@@ -717,6 +986,51 @@ export default class TranslatorManager {
   }
 
   /**
+   * 套用晚到的頂層狀態（子 frame 專用，見 common.js 與 libs/frameState.js）。
+   *
+   * 子 frame 啟動時問頂層「現在有沒有在翻譯」最多只等 1 秒：背景程式剛好在休眠、電腦又忙的時候
+   * 來不及回答，這個 frame 就照自己的規則啟動（Kobo 的新章節會整章維持原文），之後也不會自己跟上，
+   * 因為翻譯開關在每個 frame 都是「反向切換」。答案晚到時在這裡補上，開關與規則欄位和準時收到時一樣。
+   * 例外：這個 frame 已經照自己的規則翻過，答案又換了翻譯服務時，這一章會用新的服務再翻一次
+   * （兩次都花 API 額度；Kobo 平常一開始不翻譯，很少碰到）。
+   * 讀者已經在這個 frame 切換過翻譯開關就整個不套用；只換過樣式或改過規則，就只略過那些欄位：
+   * 那些是比這個答案更新的操作，但不能因此讓這一章一直不翻。
+   * 🔒 狀態再驗一次、規則欄位照樣走 updateRule 的白名單，和啟動時套用的是同一份資料。
+   * @param {unknown} state 背景頁晚到的回覆
+   * @returns {boolean} 有沒有套用
+   */
+  applyLateTopFrameState(state) {
+    if (!this.#isActive || !this.#isIframe || this.#isUserscript) return false;
+    if (this.#contextLost || this.#stateTouched) return false;
+    const translator = this._translator;
+    const topState = pickTopFrameState(state);
+    if (!translator || !topState) return false;
+
+    const patch = Object.fromEntries(
+      Object.entries({
+        ...pickUsableFramePatch(topState.patch, translator.setting),
+        ...(topState.transOnly ? { transOnly: topState.transOnly } : {}),
+      }).filter(([key]) => !this.#touchedRuleKeys.has(key))
+    );
+    const applyPatch = () => {
+      if (Object.keys(patch).length > 0) {
+        translator.updateRule(patch);
+      }
+    };
+
+    // 要打開時先對齊規則再打開：關著的時候改規則不會送請求，打開後直接用對的服務與顯示方式；
+    // 要關閉時先關再對齊，否則會先用新的服務把畫面上的段落重翻一次才關掉
+    if (topState.transOpen === "true") {
+      applyPatch();
+      translator.enable();
+    } else {
+      translator.disable();
+      applyPatch();
+    }
+    return true;
+  }
+
+  /**
    * 把指令轉發給子 frame，參數只留規則白名單欄位（見 libs/frameRelay.js）。
    *
    * - 扩展模式：只有頂層 frame 發起，請 background 用 tabs.sendMessage 廣播給同分頁所有 frame
@@ -729,7 +1043,10 @@ export default class TranslatorManager {
   #relayToFrames(action, args) {
     const relayArgs = sanitizeFrameRelayArgs(action, args);
     if (this.#isUserscript) {
-      sendIframeMsg(action, relayArgs);
+      // 子 iframe 也不會收（見 #handleInnerMessage），不必送
+      if (isPostMessageRelayAction(action)) {
+        sendIframeMsg(action, relayArgs);
+      }
       return;
     }
     if (this.#isIframe) return;
@@ -752,6 +1069,26 @@ export default class TranslatorManager {
    */
   #processActions({ action, args } = {}, fromExt = false) {
     if (!action) return;
+
+    // 擴充功能已重新載入或更新：這個分頁的 Cocogo 什麼都做不了。讀者按了懸浮球、面板或手勢時
+    // 不再假裝有反應，改成提示重新整理頁面（見 #handleContextLost）
+    if (!this.#isUserscript && (this.#contextLost || reportContextLost())) {
+      if (!fromExt) {
+        this.#handleContextLost({ inUse: true });
+      }
+      return;
+    }
+
+    // 記下讀者在這個 frame 的操作，晚到的頂層狀態不蓋掉它（見 applyLateTopFrameState）
+    if (action === MSG_TRANS_TOGGLE || action === MSG_TRANS_TOGGLE_ONLY) {
+      this.#stateTouched = true;
+    } else if (action === MSG_TRANS_TOGGLE_STYLE) {
+      this.#touchedRuleKeys.add("textStyle");
+    } else if (action === MSG_TRANS_PUTRULE) {
+      Object.keys(pickRuntimeRulePatch(args)).forEach((key) =>
+        this.#touchedRuleKeys.add(key)
+      );
+    }
 
     // 非 background 指令需要主动同步给子 iframe，保持多 frame 页面状态一致。
     // background 的指令本來就會送達每個 frame，不再二次廣播。
@@ -780,8 +1117,10 @@ export default class TranslatorManager {
         // 走模組內的通道而不是 document 事件，網頁無法直接偽造 cocogo_inner（見 libs/innerChannel.js）。
         // 🔒 帶文字的 open_tranbox 只會來自 background（右鍵選單的選取文字、快捷鍵）：
         // 公開事件已移除，window message 與 frame 轉發也不接受這個動作。
-        publishInnerAction({ action: MSG_OPEN_TRANBOX, args });
-        break;
+        // 這個 frame 有沒有接手由劃詞翻譯框決定（hooks/useTranboxShortcuts.js），接手了才回報
+        return publishInnerAction({ action: MSG_OPEN_TRANBOX, args })
+          ? { handled: true }
+          : undefined;
       case MSG_POPUP_TOGGLE:
         this._popupManager?.toggle();
         break;
@@ -798,6 +1137,10 @@ export default class TranslatorManager {
         break;
       case MSG_HOVERNODE_TOGGLE:
         this._translator?.toggleHoverNode();
+        break;
+      case MSG_TRANS_REFRESH:
+        // 各 frame 各自重送自己畫面上的段落；畫面上沒有段落的 frame 什麼都不做
+        this._translator?.retranslateVisible();
         break;
       case MSG_INPUT_TRANSLATE:
         this._inputTranslator?.handleTranslate();

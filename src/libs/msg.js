@@ -52,6 +52,60 @@ export const normalizeBgError = (err) => {
   return restored;
 };
 
+// 錯誤名稱長得像錯誤型別（TimeoutError、AbortError…）才編進訊息，跟 BG_UNCAUGHT_RE 認得的一致
+const BG_ERROR_NAME_RE = /^[A-Za-z]*(?:Error|Exception)$/;
+
+/**
+ * 訊息通道是不是由 webextension-polyfill 包裝的（條件與 polyfill 自己的判斷相同）：
+ * 瀏覽器沒有內建 browser 物件時（較舊的 Chrome 與同核心瀏覽器），polyfill 會把 chrome 包一層，
+ * 背景頁拒絕的錯誤只有 message 會交回發送端，名稱一律變成 Error，也不會加 "Uncaught …" 前綴。
+ * 不在擴充功能裡（測試、網頁預覽）一律當成不是。
+ */
+const isPolyfilledChannel = () => {
+  if (!globalThis.chrome?.runtime?.id) {
+    return false;
+  }
+  const native = globalThis.browser;
+  return (
+    typeof native === "undefined" ||
+    native === null ||
+    Object.getPrototypeOf(native) !== Object.prototype
+  );
+};
+
+/**
+ * 背景頁這一端：把要經訊息通道交回發送端的拒絕值換成真正的 Error。
+ * Chrome 原生的 runtime.onMessage 只把「原生 Error」的訊息交回去；fetch 逾時、取消丟出的是
+ * DOMException（TimeoutError、AbortError），發送端只會收到固定的一句
+ * "A runtime.onMessage listener's promise rejected without an Error"，分不出是逾時：
+ * 請求池照樣重試兩次，錯誤浮層也對不上逾時的說明。
+ * 換成同名、同訊息的 Error，發送端的 normalizeBgError 才還原得出名稱。
+ * 通道由 webextension-polyfill 包裝時只有 message 過得去，所以把名稱寫進訊息，
+ * 寫成 normalizeBgError 本來就認得的 "Uncaught <名稱>: <訊息>"，兩種通道的發送端都還原得回來。
+ * 本來就是 Error 的（含 HTTP 錯誤）原樣回傳；沒有訊息可帶的值也不動。
+ * @param {*} err 背景頁處理器拒絕的值
+ * @returns {*} 可以經訊息通道帶回名稱與訊息的 Error，或原本的值
+ */
+export const toBgMessageError = (err) => {
+  if (
+    Object.prototype.toString.call(err) === "[object Error]" ||
+    typeof err?.message !== "string"
+  ) {
+    return err;
+  }
+  const named =
+    typeof err.name === "string" && err.name && err.name !== "Error";
+  const message =
+    named && BG_ERROR_NAME_RE.test(err.name) && isPolyfilledChannel()
+      ? `Uncaught ${err.name}: ${err.message}`
+      : err.message;
+  const error = new Error(message, { cause: err });
+  if (named) {
+    error.name = err.name;
+  }
+  return error;
+};
+
 /**
  * 向扩展后台 Service Worker (Background) 发送单向或双向消息。
  * REVIEW: 该方法依赖 `browser?.runtime` API，只能在浏览器扩展环境（Content Script, Popup, Options 等）下工作。
@@ -73,7 +127,7 @@ export const sendBgMsg = (action, args) => {
 // REVIEW: 兩種常見的無害通訊錯誤：
 // 1. "Could not establish connection"（多半是網頁的內容腳本尚未載入完成或沒有回應）
 // 2. "Receiving end does not exist"（常見於使用者在不支援注入擴充功能的瀏覽器內建頁面，如 chrome://，觸發了訊息）
-const isNoReceiverError = (err) =>
+export const isNoReceiverError = (err) =>
   Boolean(
     err?.message?.includes("Could not establish connection") ||
       err?.message?.includes("Receiving end does not exist")

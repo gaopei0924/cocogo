@@ -88,6 +88,33 @@ describe("inner action channel", () => {
     expect(() => subscribeInnerAction(null)).toThrow(TypeError);
   });
 
+  // 「打開翻譯框」靠回傳值知道這個 frame 有沒有接手（見 libs/tranboxRouting.js）
+  test("reports whether a subscriber handled the action", () => {
+    expect(publishInnerAction({ action: "open_tranbox" })).toBe(false);
+
+    subscribe(() => false);
+    subscribe(() => undefined);
+    expect(publishInnerAction({ action: "open_tranbox" })).toBe(false);
+
+    const later = jest.fn(() => false);
+    subscribe(() => true);
+    subscribe(later);
+    expect(publishInnerAction({ action: "open_tranbox" })).toBe(true);
+    // 有人接手之後，其餘訂閱者照樣收得到
+    expect(later).toHaveBeenCalledTimes(1);
+  });
+
+  test("only a literal true counts as handled; a failing listener does not", () => {
+    subscribe(() => "yes");
+    subscribe(() => 1);
+    subscribe(() => ({ handled: true }));
+    subscribe(() => {
+      throw new Error("boom");
+    });
+
+    expect(publishInnerAction({ action: "open_tranbox" })).toBe(false);
+  });
+
   test("publishing never touches the page DOM", () => {
     const documentDispatch = jest.spyOn(document, "dispatchEvent");
     const windowDispatch = jest.spyOn(window, "dispatchEvent");

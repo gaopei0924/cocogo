@@ -567,8 +567,33 @@ export function downloadBlobFile(str, filename = "kiss-file.txt") {
   URL.revokeObjectURL(url);
 }
 
+// 術語表的條目分隔：換行、半形分號，以及中文輸入法打出來的全形分號
+const AI_TERMS_ENTRY_SEPARATOR = /\n|;|；/;
+
+/**
+ * 把一條術語拆成 [原文, 譯文]。
+ * 有半形逗號的條目照舊處理（一個字都不能變）：以半形逗號切開，取前兩段，全形逗號算內容。
+ * 規則的術語表解析後會寫進譯文快取簽章，已經寫對的條目解析結果一變，讀過的頁面就要重翻。
+ * 沒有半形逗號時才看全形逗號「，」，以第一個為界（以前這種條目整條被當成「不翻譯的術語」，等於沒作用）。
+ * @param {string} entry 一條術語
+ * @returns {[string, string]} [原文, 譯文]；沒有譯文時是空字串
+ */
+const splitAITermEntry = (entry) => {
+  if (entry.includes(",")) {
+    const [k = "", v = ""] = entry.split(",").map((s) => s.trim());
+    return [k, v];
+  }
+
+  const index = entry.indexOf("，");
+  if (index === -1) {
+    return [entry.trim(), ""];
+  }
+  return [entry.slice(0, index).trim(), entry.slice(index + 1).trim()];
+};
+
 /**
  * 解析用户输入的 AI 专业术语库字符串（格式：原文,译文 每行或以分号分隔一个词）
+ * 全形的逗號「，」與分號「；」也接受（見 splitAITermEntry）。
  * @param {string} termsString
  * @returns {Record<string, string>} 键值对字典对象
  */
@@ -578,16 +603,29 @@ export function parseAITerms(termsString) {
   try {
     return Object.fromEntries(
       termsString
-        .split(/\n|;/)
-        .map((line) => {
-          const [k = "", v = ""] = line.split(",").map((s) => s.trim());
-          return [k, v];
-        })
+        .split(AI_TERMS_ENTRY_SEPARATOR)
+        .map(splitAITermEntry)
         .filter(([k]) => k)
     );
   } catch (err) {
     return {};
   }
+}
+
+/**
+ * 術語表的辨識結果，給設定頁在輸入框下方即時顯示：總共認得幾條、哪幾條沒有譯文。
+ * 沒有譯文的術語翻譯時會保留原文；使用者如果是分隔符號打錯（例如用了冒號），
+ * 會在這裡看到整條被列為「沒有譯文」，不必等翻譯結果不對才發現。
+ * @param {string} termsString 輸入框的內容
+ * @returns {{ count: number, untranslated: string[] }}
+ */
+export function summarizeAITerms(termsString) {
+  const glossary = parseAITerms(termsString);
+  const terms = Object.keys(glossary);
+  return {
+    count: terms.length,
+    untranslated: terms.filter((term) => !glossary[term]),
+  };
 }
 
 /**

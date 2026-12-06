@@ -26,6 +26,7 @@ export default function Selection({
   const {
     boxSize,
     setBoxSize,
+    getPreferredBoxSize,
     boxPosition,
     setBoxPosition,
     simpleStyle,
@@ -42,6 +43,7 @@ export default function Selection({
   const {
     showBox,
     setShowBox,
+    boxAutoFocus,
     showBtn,
     text,
     setText,
@@ -49,6 +51,7 @@ export default function Selection({
     position,
     handleOpenTranbox,
     handleToggleTranbox,
+    hasNewSelection,
     btnEvent,
   } = useSelectionController({
     tranboxSetting,
@@ -56,6 +59,8 @@ export default function Selection({
     boxOffsetX,
     boxOffsetY,
     boxSize,
+    setBoxSize,
+    getPreferredBoxSize,
     setBoxPosition,
     hideClickAway,
   });
@@ -66,6 +71,7 @@ export default function Selection({
     setShowBox,
     handleOpenTranbox,
     handleToggleTranbox,
+    hasNewSelection,
     contextMenuType,
     uiLang,
   });
@@ -76,6 +82,7 @@ export default function Selection({
       {
         <TranBox
           showBox={showBox}
+          autoFocus={boxAutoFocus}
           text={text}
           setText={setText}
           boxSize={boxSize}
@@ -108,7 +115,8 @@ export default function Selection({
           uiLang={uiLang}
           onTrigger={(e) => {
             e.stopPropagation();
-            handleOpenTranbox();
+            // 用鍵盤按的（Tab 到按鈕再按 Enter 或空白鍵）才把焦點移進翻譯框
+            handleOpenTranbox(undefined, { focus: e?.type === "keydown" });
           }}
         />
       )}

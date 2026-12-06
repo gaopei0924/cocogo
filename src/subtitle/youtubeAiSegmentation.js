@@ -60,6 +60,7 @@ export function getChunkContext(
  * @param {string} [param0.prevContext=""] 前一分块的简短上下文。
  * @param {string} [param0.nextContext=""] 后一分块的简短上下文。
  * @param {Function} [param0.onSubtitleChunk] AI 流式返回完整句子时的增量回调。
+ * @param {Function} [param0.onSegmentError] AI 斷句失敗、改用內建斷句時的通知（影片或字幕軌切換造成的中止不算）。
  * @param {AbortSignal} [param0.signal] 当前字幕处理生命周期的取消信号。
  * @returns {Promise<Array<object>>} AI 断句后的字幕条目；失败时返回可保留的非语音条目。
  */
@@ -76,6 +77,7 @@ export async function aiSegment({
   prevContext = "",
   nextContext = "",
   onSubtitleChunk,
+  onSegmentError,
   signal,
   setting,
 }) {
@@ -205,6 +207,11 @@ export async function aiSegment({
     }
   } catch (err) {
     logger.info("Youtube Provider: ai segmentation", err);
+    // 這一塊接下來會改用內建斷句；讓呼叫端有機會告訴使用者原因（例如金鑰不對）。
+    // 換影片、換字幕軌造成的中止不是失敗，不通知
+    if (err?.name !== "AbortError" && !signal?.aborted) {
+      onSegmentError?.(err);
+    }
   }
 
   return [
@@ -214,8 +221,27 @@ export async function aiSegment({
 }
 
 /**
+ * 目前播放位置該先處理哪一塊：第一個還沒播完的區塊（最後一句的結束時間不早於播放位置）。
+ * 接著上次的進度看、從帶時間的連結點進來、看到一半才打開 AI 斷句時，就不必先處理（也不必付費）沒在看的開頭。
+ * 區塊怎麼切不變，所以每一塊的快取照樣用得到。
+ *
+ * @param {Array<Array<object>>} chunks 已切分的字幕事件分塊。
+ * @param {number} [timeMs] 播放器目前時間，單位毫秒；讀不到或還在開頭時從第一塊開始。
+ * @returns {number} 要先處理的區塊索引；播放位置已經超過最後一塊時回傳最後一塊。
+ */
+export function findChunkIndexForTime(chunks, timeMs) {
+  if (!chunks?.length || !Number.isFinite(timeMs) || timeMs <= 0) return 0;
+
+  const index = chunks.findIndex((chunkEvents) => {
+    const last = chunkEvents[chunkEvents.length - 1];
+    return last && last.end >= timeMs;
+  });
+  return index === -1 ? chunks.length - 1 : index;
+}
+
+/**
  * 将 YouTube 原始字幕事件转换为可渲染字幕条目。
- * AI 模式下优先处理首块以便尽快出字幕，剩余块在后台增量处理。
+ * AI 模式下优先处理播放位置所在的那一块以便尽快出字幕，其余块按播放窗口增量处理。
  *
  * @param {object} param0 参数对象。
  * @param {string} param0.videoId 当前视频 ID。
@@ -232,7 +258,9 @@ export async function aiSegment({
  * @param {Function} param0.builtinSegment 内置断句降级函数。
  * @param {Function} param0.formatSubtitles 内置规则格式化函数。
  * @param {Function} param0.onAppendSubtitles 后台分块完成时的增量回调。
+ * @param {Function} [param0.onSegmentError] 某一塊 AI 斷句失敗、改用內建斷句時的通知。
  * @param {Function} param0.getCurrentVideoId 读取当前页面视频 ID 的函数，用于二次竞态检查。
+ * @param {Function} [param0.getCurrentTimeMs] 讀取播放器目前時間（毫秒）的函式；有給就從播放位置所在的區塊開始，沒給就從第一塊開始。
  * @param {AbortSignal} [param0.signal] 当前字幕处理生命周期的取消信号。
  * @returns {Promise<[Array<object>, number]>} 字幕条目数组与处理进度百分比。
  */
@@ -251,7 +279,9 @@ export async function eventsToSubtitles({
   builtinSegment,
   formatSubtitles,
   onAppendSubtitles,
+  onSegmentError,
   getCurrentVideoId,
+  getCurrentTimeMs,
   signal,
 }) {
   const { segSlug, transApis, chunkLength, toLang } = setting;
@@ -275,7 +305,12 @@ export async function eventsToSubtitles({
       return [builtinSegment(events, flatEvents, fromLang, setting), 100];
     }
 
-    const firstChunkEvents = eventChunks[0];
+    // 到這裡才讀播放時間（前面可能等過影片內容分析），先處理使用者正在看的那一塊
+    const firstChunkIndex = findChunkIndexForTime(
+      eventChunks,
+      getCurrentTimeMs?.()
+    );
+    const firstChunkEvents = eventChunks[firstChunkIndex];
     const firstChunkProgressed = Math.floor(100 / eventChunks.length);
     const firstBatchSubtitles = await aiSegment({
       videoId,
@@ -287,10 +322,11 @@ export async function eventsToSubtitles({
       docInfo,
       formatSubtitles,
       clearSegmentTranslation: shouldClearSegmentTranslation,
-      prevContext: "",
-      nextContext: getChunkContext(eventChunks, 0, "next"),
+      prevContext: getChunkContext(eventChunks, firstChunkIndex, "prev"),
+      nextContext: getChunkContext(eventChunks, firstChunkIndex, "next"),
       signal,
       setting,
+      onSegmentError,
       onSubtitleChunk: ({ subtitles }) => {
         if (
           !subtitles?.length ||
@@ -304,7 +340,7 @@ export async function eventsToSubtitles({
         onAppendSubtitles({
           subtitles,
           progressed: firstChunkProgressed,
-          chunkNum: 1,
+          chunkNum: firstChunkIndex + 1,
         });
       },
     });
@@ -322,7 +358,7 @@ export async function eventsToSubtitles({
 
     const scheduler = createAiChunkScheduler({
       chunks: eventChunks,
-      firstDoneIndex: 0,
+      firstDoneIndex: firstChunkIndex,
       videoId,
       fromLang,
       toLang,
@@ -335,6 +371,7 @@ export async function eventsToSubtitles({
       formatSubtitles,
       clearSegmentTranslation: shouldClearSegmentTranslation,
       onAppendSubtitles,
+      onSegmentError,
       getCurrentVideoId,
       signal,
     });
@@ -349,8 +386,8 @@ export async function eventsToSubtitles({
 /**
  * 创建按播放窗口懒处理 AI 字幕块的调度器。
  *
- * 该调度器只负责首块之后的 AI 断句 chunk：外层会先处理首块以保证字幕尽快上屏，
- * 后续 chunk 只有进入播放器当前时间 + `preTrans` 的前瞻窗口时才会请求 AI，避免长视频
+ * 该调度器只负责首块以外的 AI 断句 chunk：外层会先处理首块（播放位置所在的那一塊）以保证字幕尽快上屏，
+ * 其余 chunk 只有进入播放器当前时间 + `preTrans` 的前瞻窗口时才会请求 AI，避免长视频
  * 在用户尚未观看的位置提前消耗大量 token。
  *
  * @param {object} params 调度器依赖与运行上下文。
@@ -368,9 +405,10 @@ export async function eventsToSubtitles({
  * @param {Function} params.formatSubtitles AI 断句失败时的内置降级断句函数。
  * @param {boolean} params.clearSegmentTranslation 是否清空 AI 断句返回的翻译，交给后续翻译服务重翻。
  * @param {Function} params.onAppendSubtitles chunk 完成或流式返回时合并字幕的回调。
+ * @param {Function} [params.onSegmentError] 某一塊 AI 斷句失敗、改用內建斷句時的通知。
  * @param {Function} params.getCurrentVideoId 读取当前页面视频 ID 的函数。
  * @param {AbortSignal} [params.signal] 当前字幕处理生命周期的取消信号。
- * @returns {{scheduleUntil: Function}} 返回按播放窗口调度后续 chunk 的控制对象。
+ * @returns {{scheduleUntil: Function, isSettledAt: Function, isSettledBetween: Function}} 返回按播放窗口调度后续 chunk 的控制对象。
  */
 export function createAiChunkScheduler({
   chunks,
@@ -387,6 +425,7 @@ export function createAiChunkScheduler({
   formatSubtitles,
   clearSegmentTranslation,
   onAppendSubtitles,
+  onSegmentError,
   getCurrentVideoId,
   signal,
 }) {
@@ -479,6 +518,7 @@ export function createAiChunkScheduler({
         nextContext: getChunkContext(chunks, index, "next"),
         signal,
         setting,
+        onSegmentError,
         onSubtitleChunk: ({ subtitles }) => {
           if (
             !subtitles?.length ||
@@ -576,6 +616,45 @@ export function createAiChunkScheduler({
         endTimeMs: currentTimeMs + preTrans * 1000,
       };
       return pump();
+    },
+
+    /**
+     * 這個時間點所在的區塊是不是已經處理完（AI 斷好了，或失敗後已經改用內建斷句）。
+     * provider 靠它決定要不要先顯示暫時的原文：處理完的區塊裡 AI 沒給字幕的地方就是不顯示，
+     * 補上原文的話會一直停在「...」等不到翻譯。
+     *
+     * @param {number} timeMs 播放器目前時間，單位毫秒。
+     * @returns {boolean}
+     */
+    isSettledAt(timeMs) {
+      const index = chunks.findIndex((chunkEvents) => {
+        const first = chunkEvents[0];
+        const last = chunkEvents[chunkEvents.length - 1];
+        return first && last && timeMs >= first.start && timeMs <= last.end;
+      });
+      return (
+        index !== -1 && (states[index] === "done" || states[index] === "failed")
+      );
+    },
+
+    /**
+     * 兩個時間點之間的區塊是不是都已經處理完。句子快速鍵靠它判斷要不要跳：
+     * 中間夾著還沒處理的區塊時，那裡的句子還不在字幕陣列裡，跳過去會一口氣跳好幾分鐘。
+     * 區塊之間沒有字幕的空檔不算。
+     *
+     * @param {number} fromMs 較早的時間，單位毫秒。
+     * @param {number} toMs 較晚的時間，單位毫秒。
+     * @returns {boolean}
+     */
+    isSettledBetween(fromMs, toMs) {
+      return chunks.every((chunkEvents, index) => {
+        const first = chunkEvents[0];
+        const last = chunkEvents[chunkEvents.length - 1];
+        if (!first || !last || last.end <= fromMs || first.start >= toMs) {
+          return true;
+        }
+        return states[index] === "done" || states[index] === "failed";
+      });
     },
   };
 }

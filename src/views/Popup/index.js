@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Box from "@mui/material/Box";
 import Divider from "@mui/material/Divider";
 import { sendBgMsg, sendTopFrameMsg, getCurTab } from "../../libs/msg";
@@ -26,8 +26,10 @@ import {
   shouldProbeDocument,
 } from "./popupStatus";
 import { useBlacklistRemoval } from "./useBlacklistRemoval";
+import { waitForTabRule } from "./waitForTabRule";
 import TranForm from "../Selection/TranForm";
 import { useSetting } from "../../hooks/Setting";
+import { isInBlacklist } from "../../libs/blacklist";
 
 // 本頁設定維持原寬度；文字翻譯分頁一列有三個下拉選單，放寬一點才看得清楚選了什麼
 const POPUP_WIDTH = 360;
@@ -45,6 +47,9 @@ async function queryTabRule() {
     return undefined;
   }
 }
+
+// 等分頁載入時用的計時（waitForTabRule 的 sleep）
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * 取得目前分頁（網址與 id）；失敗時回傳 null。
@@ -118,6 +123,38 @@ async function diagnoseTab(tab) {
 }
 
 /**
+ * 清單裡內容沒變的項目沿用上一次的物件；整份都沒變時連陣列也沿用。
+ *
+ * 這個畫面會跟著別處存的設定更新（獨立的翻譯視窗可能開很久）。翻譯結果的元件用服務設定的
+ * 物件引用判斷要不要重新翻譯，而展開提示詞每次都產生新物件：不這樣做的話，設定頁改了不相干的
+ * 服務、提示詞或字幕設定，視窗裡的文字就會被每個服務重新送出一次（進行中的串流翻譯會中斷重來）。
+ *
+ * @param {Array<Object>} list
+ * @returns {Array<Object>}
+ */
+function useUnchangedItems(list) {
+  const prevRef = useRef({ list: [], jsons: [] });
+
+  return useMemo(() => {
+    const prev = prevRef.current;
+    const prevByJson = new Map(
+      prev.jsons.map((json, index) => [json, prev.list[index]])
+    );
+    const jsons = list.map((item) => JSON.stringify(item));
+    const items = list.map((item, index) => {
+      const kept = prevByJson.get(jsons[index]);
+      return kept === undefined ? item : kept;
+    });
+    const isSame =
+      items.length === prev.list.length &&
+      items.every((item, index) => item === prev.list[index]);
+    const next = isSame ? prev.list : items;
+    prevRef.current = { list: next, jsons };
+    return next;
+  }, [list]);
+}
+
+/**
  * 文本翻译面板组件 (用于直接在 Popup 中输入文本进行翻译)
  */
 function Trantab() {
@@ -141,9 +178,11 @@ function Trantab() {
     prompts,
     subtitleSetting,
   } = setting || {};
-  const resolvedTransApis = useMemo(
-    () => resolveApiPromptList(transApis, prompts, subtitleSetting),
-    [prompts, subtitleSetting, transApis]
+  const resolvedTransApis = useUnchangedItems(
+    useMemo(
+      () => resolveApiPromptList(transApis, prompts, subtitleSetting),
+      [prompts, subtitleSetting, transApis]
+    )
   );
 
   return (
@@ -225,6 +264,8 @@ export default function Popup() {
   useDocumentLang();
   // 讀取狀態：loading（等待內容腳本回應）→ ready 或 unavailable
   const [status, setStatus] = useState(POPUP_STATUS.LOADING);
+  // 分頁還在載入、內容腳本還沒啟動：載入中的畫面多一句說明（載入完會自動換成設定畫面）
+  const [waitingForPage, setWaitingForPage] = useState(false);
   // 目前分頁與診斷結果（只在無法使用時用來判斷原因）
   const [tab, setTab] = useState(null);
   const [diagnosis, setDiagnosis] = useState(null);
@@ -257,6 +298,12 @@ export default function Popup() {
     }
   }, []);
 
+  // 黑名單裡的網站，內容腳本啟動後也不會回覆：不必等頁面載入，直接顯示「已加入黑名單」的畫面。
+  // 用 ref 讀最新的設定，不讓設定變動重跑下面的查詢
+  const { setting: contextSetting } = useSetting();
+  const blacklistRef = useRef("");
+  blacklistRef.current = contextSetting?.blacklist || "";
+
   // 页面挂载时：获取当前网页的规则和全局配置
   useEffect(() => {
     if (isSeparate) {
@@ -265,7 +312,16 @@ export default function Popup() {
 
     let cancelled = false;
     (async () => {
-      const res = await queryTabRule();
+      // 分頁還在載入時先等內容腳本啟動，問到了就直接顯示設定（見 waitForTabRule.js）
+      const { res, tab: waitedTab } = await waitForTabRule({
+        queryRule: queryTabRule,
+        queryTab: queryCurrentTab,
+        sleep,
+        now: () => Date.now(),
+        isCancelled: () => cancelled,
+        onPageLoading: () => setWaitingForPage(true),
+        skipWait: (curTab) => isInBlacklist(curTab?.url, blacklistRef.current),
+      });
       if (cancelled) return;
 
       if (isRuleResponse(res)) {
@@ -275,7 +331,7 @@ export default function Popup() {
         return;
       }
 
-      const curTab = await queryCurrentTab();
+      const curTab = waitedTab || (await queryCurrentTab());
       const curDiagnosis = await diagnoseTab(curTab);
       if (cancelled) return;
       setTab(curTab);
@@ -317,7 +373,7 @@ export default function Popup() {
       return <Trantab />;
     }
     if (status === POPUP_STATUS.LOADING) {
-      return <PopupLoading />;
+      return <PopupLoading waitingForPage={waitingForPage} />;
     }
     if (status === POPUP_STATUS.UNAVAILABLE) {
       return (

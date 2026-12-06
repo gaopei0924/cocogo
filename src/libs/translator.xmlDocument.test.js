@@ -5,6 +5,9 @@
  *    比對不到就當成一般文字送出：「1815<sup>1</sup>」的註腳編號掉了上標，譯文變成「18151」。
  * 2. 譯文要經 setElementHtml 寫回，XML 文件才不會因為 <br>、<img> 丟 SyntaxError
  *    （XML 文件本身的行為在 xmlDocument.test.js 測）。
+ * 3. 「重新翻譯畫面上的段落」在 XHTML 章節裡走 #cleanupDirectTranslations 加 #processNode：
+ *    把測試文件切成真的 XML 文件（tagName 小寫、innerHTML 以 XML 語法解析），
+ *    這條路上用 innerHTML 寫 HTML 語法、或拿 tagName 直接比大寫，都會讓測試失敗。
  */
 jest.mock("../apis", () => ({ apiTranslate: jest.fn() }));
 jest.mock("./msg", () => ({ sendBgMsg: jest.fn() }));
@@ -12,12 +15,16 @@ jest.mock("./log", () => ({
   ...jest.requireActual("./log"),
   kissLog: jest.fn(),
 }));
+// CRA 的 Jest 設定 resetMocks: true：預設回傳 undefined（一般網頁），要當章節 iframe 時在測試裡設定
+jest.mock("./hostRelayout", () => ({ createHostRelayout: jest.fn() }));
 jest.mock("./xmlDocument", () => ({
   ...jest.requireActual("./xmlDocument"),
   setElementHtml: jest.fn(),
 }));
 
 const { apiTranslate } = require("../apis");
+const { createHostRelayout } = require("./hostRelayout");
+const { kissLog } = require("./log");
 const { Translator } = require("./translator");
 const { setElementHtml } = require("./xmlDocument");
 
@@ -30,7 +37,7 @@ const flushAsync = async () => {
   }
 };
 
-const createTranslator = () =>
+const createTranslator = (rule = {}) =>
   new Translator({
     rule: {
       transOpen: "true",
@@ -43,6 +50,7 @@ const createTranslator = () =>
       scanAll: "false",
       transTitle: "false",
       hasRichText: "true",
+      ...rule,
     },
     setting: {
       uiLang: "en",
@@ -51,6 +59,9 @@ const createTranslator = () =>
       mouseHoverSetting: {},
       customStyles: [],
       transApis: [],
+      // 清單是空的，規則選的服務找不到：要同意使用第三方服務，才會用預設的 Google 翻譯
+      // （沒同意就不送出，見 libs/missingService.js）
+      thirdPartyConsent: "granted",
     },
   });
 
@@ -138,5 +149,98 @@ describe("Translator in XHTML book chapters", () => {
     expect(setElementHtml).toHaveBeenCalledTimes(1);
     expect(setElementHtml.mock.calls[0][0]).toBe(translation);
     expect(translation.querySelector("img")).not.toBeNull();
+  });
+
+  // jsdom 的測試文件是 HTML 文件，而且沒有辦法用設定改成 XML 文件（Jest 27 的 docblock 不能帶 jsdom 選項）。
+  // 這裡把同一份文件的解析模式切成 XML、型別改成 application/xhtml+xml，
+  // 跟閱讀器用 blob: 載入的 XHTML 章節一樣：之後建立的元素 tagName 是小寫，innerHTML 以 XML 語法解析
+  describe("re-translating the paragraphs on screen in an XHTML chapter", () => {
+    const XHTML_NS = "http://www.w3.org/1999/xhtml";
+    let documentImpl;
+    let savedMode;
+
+    beforeEach(() => {
+      const implSymbol = Object.getOwnPropertySymbols(document).find(
+        (symbol) => symbol.description === "impl"
+      );
+      documentImpl = document[implSymbol];
+      savedMode = {
+        parsingMode: documentImpl._parsingMode,
+        contentType: documentImpl.contentType,
+      };
+      documentImpl._parsingMode = "xml";
+      documentImpl.contentType = "application/xhtml+xml";
+      // 閱讀器的章節 iframe：段落在不在目前這一頁照 #viewNodes 判斷
+      createHostRelayout.mockImplementation(() => ({
+        schedule: jest.fn(),
+        stop: jest.fn(),
+      }));
+    });
+
+    afterEach(() => {
+      documentImpl._parsingMode = savedMode.parsingMode;
+      documentImpl.contentType = savedMode.contentType;
+    });
+
+    test("the translation is replaced, tag names still match and the HTML goes through setElementHtml", async () => {
+      document.body.innerHTML = `<main xmlns="${XHTML_NS}" id="root"><p id="target">The letter was dated 1815<sup>1</sup> and sealed,<img src="seal.png" alt=""/> with red wax.</p></main>`;
+      const target = document.getElementById("target");
+      // 前提：這真的是 XML 文件，HTML 語法寫不進去
+      expect(document.contentType).toBe("application/xhtml+xml");
+      expect(target.tagName).toBe("p");
+      expect(target.querySelector("sup").tagName).toBe("sup");
+      expect(() => {
+        document.createElement("div").innerHTML = "a<br>b";
+      }).toThrow();
+
+      let round = "舊";
+      apiTranslate.mockImplementation(({ text }) =>
+        Promise.resolve({ trText: `${round}譯：${text}`, isSame: false })
+      );
+      const translator = createTranslator({ transOnly: "true" });
+      await flushAsync();
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+      // 上標整個換成占位符；圖片也不當成文字送出
+      const firstText = requestText();
+      expect(firstText).toContain("1815{1} and sealed");
+      expect(firstText).not.toContain("seal.png");
+      const oldInner = translationOf(target);
+      expect(oldInner.textContent).toContain("舊譯：");
+      expect(setElementHtml).toHaveBeenCalledTimes(1);
+
+      round = "新";
+      expect(translator.retranslateVisible()).toBe(1);
+      await flushAsync();
+
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+      const [{ text, refreshCache }] = apiTranslate.mock.calls[1];
+      expect(refreshCache).toBe(true);
+      // 重送的文字跟第一次一樣：上標的比對沒有因為小寫的 tagName 失效
+      expect(text).toBe(firstText);
+
+      const newInner = translationOf(target);
+      expect(newInner).not.toBe(oldInner);
+      expect(newInner.textContent).toBe(
+        "新譯：The letter was dated 18151 and sealed, with red wax."
+      );
+      expect(newInner.querySelector("sup")?.textContent).toBe("1");
+      expect(newInner.querySelector("img")).not.toBeNull();
+      expect(setElementHtml).toHaveBeenCalledTimes(2);
+      expect(setElementHtml.mock.calls[1][0]).toBe(newInner);
+      // 只有一份譯文；隱藏原文時原文沒有露出來
+      expect(
+        target.querySelectorAll(`.${Translator.KISS_CLASS.inner}`)
+      ).toHaveLength(1);
+      const visibleOriginal = [...target.childNodes]
+        .filter(
+          (node) => !node.classList?.contains(Translator.KISS_CLASS.warpper)
+        )
+        .map((node) => node.textContent)
+        .join("")
+        .trim();
+      expect(visibleOriginal).toBe("");
+      // 沒有任何一步丟錯（寫入失敗、比對失敗都會記到 kissLog）
+      expect(kissLog).not.toHaveBeenCalled();
+    });
   });
 });

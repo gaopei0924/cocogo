@@ -83,7 +83,20 @@ const genLineStyle = (style, color, thickness = 1) => `
   }
 `;
 
-const genBuiltinStyles = (color = DEFAULT_COLOR) => ({
+// 中日韓字型沒有斜體字。原文是斜體時（<i>、<em>，或整段用 CSS 設成斜體的引文、書信），
+// 譯文會跟著套用，瀏覽器只好把每個方塊字硬壓歪，又醜又難讀。
+// 這裡只關掉「合成」出來的斜體：譯文裡的英文人名、數字有真正的斜體字型，照樣是斜體。
+// font-synthesis-style 會繼承，譯文裡面的 <i>、<em> 也一起管到；譯文語言靠 translator.js 設在
+// 譯文元素上的 lang 判斷，其他語言的譯文不受影響。
+// 巢狀選擇器以 & 開頭：shadow root 用的是原始字串（見 genTextClass），舊版 CSS Nesting 只吃得下符號開頭的。
+// 每個內建樣式都帶這一段（見 genBuiltinStyles）；自訂樣式不動，要的話可以把這一段照抄進去
+const CJK_UPRIGHT = `
+  &:lang(zh), &:lang(ja), &:lang(ko) {
+    font-synthesis-style: none;
+  }
+`;
+
+const genBaseBuiltinStyles = (color = DEFAULT_COLOR) => ({
   // 閱讀（推薦）：中文接在英文段落下方時，原本沿用英文的 1.4–1.5 行高會擠在一起。
   // 行高 1.8 只作用在譯文那幾行；字距 .02em 讓方塊字不黏；透明度 .88 讓譯文略淡於原文、一眼分得出。
   // 「僅顯示譯文」時沒有原文可比，調淡只會讓灰字網站的內文掉到 AA 以下，所以恢復不透明。
@@ -210,6 +223,15 @@ const genBuiltinStyles = (color = DEFAULT_COLOR) => ({
     };
   `,
 });
+
+// 內建樣式：每一個（包含「無樣式」）後面都接上 CJK_UPRIGHT
+const genBuiltinStyles = (color) =>
+  Object.fromEntries(
+    Object.entries(genBaseBuiltinStyles(color)).map(([slug, code]) => [
+      slug,
+      `${code}${CJK_UPRIGHT}`,
+    ])
+  );
 
 /**
  * 根据内置样式和用户自定义样式，生成唯一的 CSS Class 类名映射与全局样式表字符串

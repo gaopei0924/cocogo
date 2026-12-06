@@ -116,6 +116,23 @@ describe("劃詞翻譯按鈕", () => {
     act(() => root.unmount());
   });
 
+  // 呼叫端（Selection/index.js）看事件種類決定開框後要不要把焦點移進翻譯框
+  test("觸發時把事件交給呼叫端：鍵盤按的是 keydown，滑鼠按的是 mouseup", () => {
+    const { button, onTrigger, root } = renderBtn();
+    tabTo(button);
+    key(button, "Enter");
+    act(() => {
+      button.dispatchEvent(
+        realEvent(new MouseEvent("mouseup", { bubbles: true }))
+      );
+    });
+    expect(onTrigger.mock.calls.map(([event]) => event.type)).toEqual([
+      "keydown",
+      "mouseup",
+    ]);
+    act(() => root.unmount());
+  });
+
   test("Shift+Tab 移到按鈕也一樣能觸發", () => {
     const { button, onTrigger, root } = renderBtn();
     key(document.body, "Shift");

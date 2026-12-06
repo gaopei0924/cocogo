@@ -12,6 +12,7 @@ import {
   MSG_HOVERNODE_TOGGLE,
   MSG_MOUSEHOVER_TOGGLE,
   MSG_TRANS_PUTRULE,
+  MSG_TRANS_REFRESH,
   MSG_TRANS_TOGGLE,
   MSG_TRANS_TOGGLE_ONLY,
   MSG_TRANS_TOGGLE_STYLE,
@@ -33,7 +34,14 @@ const FRAME_RELAY_ACTIONS = new Set([
   MSG_MOUSEHOVER_TOGGLE,
   MSG_TRANSINPUT_TOGGLE,
   MSG_HOVERNODE_TOGGLE,
+  // 網頁面板的「重新翻譯畫面上的段落」：Kobo 畫面上的段落在章節 iframe 裡，頂層自己沒有
+  MSG_TRANS_REFRESH,
 ]);
+
+// 只經背景頁廣播、不走油猴模式 postMessage 的動作。
+// 🔒 「重新翻譯畫面上的段落」不讀快取、每次都重新計費；postMessage 連父頁面的網頁腳本都送得進來，
+//    收下的話網頁就能一直叫 iframe 重送、花使用者的額度（見 translatorManager.js #handleInnerMessage）
+const EXT_ONLY_RELAY_ACTIONS = new Set([MSG_TRANS_REFRESH]);
 
 /**
  * 動作是否屬於可轉發給子 frame 的清單。
@@ -42,6 +50,14 @@ const FRAME_RELAY_ACTIONS = new Set([
  */
 export const isFrameRelayAction = (action) =>
   typeof action === "string" && FRAME_RELAY_ACTIONS.has(action);
+
+/**
+ * 油猴模式能不能用 postMessage 轉發（或接受）這個動作：可轉發、而且不是只走背景頁的動作。
+ * @param {unknown} action
+ * @returns {boolean}
+ */
+export const isPostMessageRelayAction = (action) =>
+  isFrameRelayAction(action) && !EXT_ONLY_RELAY_ACTIONS.has(action);
 
 /**
  * 轉發給子 frame 的參數：規則更新只留白名單欄位（libs/ruleSecurity.js），其餘動作不帶參數。

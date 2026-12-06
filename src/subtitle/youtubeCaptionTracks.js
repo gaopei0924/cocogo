@@ -122,15 +122,91 @@ export function findCaptionTrack(captionTracks, lang, kind) {
   return captionTrack;
 }
 
+/**
+ * 拿不到字幕軌清單時，把攔截到的請求本身當作原文字幕軌：
+ * 去掉 tlang（YouTube 自動翻譯）與 name，lang、kind 照原本的請求。
+ * 回傳新的 URL，不改動傳進來的 potUrl。
+ *
+ * @param {URL} potUrl 當前攔截到的 timedtext 請求 URL。
+ * @returns {URL} 原文字幕軌的 URL，交給 getSubtitleEvents 當 capUrl。
+ */
+export function getInterceptedSourceUrl(potUrl) {
+  const url = new URL(potUrl.href);
+  url.searchParams.delete("tlang");
+  url.searchParams.delete("name");
+  return url;
+}
+
+// 同一頁可能有好幾處寫到 ytInitialPlayerResponse，最多試這麼多處，避免異常頁面掃太久
+const MAX_PLAYER_RESPONSE_ATTEMPTS = 5;
+
+/**
+ * 從 start 位置的「{」開始，找出與它配對的「}」。
+ * 會跳過雙引號字串裡的內容（含跳脫字元），影片說明裡的「}」「};」不會被當成結尾。
+ *
+ * @param {string} text 原始文字。
+ * @param {number} start 「{」所在的位置。
+ * @returns {number} 配對的「}」位置；找不到時回傳 -1。
+ */
+function findJsonObjectEnd(text, start) {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === '"') {
+        inString = false;
+      }
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * 從影片頁的 HTML 取出 ytInitialPlayerResponse 物件。
+ * 以前用正規表示式抓到第一個「};」為止：影片說明裡只要出現「};」（例如貼了程式碼）就會在半路截斷，
+ * 解析失敗後整部影片拿不到字幕軌清單。這裡改成照括號與字串配對找結尾，並依序嘗試頁面上的每一處寫入。
+ *
+ * @param {string} html 影片頁的 HTML。
+ * @returns {object|null} 解析出的物件；找不到或都解析失敗時回傳 null。
+ */
+export function extractPlayerResponse(html) {
+  if (typeof html !== "string") return null;
+
+  const re = /ytInitialPlayerResponse\s*=\s*\{/g;
+  for (let attempt = 0; attempt < MAX_PLAYER_RESPONSE_ATTEMPTS; attempt += 1) {
+    if (!re.exec(html)) return null;
+    // 比對到的最後一個字元就是物件開頭的「{」；解析失敗時下一輪從它後面繼續找
+    const start = re.lastIndex - 1;
+    const end = findJsonObjectEnd(html, start);
+    // 配不到結尾（例如這一處其實在別的字串裡）：換下一處
+    if (end < 0) continue;
+    try {
+      return JSON.parse(html.slice(start, end + 1));
+    } catch (err) {
+      logger.debug("Youtube Provider: parse ytInitialPlayerResponse", err);
+    }
+  }
+  return null;
+}
+
 let captionTracksCache = null;
 
 async function fetchCaptionTracks(videoId) {
   try {
     const url = `https://www.youtube.com/watch?v=${videoId}`;
     const html = await fetch(url).then((r) => r.text());
-    const match = html.match(/ytInitialPlayerResponse\s*=\s*(\{.*?\});/s);
-    if (!match) return {};
-    const data = JSON.parse(match[1]);
+    const data = extractPlayerResponse(html);
+    if (!data) return {};
     return {
       captionTracks:
         data.captions?.playerCaptionsTracklistRenderer?.captionTracks,

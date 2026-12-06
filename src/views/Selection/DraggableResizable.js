@@ -7,8 +7,10 @@ import { limitNumber } from "../../libs/utils";
 import {
   getMaxTranBoxContentWidth,
   getMaxTranBoxContentHeight,
+  getMinTranBoxX,
   getMaxTranBoxX,
   getMaxTranBoxY,
+  getTranBoxPageBounds,
 } from "../../libs/tranboxPosition";
 
 /**
@@ -51,6 +53,8 @@ function Pointer({
       h: size.h,
       clientX,
       clientY,
+      // 閱讀器章節裡翻譯框所在的那一頁（一般網頁是 null）。按下時量一次，拖曳中不重量
+      bounds: getTranBoxPageBounds(position, size),
     });
   }
 
@@ -129,13 +133,19 @@ function Pointer({
       }
 
       // 执行物理坐标边界控制更新 (保证翻译窗口在拖拽和缩放时不会移出屏幕可视区)
+      // 閱讀器章節裡左右只在翻譯框所在的那一頁：章節有好幾頁寬，拖出這一頁就看不到了
+      const { bounds } = origin;
       const nextSize = {
-        w: limitNumber(w, minSize.w, getMaxTranBoxContentWidth()),
+        w: limitNumber(w, minSize.w, getMaxTranBoxContentWidth(bounds)),
         h: limitNumber(h, minSize.h, getMaxTranBoxContentHeight()),
       };
 
       setPosition({
-        x: limitNumber(x, 0, getMaxTranBoxX(nextSize.w)),
+        x: limitNumber(
+          x,
+          getMinTranBoxX(bounds),
+          getMaxTranBoxX(nextSize.w, bounds)
+        ),
         y: limitNumber(y, 0, getMaxTranBoxY(nextSize.h)),
       });
       setSize(nextSize);

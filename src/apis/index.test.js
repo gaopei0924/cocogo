@@ -82,6 +82,7 @@ import {
   DEFAULT_API_SETTING,
   OPT_TRANS_BUILTINAI,
   OPT_TRANS_DEEPL,
+  OPT_TRANS_OLLAMA,
   OPT_TRANS_OPENAI,
 } from "../config";
 
@@ -384,6 +385,246 @@ describe("apiTranslate prompt queue isolation", () => {
     expect(queueKeys[0]).toBe(queueKeys[1]);
     expect(signedTexts[0]).not.toContain("prompt_a");
     expect(signedTexts[1]).not.toContain("prompt_b");
+  });
+});
+
+// 長頁面不用一批等一批：AI 服務的批次佇列最多同時兩批，要照順序帶上下文時、其他引擎維持一次一批
+describe("apiTranslate batch concurrency", () => {
+  beforeEach(() => {
+    mockGetCacheDigest.mockResolvedValue("a".repeat(64));
+    getBatchQueue.mockImplementation(() => ({
+      addTask: jest.fn().mockResolvedValue(["譯文", ""]),
+    }));
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  // 回傳這次建立佇列時的 [key, taskFn, options]
+  const queueFor = async (apiSetting) => {
+    await apiTranslate({
+      text: "hello",
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting,
+      useCache: false,
+    });
+    const { calls } = getBatchQueue.mock;
+    return calls[calls.length - 1];
+  };
+
+  test("AI services allow two batches at a time", async () => {
+    const [, , options] = await queueFor(getOpenAiApiSetting("batch prompt A"));
+
+    expect(options.maxConcurrent).toBe(2);
+  });
+
+  test("with context on, batches stay one at a time in a queue of their own", async () => {
+    const [plainKey] = await queueFor(getOpenAiApiSetting("batch prompt A"));
+    const [contextKey, , options] = await queueFor({
+      ...getOpenAiApiSetting("batch prompt A"),
+      useContext: true,
+    });
+
+    expect(options.maxConcurrent).toBe(1);
+    expect(contextKey).not.toBe(plainKey);
+  });
+
+  test("engines that are not AI keep one batch at a time", async () => {
+    const [, , options] = await queueFor({
+      ...DEFAULT_API_LIST.find((api) => api.apiType === OPT_TRANS_DEEPL),
+      apiSlug: "deepl_test",
+      key: "test-key",
+      useBatchFetch: true,
+    });
+
+    expect(options.maxConcurrent).toBe(1);
+  });
+
+  // 開著的分頁換上新的設定（見 libs/liveSetting.js）：批次只用第一筆的設定送出，新的段落不能搭上舊設定那一批
+  test("a new key, URL, model or batch size gets a queue of its own; the same setting shares one", async () => {
+    const [baseKey] = await queueFor(getOpenAiApiSetting("batch prompt A"));
+    const [sameKey] = await queueFor(getOpenAiApiSetting("batch prompt A"));
+    const changed = [];
+    for (const patch of [
+      { key: "new-key" },
+      { url: "https://proxy.example.test/v1/chat/completions" },
+      { model: "other-model" },
+      { batchSize: 3 },
+    ]) {
+      const [key] = await queueFor({
+        ...getOpenAiApiSetting("batch prompt A"),
+        ...patch,
+      });
+      changed.push(key);
+    }
+
+    expect(sameKey).toBe(baseKey);
+    changed.forEach((key) => expect(key).not.toBe(baseKey));
+    expect(new Set(changed).size).toBe(changed.length);
+    // 鍵裡只有雜湊，沒有金鑰本身
+    [baseKey, ...changed].forEach((key) => {
+      expect(key).not.toContain("test-key");
+      expect(key).not.toContain("new-key");
+    });
+  });
+
+  test("Ollama keeps one batch at a time", async () => {
+    const [, , options] = await queueFor({
+      ...DEFAULT_API_LIST.find((api) => api.apiType === OPT_TRANS_OLLAMA),
+      apiSlug: "ollama_test",
+      useBatchFetch: true,
+      useStream: false,
+    });
+
+    expect(options.maxConcurrent).toBe(1);
+  });
+});
+
+// 同一句正在翻的時候，後面一模一樣的請求等同一個結果，不再各送一次
+describe("apiTranslate identical requests in flight", () => {
+  let addTask;
+  let pending;
+
+  // 讓還在等快取、提示詞簽章的呼叫走到送出（或跟著等）那一步
+  const ticks = async (count = 10) => {
+    for (let i = 0; i < count; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+
+  const translate = (text, extra = {}) =>
+    apiTranslate({
+      text,
+      fromLang: "en",
+      toLang: "zh-TW",
+      apiSetting: getOpenAiApiSetting("batch prompt A"),
+      ...extra,
+    });
+
+  const abortError = () =>
+    new DOMException("The operation was aborted.", "AbortError");
+
+  beforeEach(() => {
+    mockGetCacheDigest.mockResolvedValue("a".repeat(64));
+    pending = [];
+    addTask = jest.fn(
+      () =>
+        new Promise((resolve, reject) => {
+          pending.push({ resolve, reject });
+        })
+    );
+    getBatchQueue.mockImplementation(() => ({ addTask }));
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("the same text requested twice is sent once and both callers get it", async () => {
+    const first = translate("Reply");
+    const second = translate("Reply");
+    await ticks();
+    expect(addTask).toHaveBeenCalledTimes(1);
+
+    pending[0].resolve(["回覆", ""]);
+
+    await expect(first).resolves.toMatchObject({ trText: "回覆" });
+    await expect(second).resolves.toMatchObject({ trText: "回覆" });
+    expect(putHttpCachePolyfill).toHaveBeenCalledTimes(1);
+  });
+
+  test("a failure reaches every waiting caller but is not remembered", async () => {
+    const first = translate("Share");
+    const second = translate("Share");
+    await ticks();
+    pending[0].reject(new Error("boom"));
+
+    await expect(first).rejects.toThrow("boom");
+    await expect(second).rejects.toThrow("boom");
+
+    // 下一次照常重送
+    const again = translate("Share");
+    await ticks();
+    expect(addTask).toHaveBeenCalledTimes(2);
+    pending[1].resolve(["分享", ""]);
+    await expect(again).resolves.toMatchObject({ trText: "分享" });
+  });
+
+  test("a waiting caller that gives up does not cancel the request", async () => {
+    const controller = new AbortController();
+    const first = translate("Like");
+    const second = translate("Like", { signal: controller.signal });
+    await ticks();
+
+    controller.abort();
+    await expect(second).rejects.toMatchObject({ name: "AbortError" });
+
+    pending[0].resolve(["讚", ""]);
+    await expect(first).resolves.toMatchObject({ trText: "讚" });
+    expect(addTask).toHaveBeenCalledTimes(1);
+  });
+
+  test("when the first caller gives up, the ones waiting translate on their own", async () => {
+    const controller = new AbortController();
+    const first = translate("Copy", { signal: controller.signal });
+    const second = translate("Copy");
+    await ticks();
+    expect(addTask).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    // 已經被取消的那一筆不再讓新的呼叫跟著等
+    const third = translate("Copy");
+    pending[0].reject(abortError());
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await ticks();
+
+    expect(addTask).toHaveBeenCalledTimes(2);
+    pending[1].resolve(["複製", ""]);
+    await expect(second).resolves.toMatchObject({ trText: "複製" });
+    await expect(third).resolves.toMatchObject({ trText: "複製" });
+  });
+
+  test("when translation is turned off, waiting callers are not resent", async () => {
+    const first = translate("Edit");
+    const second = translate("Edit");
+    await ticks();
+
+    // 關掉翻譯時請求池被清空，呼叫端本身沒有被取消
+    pending[0].reject(abortError());
+
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await expect(second).rejects.toMatchObject({ name: "AbortError" });
+    await ticks();
+    expect(addTask).toHaveBeenCalledTimes(1);
+  });
+
+  test("other formats and calls that skip the cache are not shared", async () => {
+    const all = [
+      translate("Delete"),
+      translate("Delete", { textFormat: TEXT_FORMAT_HTML }),
+      translate("Delete", { useCache: false }),
+    ];
+    await ticks();
+
+    expect(addTask).toHaveBeenCalledTimes(3);
+    pending.forEach(({ resolve }) => resolve(["刪除", ""]));
+    await expect(Promise.all(all)).resolves.toHaveLength(3);
+  });
+
+  test("a finished translation is no longer shared", async () => {
+    const first = translate("Quote");
+    await ticks();
+    pending[0].resolve(["引用", ""]);
+    await first;
+
+    // 快取的替身沒有存東西：完成後同一句會再送一次（實際上會由快取接手）
+    const second = translate("Quote");
+    await ticks();
+    expect(addTask).toHaveBeenCalledTimes(2);
+    pending[1].resolve(["引用", ""]);
+    await expect(second).resolves.toMatchObject({ trText: "引用" });
   });
 });
 

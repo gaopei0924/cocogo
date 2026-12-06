@@ -17,8 +17,8 @@ import { kissLog } from "./log";
 let listeners = [];
 
 /**
- * 訂閱內部指令。
- * @param {(message: {action: string, args?: unknown}) => void} listener
+ * 訂閱內部指令。訂閱者處理了這個指令就回傳 true（見 publishInnerAction）。
+ * @param {(message: {action: string, args?: unknown}) => (boolean|void)} listener
  * @returns {() => void} 退訂函式，重複呼叫無妨
  */
 export function subscribeInnerAction(listener) {
@@ -35,13 +35,19 @@ export function subscribeInnerAction(listener) {
  * 同步發送內部指令給所有訂閱者（與 dispatchEvent 一樣是同步的）。
  * 某個訂閱者出錯時記錄下來，不影響其他訂閱者。
  * @param {{action: string, args?: unknown}} message
+ * @returns {boolean} 有沒有訂閱者回報「處理了」（回傳 true）。
+ *   「打開翻譯框」靠它知道這個 frame 有沒有接手（見 libs/tranboxRouting.js）
  */
 export function publishInnerAction(message) {
+  let handled = false;
   listeners.forEach((listener) => {
     try {
-      listener(message);
+      if (listener(message) === true) {
+        handled = true;
+      }
     } catch (err) {
       kissLog("inner action listener", err);
     }
   });
+  return handled;
 }

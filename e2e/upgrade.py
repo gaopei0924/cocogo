@@ -27,6 +27,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright
@@ -119,6 +120,135 @@ async def reload_extension(context, manager, ext_id):
     return worker, info
 
 
+# 背景頁上次每日整理的時間（src/config/storage.js 的 STOKEY_HOUSEKEEPING_AT），只存在這台裝置
+HOUSEKEEPING_KEY = "Cocogo_housekeeping_at"
+# 背景頁啟動後延後幾秒才檢查要不要每日整理（src/background.js 的 HOUSEKEEPING_DELAY）
+HOUSEKEEPING_DELAY = 5.0
+
+
+async def housekeeping_at(page):
+    """擴充功能頁面（設定頁或 service worker）讀到的上次每日整理時間（毫秒）。"""
+    return await page.evaluate(
+        "(key) => chrome.storage.local.get(key).then((r) => r[key])", HOUSEKEEPING_KEY
+    )
+
+
+# 擴充功能失效後舊分頁上方的「請重新整理頁面」提示（src/libs/reloadHint.js 的 RELOAD_HINT_ID）
+RELOAD_HINT_ID = "cocogo-reload-hint"
+HAS_HINT_JS = f'!!document.getElementById("{RELOAD_HINT_ID}")'
+
+
+async def page_runtime_errors(manager, ext_id, prefixes):
+    """擴充功能頁「錯誤」裡，發生在這些網址的頁面上的紀錄（也就是內容腳本的錯誤）。"""
+    errors = await manager.evaluate(
+        "(id) => chrome.developerPrivate.getExtensionInfo(id)"
+        ".then((info) => (info.runtimeErrors || []).map((e) => ({message: e.message, url: e.contextUrl || ''})))",
+        ext_id,
+    )
+    return [error for error in errors if any(error["url"].startswith(p) for p in prefixes)]
+
+
+async def orphaned_tabs(context, manager, worker, ext_id, kobo, article):
+    """C. 分頁開著的時候擴充功能又重新載入一次（同一份新建置）：舊分頁裡的內容腳本失效。
+
+    舊分頁要安靜收工：已經翻好的譯文留著、不畫重試圖示、擴充功能頁的「錯誤」不多出紀錄；
+    讀者正在翻譯的分頁在頂層顯示一次「請重新整理頁面」，章節 iframe 裡不畫；沒在用的分頁不提示。
+    這一段要舊建置本身已經有這些處理，所以用新建置換新建置。
+    """
+    print("C. 分頁開著時擴充功能又重新載入一次：舊分頁的內容腳本失效")
+    prefixes = (run.KOBO_ORIGIN, run.URLS["web"])
+    idle = await context.new_page()
+    await idle.goto(article)
+    await asyncio.sleep(1.0)
+
+    # 對照組：先確定擴充功能頁真的收得到這個擴充功能的錯誤，下面「沒有多出紀錄」才有意義
+    try:
+        await manager.evaluate(
+            "(id) => chrome.developerPrivate.updateExtensionConfiguration("
+            "{extensionId: id, errorCollection: true})",
+            ext_id,
+        )
+    except Exception as err:  # noqa: BLE001  舊版 Chrome 沒有這個設定，預設就會收
+        print(f"   （沒辦法打開錯誤收集：{str(err)[:80]}）")
+    await worker.evaluate("() => { setTimeout(() => { throw new Error('cocogo-e2e-probe'); }, 0); }")
+
+    async def probe_recorded():
+        errors = await manager.evaluate(
+            "(id) => chrome.developerPrivate.getExtensionInfo(id)"
+            ".then((info) => (info.runtimeErrors || []).map((e) => e.message))",
+            ext_id,
+        )
+        return any("cocogo-e2e-probe" in message for message in errors)
+
+    check("對照組：擴充功能頁收得到這個擴充功能的錯誤", bool(await run.until(probe_recorded, timeout=6)))
+    before = await page_runtime_errors(manager, ext_id, prefixes)
+
+    worker, _ = await reload_extension(context, manager, ext_id)
+    await asyncio.sleep(1.0)
+
+    # 讀者回到 Kobo 分頁、點了一下頁面：舊的內容腳本發現自己失效
+    await kobo.bring_to_front()
+    await kobo.click("#shellp")
+    shown = await run.until(lambda: kobo.main_frame.evaluate(HAS_HINT_JS), timeout=6)
+    check("正在翻譯的 Kobo 分頁：頂層出現「請重新整理頁面」提示", bool(shown))
+    hint_text = await kobo.main_frame.evaluate(
+        f'document.getElementById("{RELOAD_HINT_ID}")?.shadowRoot?.textContent || ""'
+    )
+    check("提示是介面語言（繁體中文），有重新整理的按鈕", "重新整理" in hint_text, hint_text)
+    chapters = [frame for frame in kobo.frames if frame != kobo.main_frame]
+    in_chapters = [await frame.evaluate(HAS_HINT_JS) for frame in chapters]
+    check("章節 iframe 裡不畫提示（會讓閱讀器多量一頁）", not any(in_chapters), in_chapters)
+    check(
+        "已經翻好的譯文留著，沒有載入中的容器，也沒有重試圖示",
+        bool(await chapters_translated(kobo)),
+    )
+
+    # 翻到新的一章：新的 iframe 拿到的是新建置的內容腳本，頂層的提示還是只有一個
+    await kobo.evaluate(
+        "([n, kind, markup]) => window.addChapter(n, kind, markup)",
+        [3, pages.XHTML, pages.chapter(3)],
+    )
+    await asyncio.sleep(2.5)
+    hints = await kobo.main_frame.evaluate(
+        f'document.querySelectorAll("#{RELOAD_HINT_ID}").length'
+    )
+    new_chapter = [frame for frame in kobo.frames if frame != kobo.main_frame][-1]
+    check(
+        "翻到新的一章之後：提示還是只有一個，新章節裡沒有",
+        hints == 1 and not await new_chapter.evaluate(HAS_HINT_JS),
+        hints,
+    )
+    # 視窗大小改變：以前舊分頁每次都寫一次翻譯框位置，寫不進去就多一筆錯誤
+    await kobo.set_viewport_size({"width": 1100, "height": 760})
+    await asyncio.sleep(1.5)
+
+    # 沒在用 Cocogo 的分頁：點了也不提示，否則每次更新每個開著的分頁都會跳出來
+    await idle.bring_to_front()
+    await idle.click("h1")
+    await asyncio.sleep(1.5)
+    check("沒在翻譯的分頁不提示", not await idle.evaluate(HAS_HINT_JS))
+
+    await asyncio.sleep(1.0)
+    after = await page_runtime_errors(manager, ext_id, prefixes)
+    check(
+        "舊分頁的內容腳本沒有在擴充功能頁的「錯誤」留下紀錄",
+        len(after) == len(before),
+        [error["message"][:120] for error in after[len(before):]],
+    )
+
+    # 按提示上的按鈕重新整理：之後一切照常
+    await kobo.bring_to_front()
+    async with kobo.expect_navigation():
+        await kobo.locator(f"#{RELOAD_HINT_ID} button").first.click()
+    await asyncio.sleep(1.5)
+    await run.send_action(worker, run.KOBO_ORIGIN, "toggle_translate")
+    check(
+        "按「重新整理頁面」之後又能翻譯，提示也不見了",
+        bool(await chapters_translated(kobo)) and not await kobo.main_frame.evaluate(HAS_HINT_JS),
+    )
+    await idle.close()
+
+
 async def main():
     opts = parse_args()
     work = Path(tempfile.mkdtemp(prefix="cocogo-upgrade-"))
@@ -167,8 +297,41 @@ async def main():
         print(f"B. 換成新建置：{opts.new}（{new_label or '沒有建置識別'}），在擴充功能頁按「重新載入」")
         install(opts.new)
         mock("/__reset")
+        # 每日整理（ROBUST-5）：先把上次整理的時間改成兩天前。更新時 onInstalled 會自己清快取、同步訂閱，
+        # 要馬上寫下這次的時間、讓 5 秒後的延後檢查不再整理一次；沒寫的話延後檢查看到兩天前，就會再整理一遍。
+        # 舊建置不認得這個鍵，寫進去不影響它
+        await worker.evaluate(
+            "([key, value]) => chrome.storage.local.set({[key]: value})",
+            [HOUSEKEEPING_KEY, int(time.time() * 1000) - 2 * 24 * 3600 * 1000],
+        )
+        subscriptions = [
+            item.get("url")
+            for item in (before.get("subrulesList") or [])
+            if isinstance(item, dict) and item.get("url")
+        ]
+        worker_requests = []
+
+        def record_worker_request(request):
+            # 背景頁（service worker）發出的請求；外部網域在測試裡一律解析失敗，但請求本身照樣看得到
+            if request.service_worker is not None:
+                worker_requests.append(request.url)
+
+        context.on("request", record_worker_request)
+        reloaded_at = time.time()
         worker, info = await reload_extension(context, manager, old_id)
         new_id = worker.url.split("/")[2]
+
+        async def housekeeping_written():
+            value = await housekeeping_at(worker)
+            return value if isinstance(value, (int, float)) and value >= (reloaded_at - 1) * 1000 else None
+
+        written = await run.until(housekeeping_written, timeout=4)
+        written_after = time.time() - reloaded_at
+        check(
+            "更新後 onInstalled 馬上寫下每日整理的時間（不等延後 5 秒的檢查）",
+            written is not None and written_after < HOUSEKEEPING_DELAY,
+            f"{written} / {written_after:.1f} 秒",
+        )
         check("擴充功能 ID 不變", new_id == old_id, f"{old_id} -> {new_id}")
         new_version = ".".join(str(part) for part in manifest_version(opts.new))
         check(
@@ -203,6 +366,24 @@ async def main():
             after.get("minLength") == 3 and after.get("uiLang") == "zh_TW",
             {key: after.get(key) for key in ("minLength", "uiLang")},
         )
+        # 等過了延後的檢查（啟動後約 5 秒）：時間還是 onInstalled 寫的那一個（沒有又整理一次），
+        # 這段期間背景頁對訂閱規則網址最多只送一次請求
+        remaining = reloaded_at + HOUSEKEEPING_DELAY + 1.5 - time.time()
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+        settled = await housekeeping_at(options)
+        check(
+            "延後的每日整理檢查沒有再整理一次（時間沒有被改寫）",
+            written is not None and settled == written,
+            f"{written} -> {settled}",
+        )
+        fetched = [url for url in worker_requests if any(url.startswith(sub) for sub in subscriptions)]
+        check(
+            "同一次背景頁啟動，訂閱規則網址最多只請求一次",
+            bool(subscriptions) and len(fetched) <= 1,
+            f"訂閱 {len(subscriptions)} 個、請求 {len(fetched)} 次（背景頁共 {len(worker_requests)} 個請求）",
+        )
+        context.remove_listener("request", record_worker_request)
 
         errors = []
         page = await context.new_page()
@@ -240,6 +421,8 @@ async def main():
             len(log),
         )
         check("頁面沒有 JS 錯誤", not errors, errors)
+        await orphaned_tabs(context, manager, worker, new_id, kobo, article)
+        check("C 之後頁面也沒有 JS 錯誤", not errors, errors)
         await context.close()
 
     shutil.rmtree(work, ignore_errors=True)

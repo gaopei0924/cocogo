@@ -12,7 +12,7 @@
     "message": "번역 켜기"
   },
   "toggle_translate_only": {
-    "message": "번역만 표시"
+    "message": "원문 숨기기 전환"
   },
   "toggle_style": {
     "message": "스타일 전환"

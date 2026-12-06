@@ -504,4 +504,227 @@ describe("YouTubeSubtitleList", () => {
 
     manager.destroy();
   });
+
+  // 按「×」只是收起來：以前會整個卸載，這部影片就叫不回來；開了 AI 斷句還會自己跳回來、卻不能查字
+  describe("closing and reopening the panel", () => {
+    const second = {
+      start: 1000,
+      end: 2000,
+      text: "second line",
+      translation: "第二句",
+    };
+    const getContainer = () =>
+      document.getElementById("kiss-youtube-subtitle-list-container");
+    const clickClose = () =>
+      Array.from(document.querySelectorAll("button"))
+        .find((button) => button.textContent === "×")
+        .click();
+    // 面板的主題色是讀完設定後才非同步寫入，等它寫完再銷毀
+    const settle = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    test("the close button hides the panel and reports it, without tearing the list down", async () => {
+      const videoEl = createVideoElement();
+      const onClose = jest.fn();
+      const manager = new YouTubeSubtitleList(videoEl, () => "", { onClose });
+      manager.initialize([subtitle], [], 100);
+
+      clickClose();
+
+      expect(getContainer()).not.toBeNull();
+      expect(getContainer().style.display).toBe("none");
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      // 生詞訂閱與跳轉訊息都還在
+      publishAddWord({ word: "ready", definition: "adj. 準備好的" });
+      expect(manager.vocabulary).toEqual([
+        expect.objectContaining({ word: "ready" }),
+      ]);
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { type: "KISS_TRANSLATOR_JUMP_TO_TIME", time: 12000 },
+          source: window,
+        })
+      );
+      expect(videoEl.currentTime).toBe(12);
+      await settle();
+      manager.destroy();
+    });
+
+    test("subtitles arriving while hidden update the data but do not bring the panel back", async () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+      manager.initialize([subtitle], [], 50);
+      clickClose();
+
+      manager.setBilingualSubtitles([subtitle, second], 80);
+
+      expect(
+        document.querySelectorAll("#kiss-youtube-subtitle-list-container")
+      ).toHaveLength(1);
+      expect(getContainer().style.display).toBe("none");
+      expect(manager.bilingualSubtitles).toHaveLength(2);
+      await settle();
+      manager.destroy();
+    });
+
+    test("show() brings the panel back with what arrived in the meantime", async () => {
+      const videoEl = createVideoElement();
+      const i18n = (key) =>
+        ({ bilingual_subtitles: "Bilingual subtitles" })[key] || "";
+      const manager = new YouTubeSubtitleList(videoEl, i18n);
+      manager.initialize([subtitle], [], 50);
+      clickClose();
+      manager.setBilingualSubtitles([subtitle, second], 80);
+
+      manager.show();
+      renderVisibleSubtitleItems(manager);
+
+      expect(getContainer().style.display).toBe("flex");
+      expect(
+        Array.from(document.querySelectorAll(".kiss-youtube-original")).map(
+          (node) => node.textContent
+        )
+      ).toEqual(["hello world", "second line"]);
+      expect(manager.subtitleTabEl.textContent).toBe(
+        "Bilingual subtitles [80%]"
+      );
+
+      publishAddWord({ word: "ready" });
+      expect(manager.vocabulary).toEqual([
+        expect.objectContaining({ word: "ready" }),
+      ]);
+      await settle();
+      manager.destroy();
+    });
+
+    test("a list created hidden builds no panel until it is shown", async () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl, () => "", {
+        hidden: true,
+      });
+
+      manager.initialize([subtitle], [], 100);
+      manager.setBilingualSubtitles([subtitle, second], 100);
+      expect(getContainer()).toBeNull();
+
+      // 收起來的時候查到的生詞照樣記下來
+      publishAddWord({ word: "ready" });
+      expect(manager.vocabulary).toHaveLength(1);
+
+      manager.show();
+      renderVisibleSubtitleItems(manager);
+
+      expect(getContainer()).not.toBeNull();
+      expect(document.querySelectorAll(".kiss-youtube-item")).toHaveLength(2);
+      await settle();
+      manager.destroy();
+    });
+
+    test("a hidden list does not poll the playback position", async () => {
+      const videoEl = createVideoElement();
+      Object.defineProperty(videoEl, "paused", {
+        value: false,
+        configurable: true,
+      });
+      const manager = new YouTubeSubtitleList(videoEl);
+      manager.initialize([subtitle], [], 100);
+      manager.turnOnAutoSub();
+      expect(manager.loopAutoScroll).not.toBeNull();
+
+      manager.hide();
+      expect(manager.loopAutoScroll).toBeNull();
+
+      // 影片開始播放、滑鼠移出面板都會想重新開始輪詢
+      videoEl.dispatchEvent(new Event("play"));
+      manager.handleContainerMouseLeave();
+      expect(manager.loopAutoScroll).toBeNull();
+
+      manager.show();
+      expect(manager.loopAutoScroll).not.toBeNull();
+      await settle();
+      manager.destroy();
+    });
+
+    test("a hidden panel catches up with the player height when shown again", async () => {
+      const videoEl = createVideoElement({ playerHeight: 420 });
+      const manager = new YouTubeSubtitleList(videoEl);
+      manager.initialize([subtitle], [], 100);
+      manager.hide();
+
+      videoEl.__setPlayerHeight(360);
+      window.dispatchEvent(new Event("resize"));
+      expect(getContainer().style.height).toBe("420px");
+
+      manager.show();
+      expect(getContainer().style.height).toBe("360px");
+      await settle();
+      manager.destroy();
+    });
+
+    test("a destroyed list is not rebuilt by subtitles that arrive later", async () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl);
+      manager.initialize([subtitle], [], 100);
+      await settle();
+
+      manager.destroy();
+      manager.setBilingualSubtitles([subtitle, second], 100);
+      manager.show();
+
+      expect(getContainer()).toBeNull();
+    });
+  });
+
+  // 以前秒數四捨五入，會出現「0:60」；超過一小時也只有分鐘數
+  test.each([
+    [0, "0:00"],
+    [59600, "0:59"],
+    [60000, "1:00"],
+    [239600, "3:59"],
+    [3599600, "59:59"],
+    [3600000, "1:00:00"],
+    [4530000, "1:15:30"],
+    [NaN, "0:00"],
+  ])("time label for %s ms is %s", (millis, label) => {
+    const manager = new YouTubeSubtitleList(createVideoElement());
+
+    expect(manager.millisToMinutesAndSeconds(millis)).toBe(label);
+    manager.destroy();
+  });
+
+  test("a line whose translation failed shows a notice that is not written into the data", async () => {
+    const videoEl = createVideoElement();
+    const i18n = (key) =>
+      ({ subtitle_translate_failed: "（這一句翻譯失敗）" })[key] || "";
+    const manager = new YouTubeSubtitleList(videoEl, i18n);
+    const subtitles = [{ ...subtitle, translation: "" }];
+    manager.initialize(subtitles, [], 100);
+    renderVisibleSubtitleItems(manager);
+
+    manager.updateSingleSubtitle({ start: 0, translation: "", failed: true });
+
+    let translation = document.querySelector(".kiss-youtube-translation");
+    expect(translation.textContent).toBe("（這一句翻譯失敗）");
+    expect(translation.style.display).toBe("block");
+    expect(translation.style.opacity).toBe("0.6");
+    expect(subtitles[0].translation).toBe("");
+
+    // 捲動後重畫這一行（虛擬清單）也還是顯示說明
+    renderVisibleSubtitleItems(manager);
+    translation = document.querySelector(".kiss-youtube-translation");
+    expect(translation.textContent).toBe("（這一句翻譯失敗）");
+
+    // 之後重試成功：換成譯文
+    manager.updateSingleSubtitle({ start: 0, translation: "你好世界" });
+    translation = document.querySelector(".kiss-youtube-translation");
+    expect(translation.textContent).toBe("你好世界");
+    expect(translation.style.opacity).toBe("");
+    expect(document.body.textContent).not.toContain("翻譯失敗");
+    await Promise.resolve();
+    await Promise.resolve();
+    manager.destroy();
+  });
 });

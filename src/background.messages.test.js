@@ -153,11 +153,94 @@ describe("cloud sync on behalf of content scripts and extension pages", () => {
   });
 
   test("a rule saved through the background is synced by the background", async () => {
-    const rule = { pattern: "example.com" };
+    saveRule.mockResolvedValue({ pattern: "example.com", removed: false });
+    const values = { transOpen: "true" };
 
-    await dispatch(MSG_SAVE_RULE, rule);
+    await expect(
+      dispatch(
+        MSG_SAVE_RULE,
+        { pattern: "example.com", values },
+        { tab: { id: 1, url: "https://example.com/a" } }
+      )
+    ).resolves.toEqual({ pattern: "example.com", removed: false });
 
-    expect(saveRule).toHaveBeenCalledWith(rule, trySyncRules);
+    expect(saveRule).toHaveBeenCalledWith(
+      {
+        href: "https://example.com/a",
+        pattern: "example.com",
+        values,
+        inPlace: false,
+      },
+      trySyncRules
+    );
+  });
+});
+
+// 🔒 網頁內的 Cocogo 面板請背景頁存規則：網址用瀏覽器給的 sender，網域只能是這個網址的選項
+describe("saving a site rule for the in-page panel", () => {
+  const SENDER = { tab: { id: 3, url: "https://readnow.kobo.com/book/1" } };
+
+  beforeEach(() => {
+    saveRule.mockReset();
+    saveRule.mockResolvedValue({ pattern: "readnow.kobo.com", removed: false });
+  });
+
+  test("uses the tab url from the browser, not one from the message", async () => {
+    await dispatch(
+      MSG_SAVE_RULE,
+      {
+        href: "https://evil.example/",
+        pattern: "*.kobo.com",
+        values: { transOpen: "true" },
+        inPlace: true,
+      },
+      SENDER
+    );
+
+    expect(saveRule).toHaveBeenCalledWith(
+      {
+        href: SENDER.tab.url,
+        pattern: "*.kobo.com",
+        values: { transOpen: "true" },
+        inPlace: true,
+      },
+      trySyncRules
+    );
+  });
+
+  test.each([
+    ["another site", "evil.example"],
+    ["every site", "*"],
+    ["a non-string pattern", ["readnow.kobo.com"]],
+  ])("refuses a pattern for %s", async (_, pattern) => {
+    await expect(
+      dispatch(
+        MSG_SAVE_RULE,
+        { pattern, values: { transOpen: "true" } },
+        SENDER
+      )
+    ).rejects.toThrow();
+    expect(saveRule).not.toHaveBeenCalled();
+  });
+
+  test("refuses a message that does not come from a tab", async () => {
+    await expect(
+      dispatch(MSG_SAVE_RULE, {
+        pattern: "readnow.kobo.com",
+        values: { transOpen: "true" },
+      })
+    ).rejects.toThrow();
+    expect(saveRule).not.toHaveBeenCalled();
+  });
+
+  test("only a real true turns on the switch mode", async () => {
+    await dispatch(
+      MSG_SAVE_RULE,
+      { pattern: "readnow.kobo.com", values: {}, inPlace: "yes" },
+      SENDER
+    );
+
+    expect(saveRule.mock.calls[0][0].inPlace).toBe(false);
   });
 });
 
@@ -545,6 +628,96 @@ describe("a new iframe asks for the top frame's on/off state", () => {
       expect(Object.keys(state)).toEqual(["transOpen"]);
     }
   );
+
+  // 讀者在頂層改過的規則欄位（Popup 換了翻譯服務、語言、樣式）一起轉給新的章節，
+  // 翻到下一章才不會又變回儲存的設定
+  test("forwards the rule fields the reader changed in the top frame", async () => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { transOpen: "true", transOnly: "false" },
+      patch: { apiSlug: "DeepSeek", toLang: "ja", textStyle: "dash_box" },
+    });
+
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME)
+    ).resolves.toEqual({
+      transOpen: "true",
+      transOnly: "false",
+      patch: { apiSlug: "DeepSeek", toLang: "ja", textStyle: "dash_box" },
+    });
+  });
+
+  // Popup「隱藏原文」底下的「滑鼠停留時顯示原文」：翻到下一章滑鼠停在譯文上也要能看原文
+  test("forwards the hover-to-show-original switch, only as a flag string", async () => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { transOpen: "true", transOnly: "true" },
+      patch: { transOnlyRevert: "true", transOnlyRevertDelay: "0" },
+    });
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME)
+    ).resolves.toEqual({
+      transOpen: "true",
+      transOnly: "true",
+      patch: { transOnlyRevert: "true" },
+    });
+
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { transOpen: "true" },
+      patch: { transOnlyRevert: true },
+    });
+    await expect(
+      dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME)
+    ).resolves.toEqual({ transOpen: "true" });
+  });
+
+  test("🔒 re-validates the patch: only whitelisted fields with valid values, never keys or settings", async () => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { transOpen: "true" },
+      patch: {
+        toLang: "ja",
+        apiKey: "sk-test-patch",
+        injectJs: "alert(1)",
+        selector: "script",
+        textStyle: { evil: true },
+        transOnly: "true",
+        isPlainText: true,
+      },
+      setting: TOP_REPLY.setting,
+    });
+
+    const state = await dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME);
+
+    expect(state).toEqual({ transOpen: "true", patch: { toLang: "ja" } });
+    expect(JSON.stringify(state)).not.toContain("sk-test");
+  });
+
+  // 🔒 patch 只從專用欄位讀：完整回覆（舊版頂層、或不認得 stateOnly）裡的規則再多欄位也不帶
+  test("🔒 never builds a patch out of the full rule", async () => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { ...TOP_REPLY.rule, toLang: "ja", textStyle: "dash_box" },
+      setting: TOP_REPLY.setting,
+    });
+
+    const state = await dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME);
+
+    expect(state).toEqual({ transOpen: "true" });
+  });
+
+  test.each([
+    ["an empty patch", {}],
+    ["only rejected fields", { selector: "script" }],
+    ["not an object", "toLang=ja"],
+    ["an array", [["toLang", "ja"]]],
+  ])("leaves the patch out for %s", async (_label, patch) => {
+    browser.tabs.sendMessage.mockResolvedValue({
+      rule: { transOpen: "true" },
+      patch,
+    });
+
+    const state = await dispatch(MSG_TRANS_TOP_STATE, undefined, CHAPTER_FRAME);
+
+    expect(state).toEqual({ transOpen: "true" });
+    expect(Object.keys(state)).toEqual(["transOpen"]);
+  });
 
   test("a valid translation-only flag alone is not enough without an on/off flag", async () => {
     browser.tabs.sendMessage.mockResolvedValue({

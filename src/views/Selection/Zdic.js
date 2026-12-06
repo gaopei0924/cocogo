@@ -8,6 +8,11 @@ import {
 } from "@mui/material";
 import { apiZdic } from "../../apis/zdic";
 import { AudioBtn } from "./AudioBtn";
+import { useI18n } from "../../hooks/I18n";
+import { kissLog } from "../../libs/log";
+
+// 欄位名稱跟著介面語言（漢典的字典內容本身照原樣顯示）。用函式替換，內容裡的 $& 不會被當成替換語法
+const fillLabel = (i18n, key, value) => i18n(key).replace("{0}", () => value);
 
 /**
  * 汉典释义渲染组件 (用于在查询单个中文字符时提供拼音、部首、五笔、繁体及字义释义)
@@ -16,9 +21,11 @@ import { AudioBtn } from "./AudioBtn";
  * @param {string} props.text - 查询的汉字
  */
 export default function Zdic({ text }) {
+  const i18n = useI18n();
   // 存放汉典接口返回的数据
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   // 监听 text 变化，发起汉典查询
   useEffect(() => {
@@ -26,6 +33,9 @@ export default function Zdic({ text }) {
 
     // NOTE: 此处引入 active 控制标记，能极好地避免 React 组件在异步请求未返回就被卸载（Unmount）后抛出 setState 警告，同时也能有效防范竞态条件（Race Condition）。
     let active = true;
+    // 換字時先清掉上一個字的資料：這次查詢失敗也不會留著上一個字的解釋
+    setData(null);
+    setFailed(false);
     setLoading(true);
 
     apiZdic(text)
@@ -37,7 +47,8 @@ export default function Zdic({ text }) {
       })
       .catch((err) => {
         if (active) {
-          console.error("获取汉典数据失败:", err);
+          kissLog("zdic lookup error: ", err);
+          setFailed(true);
           setLoading(false);
         }
       });
@@ -65,7 +76,7 @@ export default function Zdic({ text }) {
         </Typography>
         <Divider />
         <Typography variant="body2" color="text.secondary">
-          暂无字典数据或查询失败
+          {i18n(failed ? "dict_lookup_failed" : "dict_not_found")}
         </Typography>
       </Stack>
     );
@@ -82,16 +93,24 @@ export default function Zdic({ text }) {
       {/* 部首与五笔信息 */}
       {(data.bushou || data.wubi) && (
         <Typography variant="body2" color="text.secondary">
-          {data.bushou && `[部首]: ${data.bushou}  `}
-          {data.wubi && `[五笔]: ${data.wubi}`}
+          {[
+            data.bushou && fillLabel(i18n, "zdic_bushou", data.bushou),
+            data.wubi && fillLabel(i18n, "zdic_wubi", data.wubi),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </Typography>
       )}
 
       {/* 繁体与异体字信息 */}
       {(data.fanti || data.yiti) && (
         <Typography variant="body2" color="text.secondary">
-          {data.fanti && `[繁体]: ${data.fanti}  `}
-          {data.yiti && `[异体]: ${data.yiti}`}
+          {[
+            data.fanti && fillLabel(i18n, "zdic_fanti", data.fanti),
+            data.yiti && fillLabel(i18n, "zdic_yiti", data.yiti),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </Typography>
       )}
 
@@ -136,17 +155,17 @@ export default function Zdic({ text }) {
         <Stack spacing={0.5} mt={1}>
           {data.en && (
             <Typography variant="body2" sx={{ wordBreak: "break-word" }}>
-              [英]: {data.en}
+              {fillLabel(i18n, "zdic_en", data.en)}
             </Typography>
           )}
           {data.de && (
             <Typography variant="body2" sx={{ wordBreak: "break-word" }}>
-              [德]: {data.de}
+              {fillLabel(i18n, "zdic_de", data.de)}
             </Typography>
           )}
           {data.fr && (
             <Typography variant="body2" sx={{ wordBreak: "break-word" }}>
-              [法]: {data.fr}
+              {fillLabel(i18n, "zdic_fr", data.fr)}
             </Typography>
           )}
         </Stack>

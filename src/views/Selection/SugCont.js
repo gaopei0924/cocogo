@@ -4,9 +4,25 @@ import Divider from "@mui/material/Divider";
 import Alert from "@mui/material/Alert";
 import { apiBaiduSuggest, apiYoudaoSuggest } from "../../apis";
 import Stack from "@mui/material/Stack";
+import { useEffect } from "react";
 import { OPT_SUG_BAIDU, OPT_SUG_YOUDAO } from "../../config";
 import { useAsyncNow } from "../../hooks/Fetch";
 import { useI18n } from "../../hooks/I18n";
+import { kissLog } from "../../libs/log";
+
+/**
+ * 聯想詞查詢失敗：原始錯誤只寫進 kissLog，畫面只放一句說明（翻譯框在網頁讀得到的 open shadow root 裡）。
+ *
+ * @param {Object} props
+ * @param {string} props.error useAsyncNow 回傳的錯誤訊息
+ */
+function SugError({ error }) {
+  const i18n = useI18n();
+  useEffect(() => {
+    kissLog("suggest lookup error: ", error);
+  }, [error]);
+  return <Alert severity="error">{i18n("dict_lookup_failed")}</Alert>;
+}
 
 /**
  * 百度输入建议/联想词列表组件
@@ -20,7 +36,7 @@ function SugBaidu({ text }) {
   }
 
   if (error) {
-    return <Alert severity="error">{error}</Alert>;
+    return <SugError error={error} />;
   }
 
   if (!data) {
@@ -53,7 +69,7 @@ function SugYoudao({ text }) {
   }
 
   if (error) {
-    return <Alert severity="error">{error}</Alert>;
+    return <SugError error={error} />;
   }
 
   if (!data) {

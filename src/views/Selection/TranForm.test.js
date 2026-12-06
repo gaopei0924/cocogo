@@ -209,6 +209,98 @@ describe("TranForm AI dictionary tab", () => {
   });
 });
 
+describe("TranForm AI dictionary tab switching while generating", () => {
+  const clickTab = async (container, index) => {
+    const tabs = container.querySelectorAll('[role="tab"]');
+    await act(async () => {
+      tabs[index].dispatchEvent(
+        new MouseEvent("click", { bubbles: true, button: 0 })
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+
+  beforeEach(() => {
+    apiDict.mockReset();
+    // 一直在生成、還沒回來的 AI 字典
+    apiDict.mockImplementation(() => new Promise(() => {}));
+    document.body.innerHTML = "";
+  });
+
+  test("going to the default dictionary and back keeps the running request: one request, not cancelled", async () => {
+    const { container, root } = renderTranForm();
+    await flushEffects();
+
+    await clickTab(container, 1);
+    expect(apiDict).toHaveBeenCalledTimes(1);
+    const { signal } = apiDict.mock.calls[0][0];
+
+    await clickTab(container, 0);
+    await flushEffects();
+    expect(signal.aborted).toBe(false);
+    expect(
+      document.querySelector('[data-testid="default-dict"]')
+    ).not.toBeNull();
+
+    await clickTab(container, 1);
+    await flushEffects();
+    expect(apiDict).toHaveBeenCalledTimes(1);
+    expect(signal.aborted).toBe(false);
+
+    act(() => {
+      root.unmount();
+    });
+    await flushEffects();
+    // 關框時沒有別人在等，照樣取消
+    expect(signal.aborted).toBe(true);
+  });
+
+  test("a new word while the AI tab is hidden cancels the old request and sends nothing for the hidden tab", async () => {
+    const { container, root } = renderTranForm();
+    await flushEffects();
+
+    await clickTab(container, 1);
+    const { signal } = apiDict.mock.calls[0][0];
+    await clickTab(container, 0);
+
+    act(() => {
+      root.render(
+        <TranForm
+          text="baseline"
+          setText={jest.fn()}
+          apiSlugs={[]}
+          fromLang="en"
+          toLang="zh-CN"
+          toLang2="-"
+          transApis={[
+            {
+              apiSlug: "openai",
+              apiName: "OpenAI",
+              apiType: "OpenAI",
+              dictPrompt: "Dictionary prompt",
+            },
+          ]}
+          simpleStyle
+          langDetector="-"
+          enDict="Bing"
+          enSug="-"
+          aiDictApiSlug="openai"
+          selectionContext="If you create a baseline at this point."
+        />
+      );
+    });
+    await flushEffects();
+
+    expect(signal.aborted).toBe(true);
+    expect(apiDict).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.unmount();
+    });
+  });
+});
+
 describe("TranForm translation service selection", () => {
   beforeEach(() => {
     apiDict.mockReset();
@@ -543,6 +635,193 @@ describe("TranForm original text field", () => {
     typeInto(textarea, "ㄋㄧˇ");
     pressEnter(textarea, { ctrlKey: true, isComposing: true });
     expect(setText).not.toHaveBeenCalled();
+
+    act(() => root.unmount());
+  });
+});
+
+// 焦點在翻譯框裡時按鍵不會傳到網頁（見 TranBox.js）：用滑鼠選字開的框如果把焦點搶走，
+// 讀者查完字得先點一下書頁，方向鍵、空白鍵才能再翻頁或捲動
+describe("TranForm keyboard focus when it opens", () => {
+  const baseProps = {
+    setText: jest.fn(),
+    apiSlugs: [],
+    fromLang: "en",
+    toLang: "zh-CN",
+    toLang2: "-",
+    transApis: [],
+    langDetector: "-",
+    enDict: "-",
+    enSug: "-",
+  };
+
+  const mount = async (props) => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (nextProps) =>
+      act(() => {
+        root.render(<TranForm {...baseProps} {...nextProps} />);
+      });
+
+    render(props);
+    await flushEffects();
+    return {
+      root,
+      render,
+      container,
+      textarea: container.querySelector("textarea:not([aria-hidden])"),
+    };
+  };
+
+  const submitButton = (container) =>
+    container.querySelector('button[aria-label^="tranbox_submit"]');
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  test("the Popup and the options playground (no autoFocus prop) can be typed into right away", async () => {
+    const { root, textarea } = await mount({ text: "library" });
+
+    expect(document.activeElement).toBe(textarea);
+    // 游標放在文字最後面
+    expect(textarea.selectionStart).toBe("library".length);
+
+    act(() => root.unmount());
+  });
+
+  test("a box opened by a mouse selection (autoFocus off, text present) leaves the focus on the page", async () => {
+    const { root, container, textarea } = await mount({
+      text: "library",
+      autoFocus: false,
+    });
+
+    expect(textarea).not.toBeNull();
+    expect(document.activeElement).not.toBe(textarea);
+    expect(container.contains(document.activeElement)).toBe(false);
+    // 沒有進入編輯狀態：右上角是複製鈕，不是送出的勾勾
+    expect(submitButton(container)).toBeNull();
+
+    act(() => root.unmount());
+  });
+
+  test("a box opened from the keyboard (autoFocus on) focuses the text field", async () => {
+    const { root, container, textarea } = await mount({
+      text: "library",
+      autoFocus: true,
+    });
+
+    expect(document.activeElement).toBe(textarea);
+    expect(submitButton(container)).not.toBeNull();
+
+    act(() => root.unmount());
+  });
+
+  test("an empty box is focused even with autoFocus off, so the user can type", async () => {
+    const { root, textarea } = await mount({ text: "", autoFocus: false });
+
+    expect(document.activeElement).toBe(textarea);
+
+    act(() => root.unmount());
+  });
+
+  test("selecting another word while the box is open does not grab the focus midway", async () => {
+    const { root, render, textarea } = await mount({
+      text: "library",
+      autoFocus: false,
+    });
+
+    // 框開著時換了字，或之後又從鍵盤觸發：都只在打開的那一刻決定一次
+    render({ text: "open", autoFocus: false });
+    render({ text: "open", autoFocus: true });
+    await flushEffects();
+
+    expect(textarea.value).toBe("open");
+    expect(document.activeElement).not.toBe(textarea);
+
+    act(() => root.unmount());
+  });
+});
+
+describe("TranForm text size", () => {
+  // 表單最外層（Stack）的 emotion 樣式。emotion 可能用 insertRule 寫入，
+  // <style> 的 textContent 會是空的，兩種來源都讀；只取這個元素自己的 class，前一個測試留下的樣式不算
+  const formCss = (container) => {
+    const classes = Array.from(container.firstElementChild.classList).filter(
+      (name) => name.startsWith("css-")
+    );
+    return Array.from(document.querySelectorAll("style"))
+      .flatMap((style) => [
+        ...style.textContent.split("}"),
+        ...Array.from(style.sheet?.cssRules || []).map((rule) => rule.cssText),
+      ])
+      .filter((rule) => classes.some((name) => rule.includes(`.${name}`)))
+      .join("}\n")
+      .replace(/\s+/g, "");
+  };
+
+  beforeEach(() => {
+    apiDict.mockReset();
+    document.body.innerHTML = "";
+  });
+
+  test("a larger size zooms the translation and dictionary, not the menus or the original text", async () => {
+    const { container, root } = renderTranForm({
+      simpleStyle: false,
+      textSize: "large",
+    });
+    await flushEffects();
+
+    const form = container.firstElementChild;
+    expect(form.getAttribute("data-text-size")).toBe("large");
+    // 上方的選單與原文欄位帶標記，縮放規則用 :not() 跳過它們
+    const heads = Array.from(form.children).filter((child) =>
+      child.hasAttribute("data-tranform-head")
+    );
+    expect(heads).toHaveLength(2);
+    expect(heads[1].querySelector("textarea")).not.toBeNull();
+    const dictBlock = Array.from(form.children).find((child) =>
+      child.querySelector('[role="tab"]')
+    );
+    expect(dictBlock.hasAttribute("data-tranform-head")).toBe(false);
+
+    const css = formCss(container);
+    expect(css).toMatch(/>:not\(\[data-tranform-head\]\)\{zoom:1\.15;?\}/);
+    // 字典分頁列縮回原大小，MUI 量到的底線位置才不會被放大兩次
+    expect(css).toMatch(/\.MuiTabs-root\{zoom:0\.869/);
+
+    act(() => root.unmount());
+  });
+
+  test.each([
+    ["the extra-large size", "xlarge", /zoom:1\.3/],
+    ["the small size", "small", /zoom:0\.9/],
+  ])("%s works in the simple style too", async (_, textSize, zoom) => {
+    const { container, root } = renderTranForm({ simpleStyle: true, textSize });
+    await flushEffects();
+
+    expect(container.firstElementChild.getAttribute("data-text-size")).toBe(
+      textSize
+    );
+    expect(formCss(container)).toMatch(zoom);
+
+    act(() => root.unmount());
+  });
+
+  test.each([
+    ["the standard size", "standard"],
+    ["an old setting without the field (and the Popup)", undefined],
+    ["a value from a newer version", "huge"],
+  ])("%s leaves the layout exactly as before", async (_, textSize) => {
+    const { container, root } = renderTranForm({
+      simpleStyle: false,
+      textSize,
+    });
+    await flushEffects();
+
+    expect(container.querySelector("[data-text-size]")).toBeNull();
+    expect(formCss(container)).not.toContain("zoom");
 
     act(() => root.unmount());
   });

@@ -301,6 +301,31 @@ export async function* fetchStreamNative(input, init = {}, opts = {}) {
   }
 }
 
+// background 轉來的錯誤名稱只認得像錯誤型別的字串（TimeoutError、TypeError…）
+const PORT_ERROR_NAME_RE = /^[A-Za-z]*(?:Error|Exception)$/;
+
+/**
+ * 把 background 經由 Port 轉來的串流錯誤還原成 Error，連名稱一起（與 libs/msg.js 的
+ * normalizeBgError 同一個用意）。Port 只能傳純資料，不帶名稱的話閒置逾時（TimeoutError）
+ * 會變成一般的 Error，上層分不出來，就會改用一般請求把整批重送。
+ * 舊版 background 不會帶 name（分頁開著時擴充功能更新），那就維持一般的 Error。
+ * AbortError 不還原：取消是前台自己發起的，background 不會轉送，別人給的也不能當成取消。
+ *
+ * @param {{error?: string, name?: string}} message Port 收到的錯誤訊息
+ * @returns {Error} 還原後的錯誤
+ */
+const restorePortError = ({ error, name } = {}) => {
+  const restored = new Error(error);
+  if (
+    typeof name === "string" &&
+    name !== "AbortError" &&
+    PORT_ERROR_NAME_RE.test(name)
+  ) {
+    restored.name = name;
+  }
+  return restored;
+};
+
 /**
  * WebExtension content script 通过 Port 代理发起 SSE 请求。
  *
@@ -341,7 +366,7 @@ async function* fetchStreamViaPort(input, init, opts) {
         break;
       case "error":
         settled = true;
-        asyncQueue.error(new Error(message.error));
+        asyncQueue.error(restorePortError(message));
         break;
       default:
         break;

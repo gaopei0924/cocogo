@@ -5,13 +5,16 @@
  * 只寫進 kissLog。兩邊都會先去掉網址的查詢字串與帳密，並遮掉使用者設定的金鑰。
  */
 
-import { newI18n } from "../config";
+import { API_SPE_TYPES, newI18n } from "../config";
 import {
   API_KEY_MESSAGE_RE,
   MISSING_API_KEY_ERROR,
+  MISSING_TRANSLATION_ERROR,
+  MISSING_SERVICE_ERROR,
   MODEL_UNAVAILABLE_ERROR,
   PROVIDER_MESSAGE_MAX_LENGTH,
   extractProviderMessage,
+  isQuotaExhausted,
   parseHttpError,
   redactErrorBody,
   redactSecrets,
@@ -113,6 +116,52 @@ const plainHintKey = (error, message) => {
   return "";
 };
 
+/**
+ * 這次失敗是不是「暫時性」的：過一會兒照原樣再送一次有機會成功，整頁翻譯才會自動補翻一次
+ * （見 libs/translator.js 的 #autoRetryFailedGroups）。
+ * 只認逾時、連不上服務、HTTP 5xx，以及不是額度用完的 429。
+ * 金鑰錯誤、沒填金鑰、選的服務已不在清單裡、模型已停用、額度用完、其他 4xx、擴充功能已失效，
+ * 以及認不出來的錯誤都不算：
+ * 重送只會再失敗一次，還可能多花一次額度，留給讀者自己決定要不要重試。
+ * AI 服務的逾時也不算：服務商可能已經開始產生內容、照樣計費，所以請求池不重試
+ * （trans.js 傳 retryOnTimeout: false），這裡也不自動補送，等讀者自己按重試。
+ *
+ * @param {*} error 翻譯流程丟出的錯誤
+ * @param {object} [options]
+ * @param {string} [options.apiType] 這次用的翻譯服務類型；AI 服務的逾時不算暫時性
+ * @returns {boolean}
+ */
+export const isTransientTranslateError = (error, { apiType } = {}) => {
+  if (isContextInvalidatedError(error)) {
+    return false;
+  }
+  if (
+    error?.name === MISSING_API_KEY_ERROR ||
+    error?.name === MISSING_SERVICE_ERROR ||
+    error?.name === MODEL_UNAVAILABLE_ERROR
+  ) {
+    return false;
+  }
+  const detail = parseHttpError(error);
+  if (detail) {
+    // AI 服務的閘道逾時（504、Cloudflare 的 524）跟逾時一樣不自動重送：
+    // 服務商前面的代理先放棄了，模型多半還在跑、照樣計費，馬上再送一次多半也一樣回不完
+    if (
+      (detail.status === 504 || detail.status === 524) &&
+      API_SPE_TYPES.ai.has(apiType)
+    ) {
+      return false;
+    }
+    return detail.status === 429
+      ? !isQuotaExhausted(detail)
+      : detail.status >= 500 && detail.status <= 599;
+  }
+  if (error?.name === "TimeoutError") {
+    return !API_SPE_TYPES.ai.has(apiType);
+  }
+  return NETWORK_MESSAGE_RE.test(pickPlainMessage(error));
+};
+
 // 金鑰要在截短前遮掉：截斷後的半把金鑰就對不上了
 const formatHttpLines = (detail, i18n, secrets) => {
   const head = fillTemplate(i18n("page_error_http"), { status: detail.status });
@@ -173,6 +222,18 @@ const pageErrorLines = (error, i18n, secrets) => {
         name: toOneLine(String(error.apiName ?? "")),
       }),
     ];
+  }
+  // 這一段沒有拿到譯文（模型漏段、輸出被截斷、回覆解析不出譯文）：自動補翻過一次還是沒有，
+  // 只請讀者按重試。原本的英文句子（No response for item at index N）對讀者沒有用，留在 kissLog
+  if (error?.name === MISSING_TRANSLATION_ERROR) {
+    return [i18n("page_error_generic"), i18n("page_error_hint_missing")].filter(
+      Boolean
+    );
+  }
+  // 規則選的翻譯服務已經不在清單裡（被刪除、或匯入了別台電腦的規則），文字也沒送出：
+  // 請讀者重新選一個服務
+  if (error?.name === MISSING_SERVICE_ERROR) {
+    return [i18n("page_error_missing_service")];
   }
   const detail = parseHttpError(error);
   return detail

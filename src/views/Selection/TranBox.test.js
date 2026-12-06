@@ -34,9 +34,14 @@ jest.mock("./DraggableResizable", () => {
   };
 });
 
+// 記下翻譯框交給原文表單的 props（要不要搶鍵盤焦點由它決定）
+const mockTranFormProps = [];
 jest.mock("./TranForm.js", () => ({
   __esModule: true,
-  default: () => null,
+  default: (props) => {
+    mockTranFormProps.push(props);
+    return null;
+  },
 }));
 
 jest.mock("../../hooks/I18n", () => ({
@@ -450,5 +455,52 @@ describe("TranBox 的對話框語意", () => {
 
     expect(getDialog()).toBe(frame);
     expect(frame.getAttribute("aria-label")).toBe("tranbox_dialog_label");
+  });
+});
+
+// 焦點在框裡時按鍵不會傳到網頁，所以網頁上的翻譯框預設不搶焦點（Kobo 的方向鍵翻頁才不會失效）；
+// 只有 hooks/useSelectionController.js 判斷是從鍵盤開的（boxAutoFocus）才把焦點移進去
+describe("TranBox 的鍵盤焦點", () => {
+  const lastTranFormProps = () =>
+    mockTranFormProps[mockTranFormProps.length - 1];
+
+  beforeEach(() => {
+    mockTranFormProps.length = 0;
+    document.body.innerHTML = "";
+  });
+
+  test("用滑鼠選字開的框（沒有指定 autoFocus）：原文欄位不搶焦點", () => {
+    const { root } = renderTranBox();
+
+    expect(lastTranFormProps().autoFocus).toBe(false);
+
+    act(() => root.unmount());
+  });
+
+  test("從鍵盤開的框（autoFocus）：原文欄位取得焦點", () => {
+    const { root } = renderTranBox({ autoFocus: true });
+
+    expect(lastTranFormProps().autoFocus).toBe(true);
+
+    act(() => root.unmount());
+  });
+});
+
+describe("TranBox 的文字大小", () => {
+  beforeEach(() => {
+    mockTranFormProps.length = 0;
+    document.body.innerHTML = "";
+  });
+
+  test("把設定裡的文字大小交給表單", () => {
+    const { root } = renderTranBox({
+      tranboxSetting: { apiSlugs: [], autoHeight: false, textSize: "xlarge" },
+    });
+
+    expect(mockTranFormProps[mockTranFormProps.length - 1].textSize).toBe(
+      "xlarge"
+    );
+
+    act(() => root.unmount());
   });
 });

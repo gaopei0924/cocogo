@@ -1,4 +1,5 @@
 import { APP_NAME } from "../config";
+import { SUBTITLE_WINDOW_BG } from "../config/setting.js";
 import DomManager from "../libs/domManager.js";
 import { createLogoSVG } from "../libs/svg.js";
 import { Menus } from "./Menus.js";
@@ -13,6 +14,9 @@ export const CONTROLS_SELECTOR = ".ytp-right-controls";
 export const YT_CAPTION_SELECTOR = "#ytp-caption-window-container";
 export const YT_AD_SELECTOR = ".video-ads";
 export const YT_SUBTITLE_BUTTON_SELECTOR = "button.ytp-subtitles-button";
+
+// 通知淡出的時間（毫秒）：淡出完才把字清掉
+const NOTIFICATION_FADE_MS = 300;
 
 /**
  * 异步等待目标 DOM 元素挂载并执行回调。
@@ -49,11 +53,15 @@ export class YouTubePlayerUi {
   #getSetting;
   #getMenuProps;
   #getVideoEl;
+  #i18n;
   #toggleButton = null;
   #isMenuShow = false;
   #menuManager = null;
   #notificationEl = null;
   #notificationTimeout = null;
+  #notificationClearTimeout = null;
+  // 錯誤說明要顯示到這個時間點；在那之前，一般的進度通知不能把它蓋掉
+  #errorNotificationUntil = 0;
 
   /**
    * 创建播放器 UI 管理器。
@@ -62,11 +70,69 @@ export class YouTubePlayerUi {
    * @param {Function} param0.getSetting 获取当前字幕设置的函数。
    * @param {Function} param0.getMenuProps 获取菜单 React props 的函数。
    * @param {Function} param0.getVideoEl 获取当前 video DOM 的函数。
+   * @param {Function} [param0.i18n] 介面文字函式，用在按鈕給螢幕閱讀器唸的名稱。
    */
-  constructor({ getSetting, getMenuProps, getVideoEl }) {
+  constructor({ getSetting, getMenuProps, getVideoEl, i18n }) {
     this.#getSetting = getSetting;
     this.#getMenuProps = getMenuProps;
     this.#getVideoEl = getVideoEl;
+    this.#i18n = i18n;
+  }
+
+  // 選單開著時，按在選單和按鈕以外的地方就收起來。
+  // 按鈕自己不算外面：它的 click 會負責關，這裡再關一次會變成「關了又馬上打開」
+  #onDocumentPointerDown = (event) => {
+    const controls = this.#toggleButton?.closest(".kiss-subtitle-controls");
+    if (controls) {
+      const path = event.composedPath?.() || [];
+      if (path.includes(controls) || controls.contains(event.target)) return;
+    }
+    this.#closeMenu();
+  };
+
+  // 選單開著時按 Esc 收起來。不攔下這個按鍵：YouTube 自己對 Esc 的處理照常進行
+  #onDocumentKeyDown = (event) => {
+    if (event.key === "Escape") this.#closeMenu();
+  };
+
+  /**
+   * 打開字幕選單，並開始留意「按 Esc」與「按在選單外面」。
+   *
+   * @returns {void}
+   */
+  #openMenu() {
+    if (this.#isMenuShow || !this.#menuManager) return;
+    this.#isMenuShow = true;
+    this.#toggleButton?.replaceChildren(createLogoSVG({ isSelected: true }));
+    this.#toggleButton?.setAttribute("aria-expanded", "true");
+    this.#menuManager.show();
+    this.updateMenuProps();
+    // 用 capture：YouTube 播放器會攔下一部分事件，冒泡階段不一定收得到
+    document.addEventListener("pointerdown", this.#onDocumentPointerDown, true);
+    document.addEventListener("keydown", this.#onDocumentKeyDown, true);
+  }
+
+  /**
+   * 收起字幕選單，並拿掉只在選單開著時才需要的監聽（選單關著時不能影響 Esc 等按鍵）。
+   *
+   * @returns {void}
+   */
+  #closeMenu() {
+    this.#removeMenuDismissListeners();
+    if (!this.#isMenuShow) return;
+    this.#isMenuShow = false;
+    this.#toggleButton?.replaceChildren(createLogoSVG());
+    this.#toggleButton?.setAttribute("aria-expanded", "false");
+    this.#menuManager?.hide();
+  }
+
+  #removeMenuDismissListeners() {
+    document.removeEventListener(
+      "pointerdown",
+      this.#onDocumentPointerDown,
+      true
+    );
+    document.removeEventListener("keydown", this.#onDocumentKeyDown, true);
   }
 
   /**
@@ -105,6 +171,13 @@ export class YouTubePlayerUi {
     const toggleButton = document.createElement("button");
     toggleButton.className = "ytp-button kiss-subtitle-button";
     toggleButton.title = APP_NAME;
+    // 給螢幕閱讀器：這顆按鈕是做什麼的、選單現在開著還是關著
+    const menuLabel = this.#i18n?.("subtitle_menu_button");
+    toggleButton.setAttribute(
+      "aria-label",
+      menuLabel ? `${APP_NAME} ${menuLabel}` : APP_NAME
+    );
+    toggleButton.setAttribute("aria-expanded", "false");
 
     toggleButton.appendChild(createLogoSVG());
     kissControls.appendChild(toggleButton);
@@ -120,21 +193,18 @@ export class YouTubePlayerUi {
 
     toggleButton.onclick = () => {
       if (!this.#isMenuShow) {
-        this.#isMenuShow = true;
-        this.#toggleButton?.replaceChildren(
-          createLogoSVG({ isSelected: true })
-        );
-        this.#menuManager.show();
-        this.updateMenuProps();
+        this.#openMenu();
       } else {
-        this.#isMenuShow = false;
-        this.#toggleButton?.replaceChildren(createLogoSVG());
-        this.#menuManager.hide();
+        this.#closeMenu();
       }
     };
     this.#toggleButton = toggleButton;
 
     ytControls?.prepend(kissControls);
+
+    // 通知的 role=status 區塊先空著放進播放器：螢幕閱讀器常常不唸剛插進頁面就有字的區塊，
+    // 等第一則通知來才建立的話，「AI 處理中」「載入失敗」這類第一則通知就聽不到
+    if (!this.#notificationEl) this.createNotificationElement();
   }
 
   /**
@@ -144,6 +214,7 @@ export class YouTubePlayerUi {
    */
   removeToggleButton() {
     this.#isMenuShow = false;
+    this.#removeMenuDismissListeners();
     this.#menuManager?.destroy();
     this.#menuManager = null;
     const kissControls =
@@ -181,23 +252,28 @@ export class YouTubePlayerUi {
   createNotificationElement() {
     const notificationEl = document.createElement("div");
     notificationEl.className = "kiss-notification";
+    // 讓螢幕閱讀器也會唸出通知（載入成功、失敗的原因）
+    notificationEl.setAttribute("role", "status");
     Object.assign(notificationEl.style, {
       position: "absolute",
       top: "16px",
       left: "50%",
       transform: "translateX(-50%)",
-      background: "rgba(0, 0, 0, 0.5)",
+      // 跟字幕框同一個底色：畫面全白時白字也讀得清楚
+      background: SUBTITLE_WINDOW_BG,
       color: "#fff",
       padding: "8px 12px",
       borderRadius: "8px",
       zIndex: "2147483647",
       opacity: "0",
-      transition: "opacity 0.3s ease-in-out",
+      transition: `opacity ${NOTIFICATION_FADE_MS}ms ease-in-out`,
       pointerEvents: "none",
       fontSize: "16px",
       lineHeight: "1.4",
       width: "auto",
       maxWidth: "min(360px, calc(100% - 32px))",
+      // 錯誤說明是「標題＋原因」兩行，用換行字元分開
+      whiteSpace: "pre-line",
       textAlign: "left",
       boxSizing: "border-box",
       boxShadow: "0 2px 8px rgba(0,0,0,0.25)",
@@ -218,8 +294,15 @@ export class YouTubePlayerUi {
    */
   hideNotification() {
     clearTimeout(this.#notificationTimeout);
+    this.#errorNotificationUntil = 0;
     if (this.#notificationEl) {
       this.#notificationEl.style.opacity = "0";
+      // 淡出後把字清掉：只調透明度的話，螢幕閱讀器之後還讀得到早就過時的「載入失敗」
+      const notificationEl = this.#notificationEl;
+      clearTimeout(this.#notificationClearTimeout);
+      this.#notificationClearTimeout = setTimeout(() => {
+        notificationEl.textContent = "";
+      }, NOTIFICATION_FADE_MS);
     }
   }
 
@@ -228,17 +311,27 @@ export class YouTubePlayerUi {
    *
    * @param {string} message 通知文案。
    * @param {number} [duration=2000] 停留展示时长，单位毫秒。
+   * @param {object} [options]
+   * @param {boolean} [options.isError=false] 錯誤說明：使用者關掉「字幕載入通知」時也照樣顯示
+   *   （不然字幕翻不出來卻沒有任何說明），顯示期間不會被一般通知蓋掉。
    * @returns {void}
    */
-  showNotification(message, duration = 2000) {
-    if (this.#getSetting().showLoadNotification === false) {
-      this.hideNotification();
-      return;
+  showNotification(message, duration = 2000, { isError = false } = {}) {
+    if (!isError) {
+      // 錯誤說明還在畫面上：「載入成功」這類進度通知先不顯示，免得原因一閃就不見
+      if (Date.now() < this.#errorNotificationUntil) return;
+
+      if (this.#getSetting().showLoadNotification === false) {
+        this.hideNotification();
+        return;
+      }
     }
 
     if (!this.#notificationEl) this.createNotificationElement();
     if (!this.#notificationEl) return;
 
+    this.#errorNotificationUntil = isError ? Date.now() + duration : 0;
+    clearTimeout(this.#notificationClearTimeout);
     this.#notificationEl.textContent = message;
     this.#notificationEl.style.opacity = "1";
     clearTimeout(this.#notificationTimeout);

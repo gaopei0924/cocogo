@@ -498,6 +498,74 @@ describe("TranCont", () => {
     });
   });
 
+  // 設定頁改了任何一個服務，翻譯框的 transApis 整份換成新的物件（見 libs/tranbox.js）
+  test("a new transApis list where only another service changed does not translate again", async () => {
+    apiTranslate.mockResolvedValue({ trText: "你好" });
+    const { container, root } = renderTranCont({
+      transApis: [baseApiSetting, googleApiSetting],
+    });
+    await flushEffects();
+    expect(apiTranslate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.render(
+        <TranCont
+          text="hello"
+          fromLang="auto"
+          toLang="zh-CN"
+          apiSlug="openai"
+          transApis={[
+            { ...baseApiSetting },
+            { ...googleApiSetting, apiName: "Google (renamed)" },
+          ]}
+        />
+      );
+    });
+    await flushEffects();
+
+    expect(apiTranslate).toHaveBeenCalledTimes(1);
+    expect(apiTranslate.mock.calls[0][0].signal.aborted).toBe(false);
+    expect(getResultText(container)).toBe("你好");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("a change to this column's own service translates again with it", async () => {
+    apiTranslate.mockResolvedValue({ trText: "你好" });
+    const { root } = renderTranCont({
+      transApis: [baseApiSetting, googleApiSetting],
+    });
+    await flushEffects();
+    expect(apiTranslate).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.render(
+        <TranCont
+          text="hello"
+          fromLang="auto"
+          toLang="zh-CN"
+          apiSlug="openai"
+          transApis={[
+            { ...baseApiSetting, model: "another-model" },
+            { ...googleApiSetting },
+          ]}
+        />
+      );
+    });
+    await flushEffects();
+
+    expect(apiTranslate).toHaveBeenCalledTimes(2);
+    expect(apiTranslate.mock.calls[1][0].apiSetting.model).toBe(
+      "another-model"
+    );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
   test("aborts active request when component unmounts", async () => {
     const deferred = createDeferred();
     apiTranslate.mockReturnValueOnce(deferred.promise);
@@ -820,6 +888,59 @@ describe("TranCont key fallback", () => {
     expect(getResultText(container)).toBe("哈囉");
     expect(container.textContent).toContain("translated_text · OpenAI");
     expect(container.textContent).not.toContain("Google 翻譯");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  // 設定頁切換「使用第三方服務」時，翻譯框的設定會即時換成新的（見 hooks/Storage.js）
+  test("a column with a key keeps its request when third-party consent changes", async () => {
+    const deferred = createDeferred();
+    apiTranslate.mockReturnValueOnce(deferred.promise);
+    mockSetting = { thirdPartyConsent: "denied" };
+
+    const { container, root } = renderTranCont();
+    await flushEffects();
+    expect(apiTranslate).toHaveBeenCalledTimes(1);
+
+    mockSetting = { ...CONSENTED };
+    rerender(root, { ...baseApiSetting });
+    await flushEffects();
+
+    // 有金鑰的服務不受備援開關影響：串流不能被中斷、也不能再送一次
+    expect(apiTranslate).toHaveBeenCalledTimes(1);
+    expect(apiTranslate.mock.calls[0][0].signal.aborted).toBe(false);
+
+    await act(async () => {
+      deferred.resolve({ trText: "你好" });
+      await deferred.promise;
+    });
+    expect(getResultText(container)).toBe("你好");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  test("a column without a key translates again once consent is granted", async () => {
+    mockSetting = { thirdPartyConsent: "denied" };
+    apiTranslate.mockRejectedValueOnce(new Error("401 missing key"));
+
+    const { container, root } = renderKeyless();
+    await flushEffects();
+    expect(apiTranslate.mock.calls[0][0].fallbackOnMissingKey).toBe(false);
+    expect(container.textContent).toContain("401 missing key");
+
+    mockSetting = { ...CONSENTED };
+    apiTranslate.mockResolvedValueOnce({ trText: "你好" });
+    rerender(root, { ...keylessApiSetting });
+    await flushEffects();
+
+    expect(apiTranslate).toHaveBeenCalledTimes(2);
+    expect(apiTranslate.mock.calls[1][0].fallbackOnMissingKey).toBe(true);
+    expect(getResultText(container)).toBe("你好");
+    expect(container.textContent).toContain(GOOGLE_LABEL);
 
     act(() => {
       root.unmount();

@@ -5,8 +5,10 @@ import { Simulate } from "react-dom/test-utils";
 import { HashRouter, NavLink, Route, Routes } from "react-router-dom";
 import Apis from "./Apis";
 import {
+  DEFAULT_API_LIST,
   OPT_TRANS_AZUREAI,
   OPT_TRANS_CUSTOMIZE,
+  OPT_TRANS_GOOGLE_2,
   OPT_TRANS_OLLAMA,
   OPT_TRANS_OPENAI,
   OPT_TRANS_OPENCODEGO,
@@ -52,10 +54,12 @@ jest.mock("../../hooks/Alert", () => ({
   useAlert: () => mockAlert,
 }));
 
+// 個別測試可以換掉設定（同意使用第三方服務、輸入框翻譯選的服務…），用完要換回 DEFAULT_TEST_SETTING
+const DEFAULT_TEST_SETTING = { prompts: [], subtitleSetting: {}, uiLang: "zh" };
+let mockSetting = DEFAULT_TEST_SETTING;
+
 jest.mock("../../hooks/Setting", () => ({
-  useSetting: () => ({
-    setting: { prompts: [], subtitleSetting: {}, uiLang: "zh" },
-  }),
+  useSetting: () => ({ setting: mockSetting }),
 }));
 
 jest.mock("../../apis", () => ({
@@ -1063,6 +1067,48 @@ describe("Apis form layout", () => {
 
     view.unmount();
   });
+
+  // 上下文會多送前幾批的原文與譯文、多花輸入費用：選項底下要有說明
+  test("the context option explains what it sends and costs", async () => {
+    const view = await renderApis();
+
+    expect(getInput(view.container, "useContext")).toBeTruthy();
+    const helpers = Array.from(
+      view.container.querySelectorAll(".MuiFormHelperText-root")
+    ).map((node) => node.textContent);
+    expect(helpers).toContain("use_context_helper");
+
+    view.unmount();
+  });
+
+  // 術語輸入框下方即時顯示認得幾條（AiTermsHelper）；全形標點寫的術語也算
+  test("the glossary field shows how many terms were recognised", async () => {
+    const view = await renderApis();
+    const summary = Array.from(
+      view.container.querySelectorAll('[role="button"]')
+    ).find((node) => node.textContent === "api_section_advanced");
+    await act(async () => {
+      Simulate.click(summary);
+    });
+
+    const field = view.container.querySelector('textarea[name="aiTerms"]');
+    const helperText = () =>
+      document.getElementById(field.getAttribute("aria-describedby"))
+        .textContent;
+    expect(helperText()).toBe("ai_terms_helper");
+
+    await act(async () => {
+      Simulate.change(field, {
+        target: { name: "aiTerms", value: "Hermione，妙麗；Hogwarts" },
+      });
+    });
+
+    expect(helperText()).toBe(
+      "ai_terms_helperai_terms_countai_terms_untranslated"
+    );
+
+    view.unmount();
+  });
 });
 
 describe("Apis fill layout", () => {
@@ -1314,6 +1360,404 @@ describe("Apis test and save feedback", () => {
 
     expect(update).toHaveBeenCalledTimes(1);
     expect(mockAlert.success).toHaveBeenCalledWith("api_saved");
+    view.unmount();
+  });
+});
+
+// 刪除正在使用的服務前，確認框要列出哪些地方在用、刪除後會怎樣；沒人用的維持原本那一句
+describe("Apis delete confirmation", () => {
+  const apis = () => [
+    createApi({ apiSlug: "OpenAI", apiName: "OpenAI" }),
+    createApi({ apiSlug: "Claude", apiName: "Claude" }),
+  ];
+
+  const renderMessage = (node) => {
+    if (typeof node === "string") {
+      return node;
+    }
+    const content = document.createElement("div");
+    const root = createRoot(content);
+    act(() => root.render(node));
+    const text = content.textContent;
+    act(() => root.unmount());
+    return text;
+  };
+
+  const clickDeleteInMenu = async (container) => {
+    await act(async () => {
+      Simulate.click(container.querySelector('[aria-label="more_actions"]'));
+    });
+    const item = Array.from(
+      document.body.querySelectorAll('[role="menuitem"]')
+    ).find((node) => node.textContent === "delete");
+    await act(async () => {
+      Simulate.click(item);
+    });
+    await flushEffects();
+  };
+
+  const confirmMessage = () =>
+    renderMessage(mockConfirm.mock.calls[0][0].message);
+
+  afterEach(() => {
+    mockSetting = DEFAULT_TEST_SETTING;
+    window.location.hash = "";
+    getRulesWithDefault.mockImplementation(() => Promise.resolve([]));
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  test("an unused service keeps today's exact question", async () => {
+    mockConfirm.mockResolvedValue(true);
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "Claude" }])
+    );
+    window.location.hash = "#/apis?api=OpenAI";
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    await clickDeleteInMenu(view.container);
+
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    expect(mockConfirm.mock.calls[0][0].message).toBe("delete_api_confirm");
+    expect(view.deleteApi).toHaveBeenCalledWith("OpenAI");
+    view.unmount();
+  });
+
+  test("a service in use lists where it is used, and nothing is deleted on cancel", async () => {
+    mockConfirm.mockResolvedValue(false);
+    mockSetting = {
+      ...DEFAULT_TEST_SETTING,
+      inputRule: { transOpen: true, apiSlug: "OpenAI" },
+    };
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([
+        { pattern: "news.example", apiSlug: "OpenAI" },
+        { pattern: "*", apiSlug: "OpenAI" },
+      ])
+    );
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    await clickDeleteInMenu(view.container);
+
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    expect(mockConfirm.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ danger: true })
+    );
+    const message = confirmMessage();
+    expect(message).toContain("delete_api_confirm");
+    expect(message).toContain("api_usage_intro");
+    expect(message).toContain("api_usage_global_rule");
+    expect(message).toContain("api_usage_rules");
+    expect(message).toContain("input_translate");
+    // 還沒同意使用第三方服務：不能說會改用 Google 翻譯
+    expect(message).toContain("api_usage_after_stop");
+    expect(message).not.toContain("api_usage_after_google");
+    expect(message).toContain("api_usage_after_repick");
+    expect(view.deleteApi).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  test("says pages switch to Google only when the user allows that fallback", async () => {
+    mockConfirm.mockResolvedValue(true);
+    mockSetting = { ...DEFAULT_TEST_SETTING, thirdPartyConsent: "granted" };
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "OpenAI" }])
+    );
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    await clickDeleteInMenu(view.container);
+
+    const message = confirmMessage();
+    expect(message).toContain("api_usage_after_google");
+    expect(message).not.toContain("api_usage_after_stop");
+    expect(view.deleteApi).toHaveBeenCalledWith("OpenAI");
+    view.unmount();
+  });
+
+  test("reads the rules again at click time, not the ones from page load", async () => {
+    mockConfirm.mockResolvedValue(false);
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+    // 頁面打開後，別的分頁把全域規則改成用這個服務
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "OpenAI" }])
+    );
+
+    await clickDeleteInMenu(view.container);
+
+    expect(confirmMessage()).toContain("api_usage_global_rule");
+    view.unmount();
+  });
+
+  test("still asks with the plain question when the rules cannot be read", async () => {
+    mockConfirm.mockResolvedValue(true);
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.reject(new Error("storage down"))
+    );
+
+    await clickDeleteInMenu(view.container);
+
+    expect(mockConfirm.mock.calls[0][0].message).toBe("delete_api_confirm");
+    expect(view.deleteApi).toHaveBeenCalledWith("OpenAI");
+    view.unmount();
+  });
+
+  test("a bulk delete names the selected services that are in use", async () => {
+    mockConfirm.mockResolvedValue(true);
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "Claude" }])
+    );
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+    const { deleteApis } = useApiList.mock.results[0].value;
+
+    await act(async () => {
+      Simulate.click(getButton(view.container, "bulk_actions"));
+    });
+    await act(async () => {
+      Simulate.click(getButton(view.container, "select_all"));
+    });
+    await act(async () => {
+      Simulate.click(getButton(view.container, "delete"));
+    });
+    await flushEffects();
+
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    const message = confirmMessage();
+    expect(message).toContain("Delete 2 selected interfaces?");
+    expect(message).toContain("api_usage_intro_named");
+    expect(message).toContain("api_usage_global_rule");
+    expect(deleteApis).toHaveBeenCalledWith(["OpenAI", "Claude"]);
+    view.unmount();
+  });
+
+  test("a bulk delete of unused services keeps the plain question", async () => {
+    mockConfirm.mockResolvedValue(false);
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    await act(async () => {
+      Simulate.click(getButton(view.container, "bulk_actions"));
+    });
+    await act(async () => {
+      Simulate.click(getButton(view.container, "select_all"));
+    });
+    await act(async () => {
+      Simulate.click(getButton(view.container, "delete"));
+    });
+    await flushEffects();
+
+    expect(mockConfirm.mock.calls[0][0].message).toBe(
+      "Delete 2 selected interfaces?"
+    );
+    view.unmount();
+  });
+});
+
+// 清單上標出哪些服務填了自己的金鑰；只說有沒有，不顯示金鑰內容
+describe("Apis key chip", () => {
+  const SECRET = "sk-secret-0123456789";
+  const itemText = (container, slug) =>
+    container.querySelector(`[data-api-slug="${slug}"]`).textContent;
+
+  afterEach(() => {
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  test("marks services with a key the user typed, and only those", async () => {
+    const google = DEFAULT_API_LIST.find(
+      (api) => api.apiSlug === OPT_TRANS_GOOGLE_2
+    );
+    const view = await renderApis(undefined, undefined, {
+      transApis: [
+        createApi({ apiSlug: "OpenAI", apiName: "OpenAI", key: SECRET }),
+        createApi({ apiSlug: "Claude", apiName: "Claude", key: "" }),
+        createApi({ apiSlug: "Blank", apiName: "Blank", key: " ,\n" }),
+        // 內建的公開金鑰不是使用者填的
+        { ...google },
+      ],
+    });
+
+    expect(google.key).toBeTruthy();
+    expect(itemText(view.container, "OpenAI")).toContain("api_has_key");
+    expect(itemText(view.container, "Claude")).not.toContain("api_has_key");
+    expect(itemText(view.container, "Blank")).not.toContain("api_has_key");
+    expect(itemText(view.container, google.apiSlug)).not.toContain(
+      "api_has_key"
+    );
+    // 清單裡不會出現金鑰內容
+    expect(view.container.querySelector("ul").textContent).not.toContain(
+      SECRET
+    );
+    view.unmount();
+  });
+});
+
+// 網頁翻譯（全域規則）選的服務沒有金鑰或已經不在清單裡時，在其他可用服務的表單上方提醒並給按鈕
+describe("Apis pages notice", () => {
+  const apis = () => [
+    createApi({ apiSlug: "OpenAI", apiName: "OpenAI", key: "" }),
+    createApi({ apiSlug: "Claude", apiName: "Claude", key: "sk-claude" }),
+  ];
+  const useButtons = (container) =>
+    Array.from(container.querySelectorAll("button")).filter(
+      (button) => button.textContent === "api_use_for_pages"
+    );
+  const noticeText = (container) =>
+    Array.from(container.querySelectorAll('[role="alert"]'))
+      .map((node) => node.textContent)
+      .find((text) => text.includes("api_pages_notice")) || "";
+
+  const openClaudeWithGlobal = async (apiSlug, transApis = apis()) => {
+    window.location.hash = "#/apis?api=Claude";
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug, toLang: "zh-TW" }])
+    );
+    return renderApis(undefined, undefined, { transApis });
+  };
+
+  afterEach(() => {
+    mockSetting = DEFAULT_TEST_SETTING;
+    window.location.hash = "";
+    getRulesWithDefault.mockImplementation(() => Promise.resolve([]));
+    setRules.mockImplementation(() => Promise.resolve());
+    jest.clearAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  test("without consent it says pages are not translated, and offers one clear button", async () => {
+    const view = await openClaudeWithGlobal("OpenAI");
+
+    const text = noticeText(view.container);
+    expect(text).toContain("api_pages_notice_missing");
+    expect(text).not.toContain("api_pages_notice_fallback");
+    expect(text).toContain("api_pages_notice_switch");
+    // 只有提醒裡那一個按鈕，下方操作列不再重複
+    const buttons = useButtons(view.container);
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].className).toContain("MuiButton-contained");
+    view.unmount();
+  });
+
+  test("with the Google fallback allowed it says Google is doing the translating", async () => {
+    mockSetting = { ...DEFAULT_TEST_SETTING, thirdPartyConsent: "granted" };
+    const view = await openClaudeWithGlobal("OpenAI");
+
+    const text = noticeText(view.container);
+    expect(text).toContain("api_pages_notice_fallback");
+    expect(text).not.toContain("api_pages_notice_missing");
+    view.unmount();
+  });
+
+  test("the button switches the global rule and the notice goes away", async () => {
+    const view = await openClaudeWithGlobal("OpenAI");
+
+    await act(async () => {
+      Simulate.click(useButtons(view.container)[0]);
+    });
+    await flushEffects();
+
+    expect(setRules).toHaveBeenCalledWith([
+      { pattern: "*", apiSlug: "Claude", toLang: "zh-TW" },
+    ]);
+    expect(noticeText(view.container)).toBe("");
+    expect(useButtons(view.container)).toHaveLength(0);
+    view.unmount();
+  });
+
+  test("the button waits for unsaved changes", async () => {
+    const view = await openClaudeWithGlobal("OpenAI");
+
+    await act(async () => {
+      Simulate.change(getInput(view.container, "apiName"), {
+        target: { name: "apiName", value: "Claude (work)" },
+      });
+    });
+
+    const buttons = useButtons(view.container);
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].disabled).toBe(true);
+    view.unmount();
+  });
+
+  test("no notice when the service in use has its key", async () => {
+    const view = await openClaudeWithGlobal("OpenAI", [
+      createApi({ apiSlug: "OpenAI", apiName: "OpenAI", key: "sk-openai" }),
+      createApi({ apiSlug: "Claude", apiName: "Claude", key: "sk-claude" }),
+    ]);
+
+    expect(noticeText(view.container)).toBe("");
+    // 原本操作列的按鈕照舊
+    const buttons = useButtons(view.container);
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].className).not.toContain("MuiButton-contained");
+    view.unmount();
+  });
+
+  test("no notice when the user picked a free engine on purpose", async () => {
+    const google = DEFAULT_API_LIST.find(
+      (api) => api.apiSlug === OPT_TRANS_GOOGLE_2
+    );
+    const view = await openClaudeWithGlobal(google.apiSlug, [
+      { ...google },
+      createApi({ apiSlug: "Claude", apiName: "Claude", key: "sk-claude" }),
+    ]);
+
+    expect(noticeText(view.container)).toBe("");
+    view.unmount();
+  });
+
+  test("no notice on a service that is not set up itself", async () => {
+    const view = await openClaudeWithGlobal("OpenAI", [
+      createApi({ apiSlug: "OpenAI", apiName: "OpenAI", key: "" }),
+      createApi({ apiSlug: "Claude", apiName: "Claude", key: "" }),
+    ]);
+
+    expect(noticeText(view.container)).toBe("");
+    view.unmount();
+  });
+
+  test("a global rule pointing at a deleted service is called out, with the same button", async () => {
+    const view = await openClaudeWithGlobal("Deleted service");
+
+    const text = noticeText(view.container);
+    expect(text).toContain("api_pages_notice_gone_missing");
+    expect(text).toContain("api_pages_notice_switch");
+    const buttons = useButtons(view.container);
+    expect(buttons).toHaveLength(1);
+
+    await act(async () => {
+      Simulate.click(buttons[0]);
+    });
+    await flushEffects();
+
+    expect(setRules).toHaveBeenCalledWith([
+      { pattern: "*", apiSlug: "Claude", toLang: "zh-TW" },
+    ]);
+    expect(noticeText(view.container)).toBe("");
+    view.unmount();
+  });
+
+  test("with the fallback allowed, a deleted service means Google is translating", async () => {
+    mockSetting = { ...DEFAULT_TEST_SETTING, thirdPartyConsent: "granted" };
+    const view = await openClaudeWithGlobal("Deleted service");
+
+    expect(noticeText(view.container)).toContain(
+      "api_pages_notice_gone_fallback"
+    );
+    view.unmount();
+  });
+
+  test("on a service without its key, a deleted in-use service asks to pick a usable one", async () => {
+    window.location.hash = "#/apis?api=OpenAI";
+    getRulesWithDefault.mockImplementation(() =>
+      Promise.resolve([{ pattern: "*", apiSlug: "Deleted service" }])
+    );
+    const view = await renderApis(undefined, undefined, { transApis: apis() });
+
+    const text = noticeText(view.container);
+    expect(text).toContain("api_pages_notice_gone_missing");
+    expect(text).toContain("api_pages_notice_pick");
+    expect(text).not.toContain("api_pages_notice_switch");
     view.unmount();
   });
 });

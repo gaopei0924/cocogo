@@ -63,17 +63,30 @@ const DARK_THEME_VARS = {
 export class YouTubeSubtitleList {
   /**
    * @param {HTMLVideoElement} videoElement YouTube 的原生视频播放器 DOM 节点
+   * @param {Function} [i18n] 介面文案函式
+   * @param {object} [options]
+   * @param {boolean} [options.enableHoverLookup=false] 清單的原文能不能懸停查字
+   * @param {string} [options.uiLang=""] 介面語言
+   * @param {boolean} [options.hidden=false] 一開始就收起來（使用者在這個分頁關過清單）
+   * @param {Function|null} [options.onClose=null] 使用者按「×」收起清單時的通知
    */
   constructor(
     videoElement,
     i18n = () => "",
-    { enableHoverLookup = false, uiLang = "" } = {}
+    {
+      enableHoverLookup = false,
+      uiLang = "",
+      hidden = false,
+      onClose = null,
+    } = {}
   ) {
     this.videoEl = videoElement;
     this.i18n = i18n;
     this.enableHoverLookup = enableHoverLookup;
     // 匯出生詞本時的日期格式與冒號跟著介面語言
     this.uiLang = uiLang;
+    // 按「×」只是收起清單；外層（YouTubeCaptionProvider）靠這個回呼同步選單上的開關
+    this.onClose = onClose;
 
     // --- 数据源缓存 ---
     // 双语字幕主列表数组。结构：{ start: number, end: number, text: string, translation: string }
@@ -109,6 +122,8 @@ export class YouTubeSubtitleList {
     this._pendingCenterIndex = -1; // 跳转到未测量高度的行后，等真实高度回写再补一次居中
     this._pendingSubtitleTabScrollIndex = -1; // 字幕 Tab 隐藏期间收到跳转请求时，延后到 Tab 恢复可见后再滚动到目标行
     this._eventListenersAttached = false;
+    this._hidden = hidden === true; // 清單被收起來：字幕資料與生詞照常更新，只是不顯示、不跟著播放位置捲動
+    this._destroyed = false; // destroy() 之後不能再因為新字幕進來而把面板建回來
     this._vocabularyDirty = false; // 惰性重绘标志位：若在生词 Tab 隐藏时收录了生词，先置为 true。当用户切换到生词 Tab 时再按需重绘 DOM，避免隐藏 DOM 的无效绘制开销
     this._chunkRenderCancel = null; // 记录当前分块渲染流程的取消回调函数，用于在重置或卸载时随时中断异步渲染流水线
     this._playerResizeObserver = null; // 监听播放器尺寸变化，使右侧字幕列表高度与播放器高度保持一致
@@ -137,6 +152,7 @@ export class YouTubeSubtitleList {
       this._wordTooltipController = new WordTooltipController({
         getVideoContainer: () => this._getPlayerElement(),
         getTimestamp: () => this.videoEl.currentTime * 1000,
+        uiLang: this.uiLang,
       });
     }
   }
@@ -215,7 +231,8 @@ export class YouTubeSubtitleList {
     this.bilingualSubtitles = subtitles || [];
     this.rawSubtitleEvents = rawSubtitleEvents || [];
     this.subtitleProgress = this._normalizeProgress(progressed);
-    if (this.bilingualSubtitles.length > 0) {
+    // 收起來的清單先不建立面板，等 show() 再建
+    if (this.bilingualSubtitles.length > 0 && !this._hidden) {
       this.createSubtitleList();
       this.setupEventListeners();
     }
@@ -227,6 +244,10 @@ export class YouTubeSubtitleList {
    * @param {Array} subtitles 标准双语字幕数组
    */
   setBilingualSubtitles(subtitles, progressed = this.subtitleProgress) {
+    // 已經銷毀的清單不再處理：以前 AI 斷句每回來一句都會把關掉的面板建回來，
+    // 而且建回來的面板沒有生詞訂閱、不能查字
+    if (this._destroyed) return;
+
     this.bilingualSubtitles = subtitles || [];
     this.subtitleProgress = this._normalizeProgress(progressed);
     this._updateSubtitleTabLabel();
@@ -234,11 +255,57 @@ export class YouTubeSubtitleList {
     if (this.subtitleListEl) {
       // 若列表面板已处于挂载状态，尝试执行增量 Diff 挂载
       this.updateBilingualSubtitles();
-    } else if (this.bilingualSubtitles.length > 0) {
-      // 首次挂载
+    } else if (this.bilingualSubtitles.length > 0 && !this._hidden) {
+      // 首次挂载（收起來的清單只更新資料，等 show() 再建立面板）
       this.createSubtitleList();
       this.setupEventListeners();
     }
+  }
+
+  /**
+   * 收起清單（按「×」或選單上的開關）：只是不顯示，生詞訂閱、跳轉訊息與查字都留著。
+   *
+   * @returns {void}
+   */
+  hide() {
+    if (this._destroyed) return;
+
+    this._hidden = true;
+    this.turnOffAutoSub();
+    this._wordTooltipController?.clearHoverState();
+    if (this.container) {
+      this.container.style.display = "none";
+    }
+  }
+
+  /**
+   * 再把清單顯示出來。收起期間進來的字幕與譯文只更新了資料，這裡重新排一次並捲到目前播放的那一句。
+   *
+   * @returns {void}
+   */
+  show() {
+    if (this._destroyed) return;
+
+    this._hidden = false;
+    if (!this.subtitleListEl) {
+      // 一開始就是收起來的，面板還沒建立過
+      if (this.bilingualSubtitles.length > 0) {
+        this.createSubtitleList();
+        this.setupEventListeners();
+      }
+    } else {
+      this.container.style.display = "flex";
+      this._syncContainerHeightToPlayer();
+      // 行高是顯示時量的，收起期間量不到，顯示後強制重排
+      this.updateBilingualSubtitles();
+      if (this.videoEl) {
+        this._setActiveSubtitle(
+          this._binarySearchSubtitle(this.videoEl.currentTime * 1000),
+          this.activeTab === "subtitles"
+        );
+      }
+    }
+    this.turnOnAutoSub();
   }
 
   /**
@@ -274,6 +341,7 @@ export class YouTubeSubtitleList {
    * 销毁器 - 全面解绑事件监听、注销定时器、强行中断进行中的异步分块渲染并清理 DOM 节点引用以防止内存泄漏
    */
   destroy() {
+    this._destroyed = true;
     this.turnOffAutoSub();
     this._cancelChunkRender();
     this._cancelVirtualRender();
@@ -766,7 +834,8 @@ export class YouTubeSubtitleList {
   }
 
   _syncContainerHeightToPlayer() {
-    if (!this.container) return;
+    // 收起來時不用跟著播放器調整高度，show() 會再對齊一次
+    if (!this.container || this._hidden) return;
 
     const player = this._getPlayerElement();
     const playerHeight = player?.getBoundingClientRect?.().height;
@@ -829,7 +898,9 @@ export class YouTubeSubtitleList {
     `;
 
     closeBtn.addEventListener("click", () => {
-      this.destroy(); // 卸载整个面板
+      // 只是收起來，不卸載：之後可以從播放器上的 Cocogo 選單再打開，生詞也還在
+      this.hide();
+      this.onClose?.();
     });
 
     closeBtn.addEventListener(
@@ -959,10 +1030,9 @@ export class YouTubeSubtitleList {
     // （中文沒有斜體字形，瀏覽器只會硬把字壓斜）。翻譯回來前先隱藏。
     const translationEl = document.createElement("div");
     translationEl.className = "kiss-youtube-translation";
-    translationEl.textContent = sub.translation || "";
     // cssText 會整個覆寫行內樣式，所以必須先設 cssText 再設 display，否則隱藏會失效
     translationEl.style.cssText = `color: var(--kt-text); font-size: 14px; line-height: 1.6; font-style: normal; min-height: 18px;`;
-    translationEl.style.display = sub.translation ? "block" : "none";
+    this._renderTranslationState(translationEl, sub);
 
     li.addEventListener("mouseenter", () => {
       if (!li.classList.contains("active-subtitle")) li.style.opacity = 1;
@@ -979,6 +1049,23 @@ export class YouTubeSubtitleList {
     li._translationEl = translationEl;
 
     return li;
+  }
+
+  /**
+   * 依這一句的狀態更新譯文那一行：有譯文就顯示；翻譯失敗時顯示淡色的說明
+   * （說明只畫在畫面上，不寫進 sub.translation）；還沒翻好就先隱藏。
+   *
+   * @param {HTMLElement} translationEl 譯文那一行的節點
+   * @param {object} sub 字幕條目
+   */
+  _renderTranslationState(translationEl, sub) {
+    const failed = !sub.translation && sub._translateFailed === true;
+    const text =
+      sub.translation ||
+      (failed ? this._t("subtitle_translate_failed", "") : "");
+    translationEl.textContent = text;
+    translationEl.style.display = text ? "block" : "none";
+    translationEl.style.opacity = failed ? "0.6" : "";
   }
 
   /**
@@ -999,19 +1086,22 @@ export class YouTubeSubtitleList {
    * 利用二分检索算法 (O(log N)) 在有序的字幕缓存数组中快速定位匹配目标时间轴的 DOM 节点，
    * 随后定向修改译文 textContent 并显示。由于无需重画周边节点，性能极佳。
    *
-   * @param {object} subtitleUpdate - 含有 { start, translation } 的更新分片数据
+   * @param {object} subtitleUpdate - 含有 { start, translation, failed } 的更新分片数据；
+   *   failed 為 true 表示這一句翻譯失敗（translation 是空的）
    */
   updateSingleSubtitle(subtitleUpdate) {
     if (!this.subtitleListEl) return;
 
-    const { start, translation } = subtitleUpdate;
+    const { start, translation, failed = false } = subtitleUpdate;
     // 对有序的双语字幕数组进行二分精确匹配
     const targetIndex = this._findSubtitleIndexByStart(start);
 
     if (targetIndex === -1) return;
 
     // 修改本地缓存数据
-    this.bilingualSubtitles[targetIndex].translation = translation;
+    const sub = this.bilingualSubtitles[targetIndex];
+    sub.translation = translation;
+    sub._translateFailed = failed === true;
 
     // 获取缓存的 li 节点引用进行局部修改，只更新当前可见行；不可见字幕稍后会根据数据源重新渲染。
     const item = this._cachedSubtitleItems[targetIndex];
@@ -1019,8 +1109,7 @@ export class YouTubeSubtitleList {
       const translationEl =
         item._translationEl || item.querySelector(".kiss-youtube-translation");
       if (translationEl) {
-        translationEl.textContent = translation || "";
-        translationEl.style.display = translation ? "block" : "none";
+        this._renderTranslationState(translationEl, sub);
         // 译文展示状态会改变行高，调度一次强制渲染以便重新测量可见行。
         this._scheduleVirtualRender(true);
       }
@@ -1445,6 +1534,8 @@ export class YouTubeSubtitleList {
    */
   turnOnAutoSub() {
     this.turnOffAutoSub();
+    // 清單收起來時不用輪詢播放位置（影片開始播放、滑鼠移出面板都會呼叫到這裡）
+    if (this._hidden || this._destroyed) return;
     if (this.videoEl.paused) return; // 暂停状态无需轮询
 
     this.loopAutoScroll = setInterval(() => {
@@ -1594,17 +1685,19 @@ export class YouTubeSubtitleList {
   }
 
   /**
-   * 格式化时间戳（毫秒）转换为 MM:SS 的短格式字符串
-   * REVIEW: 这里的 seconds 计算公式中：`((millis % 60000) / 1000).toFixed(0)`
-   * 在毫秒数为例如 59600 毫秒（即 59.6 秒）时，toFixed(0) 会将其四舍五入为 60，
-   * 此时本函数的输出格式为类似于 `3:60` 这一错误时间格式，而非期待的 `4:00`。
-   * 推荐的改进方案是对秒数向下取整：`Math.floor((millis % 60000) / 1000)`，或者在四舍五入为 60 时将分钟数加 1。
+   * 把时间戳（毫秒）换成时间标签：一小时内是 m:ss，满一小时是 h:mm:ss。
+   * 秒數一律無條件捨去，跟 YouTube 進度列的顯示方式一致；
+   * 以前用四捨五入，59.6 秒會變成「0:60」，超過一小時的影片也只會顯示「75:30」。
    */
   millisToMinutesAndSeconds(millis) {
     if (!Number.isFinite(millis)) return "0:00";
-    const minutes = Math.floor(millis / 60000);
-    const seconds = ((millis % 60000) / 1000).toFixed(0);
-    return minutes + ":" + (seconds < 10 ? "0" : "") + seconds;
+    const totalSeconds = Math.max(0, Math.floor(millis / 1000));
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = String(totalSeconds % 60).padStart(2, "0");
+    return hours > 0
+      ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}`
+      : `${minutes}:${seconds}`;
   }
 
   // 截取当前 YouTube 的 URL 获取当前播放视频的 ID

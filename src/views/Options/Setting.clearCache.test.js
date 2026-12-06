@@ -18,6 +18,8 @@ jest.mock("../../libs/browser", () => ({
 
 jest.mock("../../libs/cache", () => ({
   tryClearCaches: jest.fn(),
+  // 清除成功後會重新查一次快取用量（見 Setting.cacheDays.test.js）
+  tryGetCacheUsage: jest.fn(() => Promise.resolve(null)),
 }));
 
 jest.mock("../../libs/msg", () => ({

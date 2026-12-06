@@ -333,6 +333,123 @@ describe("Popup states", () => {
     view.unmount();
   });
 
+  describe("while the page is still loading", () => {
+    // 等內容腳本的計時用假時鐘；每走一段就把排隊中的 Promise 都跑完
+    async function advance(ms) {
+      await act(async () => {
+        jest.advanceTimersByTime(ms);
+      });
+      await act(async () => {
+        for (let i = 0; i < 10; i += 1) {
+          await Promise.resolve();
+        }
+      });
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    test("says the page is loading and shows the settings once the page answers", async () => {
+      sendTopFrameMsg
+        .mockRejectedValueOnce(new Error("Receiving end does not exist."))
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({ rule: { transOpen: "false" }, setting: {} });
+      getCurTab.mockResolvedValue({
+        id: 7,
+        url: "https://example.com/a",
+        status: "loading",
+      });
+
+      const view = render();
+      await advance(0);
+
+      // 不是「要重新整理」，而是「頁面還在載入」
+      const loading = view.byTestId("popup-loading");
+      expect(loading).not.toBe(null);
+      expect(loading.textContent).toContain("popup_loading_page");
+      expect(loading.getAttribute("aria-label")).toBe("popup_loading_page");
+      expect(view.container.textContent).not.toContain(
+        "popup_unavailable_not_ready_title"
+      );
+      expect(view.button("popup_reload_page")).toBeUndefined();
+
+      await advance(500);
+      expect(view.byTestId("popup-loading")).not.toBe(null);
+
+      await advance(500);
+      expect(view.byTestId("popup-loading")).toBe(null);
+      expect(view.byTestId("popup-cont")).not.toBe(null);
+      expect(sendTopFrameMsg).toHaveBeenCalledTimes(3);
+      view.unmount();
+    });
+
+    test("stops asking when the popup closes", async () => {
+      sendTopFrameMsg.mockResolvedValue(undefined);
+      getCurTab.mockResolvedValue({
+        id: 7,
+        url: "https://example.com/a",
+        status: "loading",
+      });
+
+      const view = render();
+      await advance(0);
+      view.unmount();
+      await advance(5000);
+
+      expect(sendTopFrameMsg).toHaveBeenCalledTimes(1);
+    });
+
+    test("a blacklisted page that is still loading goes straight to the blacklist screen", async () => {
+      mockSetting = { ...mockSetting, blacklist: "example.com" };
+      sendTopFrameMsg.mockResolvedValue(undefined);
+      getCurTab.mockResolvedValue({
+        id: 7,
+        url: "https://example.com/a",
+        status: "loading",
+      });
+
+      const view = render();
+      await advance(0);
+
+      // 黑名單裡的網站內容腳本不會回覆：不說「載入完就能翻譯」，也不多等
+      expect(view.container.textContent).not.toContain("popup_loading_page");
+      expect(view.container.textContent).toContain(
+        "popup_unavailable_blacklisted_title"
+      );
+      expect(sendTopFrameMsg).toHaveBeenCalledTimes(1);
+      view.unmount();
+    });
+
+    test("a page that already finished loading gets one more try before the reload hint", async () => {
+      sendTopFrameMsg.mockResolvedValue(undefined);
+      getCurTab.mockResolvedValue({
+        id: 7,
+        url: "https://example.com/a",
+        status: "complete",
+      });
+
+      const view = render();
+      await advance(0);
+
+      expect(view.byTestId("popup-loading")).not.toBe(null);
+      expect(view.container.textContent).not.toContain("popup_loading_page");
+
+      await advance(600);
+
+      expect(sendTopFrameMsg).toHaveBeenCalledTimes(2);
+      expect(view.container.textContent).toContain(
+        "popup_unavailable_not_ready_title"
+      );
+      expect(view.button("popup_reload_page")).not.toBeUndefined();
+      view.unmount();
+    });
+  });
+
   test("lets the user lift the blacklist for this site", async () => {
     mockSetting = {
       ...mockSetting,

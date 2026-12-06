@@ -18,9 +18,7 @@ jest.mock("./trustedEvent", () => {
 });
 
 const { apiTranslate } = require("../apis");
-const {
-  OPT_HIGHLIGHT_WORDS_BEFORETRANS,
-} = require("../config/rules");
+const { OPT_HIGHLIGHT_WORDS_BEFORETRANS } = require("../config/rules");
 const { DEFAULT_API_LIST, OPT_TRANS_OPENAI } = require("../config/api");
 const { Translator } = require("./translator");
 
@@ -68,6 +66,9 @@ function createTranslator(rule = {}, setting = {}, favWords = []) {
       mouseHoverSetting: {},
       customStyles: [],
       transApis: [],
+      // 清單是空的，規則選的服務找不到：要同意使用第三方服務，才會用預設的 Google 翻譯
+      // （沒同意就不送出，見 libs/missingService.js）
+      thirdPartyConsent: "granted",
       ...setting,
     },
     favWords,
@@ -235,8 +236,9 @@ describe("Translator rule styles", () => {
 
   test("protects and restores internal newlines and tabs", async () => {
     const sourceText = "First\tcolumn\nSecond line";
+    // 譯文要和原文不同：一模一樣的短句不會再顯示一次
     apiTranslate.mockImplementation(({ text }) =>
-      Promise.resolve({ trText: text, isSame: false })
+      Promise.resolve({ trText: `譯：${text}`, isSame: false })
     );
     document.body.innerHTML =
       '<main id="root"><span id="target"></span></main>';
@@ -257,13 +259,14 @@ describe("Translator rule styles", () => {
     expect(requestedText).toBe("First{1}column{2}Second line");
     expect(requestedText).not.toContain("\t");
     expect(requestedText).not.toContain("\n");
-    expect(inner.textContent).toBe(sourceText);
+    expect(inner.textContent).toBe(`譯：${sourceText}`);
   });
 
   test("keeps literal backslash-t text unchanged", async () => {
     const sourceText = "Show \\t literally";
+    // 譯文要和原文不同：一模一樣的短句不會再顯示一次
     apiTranslate.mockImplementation(({ text }) =>
-      Promise.resolve({ trText: text, isSame: false })
+      Promise.resolve({ trText: `譯：${text}`, isSame: false })
     );
     document.body.innerHTML =
       '<main id="root"><span id="target"></span></main>';
@@ -282,7 +285,7 @@ describe("Translator rule styles", () => {
     const inner = document.querySelector(`.${Translator.KISS_CLASS.inner}`);
 
     expect(requestedText).toBe(sourceText);
-    expect(inner.textContent).toBe(sourceText);
+    expect(inner.textContent).toBe(`譯：${sourceText}`);
   });
 
   test("still translates mixed inline text groups", async () => {
@@ -320,8 +323,7 @@ describe("Translator rule styles", () => {
 
   test("keeps pre-translation highlights out of the translation request", async () => {
     const sourceText = "A model evaluation security incident report";
-    document.body.innerHTML =
-      '<main id="root"><p id="target"></p></main>';
+    document.body.innerHTML = '<main id="root"><p id="target"></p></main>';
     document.getElementById("target").textContent = sourceText;
 
     createTranslator(
@@ -376,9 +378,7 @@ describe("Translator rule styles", () => {
     );
 
     expect(highlight).not.toBeNull();
-    expect(requestedText).toBe(
-      "Review the <i1>incident response</i1> details"
-    );
+    expect(requestedText).toBe("Review the <i1>incident response</i1> details");
   });
 
   test("continues scanning block children after processing mixed parent nodes", async () => {

@@ -15,6 +15,9 @@ jest.mock("../config", () => ({
   MSG_TRANS_TOGGLE_STYLE: "trans-toggle-style",
   MSG_TRANS_GETRULE: "trans-getrule",
   MSG_TRANS_PUTRULE: "trans-putrule",
+  // 管理器 import 的常數都要有值：少了的話 switch 裡的 case 會變成 case undefined
+  MSG_TRANS_REFRESH: "trans-refresh",
+  STOKEY_SETTING: "setting-key",
   MSG_OPEN_TRANBOX: "open-tranbox",
   MSG_TRANSBOX_TOGGLE: "transbox-toggle",
   MSG_POPUP_TOGGLE: "popup-toggle",
@@ -32,6 +35,8 @@ jest.mock("../config", () => ({
 jest.mock("./browser", () => ({
   browser: {
     runtime: {
+      // 執行環境還活著時 runtime.id 一定有值；沒有的話管理器會當成擴充功能已失效（見 libs/extContext.js）
+      id: "cocogo-test-extension-id",
       onMessage: {
         addListener: jest.fn(),
         removeListener: jest.fn(),
@@ -50,6 +55,8 @@ jest.mock("./translator", () => ({
         this.rule.transOpen = "false";
       }),
       rescan: jest.fn(),
+      resume: jest.fn(),
+      rescanSubtree: jest.fn(),
       toggle: jest.fn(),
       toggleTransOnly: jest.fn(),
       toggleStyle: jest.fn(),
@@ -129,6 +136,11 @@ jest.mock("./iframe", () => ({
 jest.mock("./msg", () => ({
   sendBgMsg: jest.fn(),
 }));
+// 管理器會訂閱設定的變動（見 #refreshLiveSetting）；真的 storage 會載入只能在擴充功能裡跑的 polyfill
+jest.mock("./storage", () => ({
+  getSettingWithDefault: jest.fn(),
+  onStorageKeyChanged: jest.fn(),
+}));
 
 jest.mock("./log", () => ({
   kissLog: jest.fn(),
@@ -137,6 +149,17 @@ jest.mock("./log", () => ({
     info: jest.fn(),
   },
 }));
+
+// 🔒 真的從往返快取回來的 pageshow 是瀏覽器發出的；jsdom 無法把事件設成 isTrusted，
+// 帶 mockTrusted 標記的事件視為瀏覽器發出的
+jest.mock("./trustedEvent", () => {
+  const actual = jest.requireActual("./trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
 
 const { browser } = require("./browser");
 const { Translator } = require("./translator");
@@ -148,6 +171,11 @@ const { shortcutRegister } = require("./shortcut");
 const { touchTapListener } = require("./touch");
 const TranslatorManager = require("./translatorManager").default;
 const { subscribeInnerAction } = require("./innerChannel");
+
+const restoredPageshow = (persisted = true) =>
+  Object.assign(new PageTransitionEvent("pageshow", { persisted }), {
+    mockTrusted: true,
+  });
 
 function setupMockConstructors() {
   // CRA 的 resetMocks 會清掉工廠裡的實作；油猴頂層會註冊快捷鍵，stop 時要能呼叫清理函式
@@ -163,6 +191,8 @@ function setupMockConstructors() {
         this.rule.transOpen = "false";
       }),
       rescan: jest.fn(),
+      resume: jest.fn(),
+      rescanSubtree: jest.fn(),
       toggle: jest.fn(),
       toggleTransOnly: jest.fn(),
       toggleStyle: jest.fn(),
@@ -340,7 +370,32 @@ describe("TranslatorManager SPA lifecycle", () => {
     expect(mockTranslatorInstances[0].rescan).not.toHaveBeenCalled();
   });
 
-  test("rescans on bfcache pageshow when the document container is unchanged", () => {
+  // 按「上一頁」從往返快取回來：翻好的譯文還在，只補沒翻完的（Translator.resume），不再整頁清掉重翻
+  test("resumes instead of rescanning on bfcache pageshow when the document container is unchanged", () => {
+    const manager = createManager();
+    manager.start();
+
+    window.dispatchEvent(restoredPageshow());
+    jest.runOnlyPendingTimers();
+
+    expect(mockTranslatorInstances[0].resume).toHaveBeenCalledTimes(1);
+    expect(mockTranslatorInstances[0].rescan).not.toHaveBeenCalled();
+    expect(Translator).toHaveBeenCalledTimes(1);
+  });
+
+  test("an ordinary first pageshow does nothing", () => {
+    const manager = createManager();
+    manager.start();
+
+    window.dispatchEvent(restoredPageshow(false));
+    jest.runOnlyPendingTimers();
+
+    expect(mockTranslatorInstances[0].resume).not.toHaveBeenCalled();
+    expect(mockTranslatorInstances[0].rescan).not.toHaveBeenCalled();
+  });
+
+  // 🔒 網頁自己造的 pageshow（persisted: true）不能讓 Cocogo 補送請求
+  test("a pageshow forged by the page does not resume", () => {
     const manager = createManager();
     manager.start();
 
@@ -349,8 +404,107 @@ describe("TranslatorManager SPA lifecycle", () => {
     );
     jest.runOnlyPendingTimers();
 
+    expect(mockTranslatorInstances[0].resume).not.toHaveBeenCalled();
+    expect(mockTranslatorInstances[0].rescan).not.toHaveBeenCalled();
+  });
+
+  test("a bfcache restore whose body was replaced still restarts", async () => {
+    const manager = createManager();
+    manager.start();
+
+    window.dispatchEvent(restoredPageshow());
+    replaceBody();
+    await flushMutationObserver();
+    jest.runOnlyPendingTimers();
+
+    expect(Translator).toHaveBeenCalledTimes(2);
+    expect(mockTranslatorInstances[0].resume).not.toHaveBeenCalled();
+    expect(mockTranslatorInstances[0].stop).toHaveBeenCalledTimes(1);
+  });
+
+  test("turbo:load still rescans the whole page", () => {
+    const manager = createManager();
+    manager.start();
+
+    document.documentElement.dispatchEvent(new Event("turbo:load"));
+    jest.runOnlyPendingTimers();
+
     expect(mockTranslatorInstances[0].rescan).toHaveBeenCalledTimes(1);
-    expect(Translator).toHaveBeenCalledTimes(1);
+    expect(mockTranslatorInstances[0].rescanSubtree).not.toHaveBeenCalled();
+  });
+
+  // GitHub 這類網站延遲載入的 Turbo frame：只重掃載入完的那幾個 frame，整頁的譯文不動
+  test("turbo:frame-load rescans only the frames that loaded", () => {
+    const manager = createManager();
+    manager.start();
+    const first = document.createElement("turbo-frame");
+    const second = document.createElement("turbo-frame");
+    document.body.append(first, second);
+
+    first.dispatchEvent(new Event("turbo:frame-load", { bubbles: true }));
+    second.dispatchEvent(new Event("turbo:frame-load", { bubbles: true }));
+    jest.runOnlyPendingTimers();
+
+    const translator = mockTranslatorInstances[0];
+    expect(translator.rescan).not.toHaveBeenCalled();
+    expect(translator.rescanSubtree.mock.calls).toEqual([[first], [second]]);
+  });
+
+  test("a frame load in the same round as turbo:load needs only the whole-page rescan", () => {
+    const manager = createManager();
+    manager.start();
+    const frame = document.createElement("turbo-frame");
+    document.body.append(frame);
+
+    frame.dispatchEvent(new Event("turbo:frame-load", { bubbles: true }));
+    document.documentElement.dispatchEvent(new Event("turbo:load"));
+    jest.runOnlyPendingTimers();
+
+    const translator = mockTranslatorInstances[0];
+    expect(translator.rescan).toHaveBeenCalledTimes(1);
+    expect(translator.rescanSubtree).not.toHaveBeenCalled();
+  });
+
+  // 同一輪裡 frame 載入完、又從往返快取回來：只重掃 frame 不包含補翻，兩個都要做
+  test("a frame load in the same round as a bfcache restore also resumes", () => {
+    const manager = createManager();
+    manager.start();
+    const frame = document.createElement("turbo-frame");
+    document.body.append(frame);
+
+    window.dispatchEvent(restoredPageshow());
+    frame.dispatchEvent(new Event("turbo:frame-load", { bubbles: true }));
+    jest.runOnlyPendingTimers();
+
+    const translator = mockTranslatorInstances[0];
+    expect(translator.rescanSubtree.mock.calls).toEqual([[frame]]);
+    expect(translator.resume).toHaveBeenCalledTimes(1);
+    expect(translator.rescan).not.toHaveBeenCalled();
+  });
+
+  test("a frame load alone does not resume", () => {
+    const manager = createManager();
+    manager.start();
+    const frame = document.createElement("turbo-frame");
+    document.body.append(frame);
+
+    frame.dispatchEvent(new Event("turbo:frame-load", { bubbles: true }));
+    jest.runOnlyPendingTimers();
+
+    expect(mockTranslatorInstances[0].resume).not.toHaveBeenCalled();
+  });
+
+  test("a pending frame rescan is dropped when the manager stops", () => {
+    const manager = createManager();
+    manager.start();
+    const frame = document.createElement("turbo-frame");
+    document.body.append(frame);
+
+    frame.dispatchEvent(new Event("turbo:frame-load", { bubbles: true }));
+    manager.stop();
+    jest.runOnlyPendingTimers();
+
+    expect(mockTranslatorInstances[0].rescanSubtree).not.toHaveBeenCalled();
   });
 
   test("starts only the transbox and message listener in transbox-only mode", () => {
@@ -390,6 +544,66 @@ describe("TranslatorManager SPA lifecycle", () => {
 
     unsubscribe();
     documentDispatch.mockRestore();
+  });
+
+  // 「打開翻譯框」分頁裡每個 frame 都收得到；只有接手的 frame 回覆，
+  // 背景頁靠有沒有人回覆決定要不要再請頂層開空白框（見 libs/tranboxRouting.js）
+  describe("answering open-tranbox", () => {
+    const send = (message, listener) => {
+      const manager = createManager({ transboxOnly: true });
+      manager.start();
+      const unsubscribe = subscribeInnerAction(listener);
+      const runtimeHandler =
+        browser.runtime.onMessage.addListener.mock.calls[0][0];
+      const sendResponse = jest.fn();
+      const keepOpen = runtimeHandler(message, {}, sendResponse);
+      unsubscribe();
+      return { keepOpen, sendResponse };
+    };
+
+    test("the frame that handled it replies { handled: true } and nothing else", () => {
+      const { keepOpen, sendResponse } = send(
+        { action: "open-tranbox" },
+        () => true
+      );
+
+      expect(keepOpen).toBe(true);
+      expect(sendResponse).toHaveBeenCalledTimes(1);
+      // 回覆裡不再附上規則與設定
+      expect(sendResponse).toHaveBeenCalledWith({ handled: true });
+    });
+
+    test("a frame that did not handle it stays silent", () => {
+      const listener = jest.fn(() => false);
+      const { keepOpen, sendResponse } = send(
+        { action: "open-tranbox", args: { force: true } },
+        listener
+      );
+
+      expect(listener).toHaveBeenCalledWith({
+        action: "open-tranbox",
+        args: { force: true },
+      });
+      expect(keepOpen).toBe(false);
+      expect(sendResponse).not.toHaveBeenCalled();
+    });
+
+    test("a frame without a selection box stays silent", () => {
+      const manager = createManager({ transboxOnly: true });
+      manager.start();
+      const runtimeHandler =
+        browser.runtime.onMessage.addListener.mock.calls[0][0];
+      const sendResponse = jest.fn();
+
+      const keepOpen = runtimeHandler(
+        { action: "open-tranbox", args: { text: "hello" } },
+        {},
+        sendResponse
+      );
+
+      expect(keepOpen).toBe(false);
+      expect(sendResponse).not.toHaveBeenCalled();
+    });
   });
 
   test("cleans up transbox-only runtime on stop", () => {

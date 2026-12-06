@@ -33,8 +33,10 @@ export const STOKEY_SYNC = `${STORAGE_PREFIX}_sync`; // 同步接口及凭证配
 export const STOKEY_FAB = `${STORAGE_PREFIX}_fab`; // 网页翻译悬浮球最近一次位置等配置缓存键名
 export const STOKEY_TRANBOX = `${STORAGE_PREFIX}_tranbox`; // 划词翻译框的最后状态缓存键名
 export const STOKEY_SEPARATE_WINDOW = `${STORAGE_PREFIX}_separate_window`; // 划词翻译独立小窗口的最后边界尺寸(坐标及宽高)缓存键名
+export const STOKEY_SUBTITLE_POS = `${STORAGE_PREFIX}_subtitle_pos`; // 使用者拖過的影片字幕框位置（距離播放器底部的高度比例），只存在這台裝置
 export const STOKEY_RULESCACHE_PREFIX = `${STORAGE_PREFIX}_rulescache_`; // 网页规则匹配缓存键名前缀
 export const STOKEY_DISABLED_SUB_RULES = `${STORAGE_PREFIX}_disabled_sub_rules`; // 被用户手动禁用的订阅规则 ID 集合的缓存键名
+export const STOKEY_HOUSEKEEPING_AT = `${STORAGE_PREFIX}_housekeeping_at`; // 背景頁上次每日整理（清過期快取、更新訂閱規則）的時間（毫秒），只存在這台裝置，不進雲端同步
 
 // --- 翻译 HTTP 请求的缓存配置 ---
 export const CACHE_NAME = `${STORAGE_PREFIX}_cache`; // 翻译接口响应缓存的 CacheStorage 名称

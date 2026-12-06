@@ -291,6 +291,17 @@ const COCOGO_ONLY_RULES_MAP = {
     hasShadowroot: `true`,
     selectStyle: `-webkit-line-clamp: unset; max-height: none; height: auto;`,
   },
+  // === 英文以外各語言的維基百科 ===
+  // 上游與遠端訂閱檔只有 en.wikipedia.org 一條規則，其他語言版沒有規則、沿用全域的忽略清單，
+  // 清單裡有 nav；維基百科（Vector 2022 外觀）的側欄目錄整個包在 <nav id="mw-panel-toc"> 裡，
+  // 所以日文、德文、法文版的目錄一個字都不翻，英文版卻會翻。
+  // ignoreSelector 和英文版那條一模一樣（不帶 +/-，整份取代全域清單），各語言版的行為就和英文版相同。
+  // 排在最後，而且 Cocogo 規則是補在遠端規則後面：en.wikipedia.org 仍先比對到遠端那一條。
+  // 選用 ON / OFF 訂閱源時 transOpen 會跟著被設成 "true" / "false"，和遠端檔案對英文版的做法一樣。
+  // isMatch 是子字串比對：手機版（xx.m.wikipedia.org）與網址裡帶完整維基網址的頁面也會套到這條。
+  "https://*.wikipedia.org/": {
+    ignoreSelector: `.button, code, footer, form, mark, pre, .mwe-math-element, .mw-editsection`,
+  },
 };
 
 /**

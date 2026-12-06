@@ -127,6 +127,25 @@ describe("TaskPool retries", () => {
     expect(nextState.status).toBe("resolved");
   });
 
+  // 擴充功能重新載入或更新後，這個分頁的請求一定失敗：重送兩次只是晚兩秒才收工
+  test("rejects a lost extension context right away, without retrying", async () => {
+    const { getFetchPool } = loadPool();
+    const pool = getFetchPool(0, 10);
+    const error = new Error("Extension context invalidated.");
+    const fn = jest.fn(() => Promise.reject(error));
+
+    const state = track(pool.push(fn));
+    await advance(10, 10);
+
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(state.status).toBe("rejected");
+    expect(state.error).toBe(error);
+    expect(jest.getTimerCount()).toBe(0);
+
+    await advance(5000);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   test("retries HTTP 500 twice, one second apart, then rejects", async () => {
     const { getFetchPool } = loadPool();
     const pool = getFetchPool(0, 10);
@@ -162,6 +181,128 @@ describe("TaskPool retries", () => {
 
     expect(fn).toHaveBeenCalledTimes(3);
     expect(state.status).toBe("rejected");
+  });
+
+  // AI 服務逾時：模型在時限內回不完，再送一次多半一樣，每一次卻都計費
+  describe("retryOnTimeout: false", () => {
+    const timeoutError = () =>
+      new DOMException("signal timed out", "TimeoutError");
+
+    test("rejects a timeout right away, without a retry", async () => {
+      const { getFetchPool } = loadPool();
+      const pool = getFetchPool(0, 10);
+      const error = timeoutError();
+      const fn = jest.fn(() => Promise.reject(error));
+
+      const state = track(
+        pool.push(fn, { input: "x" }, { retryOnTimeout: false })
+      );
+      await advance(10, 10);
+
+      expect(fn).toHaveBeenCalledTimes(1);
+      expect(fn).toHaveBeenCalledWith({ input: "x" });
+      expect(state.status).toBe("rejected");
+      expect(state.error).toBe(error);
+      expect(jest.getTimerCount()).toBe(0);
+
+      await advance(5000);
+      expect(fn).toHaveBeenCalledTimes(1);
+    });
+
+    test("recognises a timeout that came back through the background page", async () => {
+      const { getFetchPool } = loadPool();
+      const pool = getFetchPool(0, 10);
+      // normalizeBgError 還原後是一般的 Error，只有名稱是 TimeoutError
+      const error = Object.assign(new Error("signal timed out"), {
+        name: "TimeoutError",
+      });
+      const fn = jest.fn(() => Promise.reject(error));
+
+      const state = track(pool.push(fn, undefined, { retryOnTimeout: false }));
+      await advance(5000);
+
+      expect(fn).toHaveBeenCalledTimes(1);
+      expect(state.error).toBe(error);
+    });
+
+    test("an unflagged task still retries a timeout twice", async () => {
+      const { getFetchPool } = loadPool();
+      const pool = getFetchPool(0, 10);
+      const fn = jest.fn(() => Promise.reject(timeoutError()));
+
+      const state = track(pool.push(fn));
+      await advance(5000);
+
+      expect(fn).toHaveBeenCalledTimes(3);
+      expect(state.status).toBe("rejected");
+    });
+
+    test("other errors keep their retries", async () => {
+      const { getFetchPool } = loadPool();
+      const pool = getFetchPool(0, 10);
+      const serverError = jest.fn(() => Promise.reject(httpError(500)));
+      const network = jest.fn(() =>
+        Promise.reject(new TypeError("Failed to fetch"))
+      );
+
+      pool
+        .push(serverError, undefined, { retryOnTimeout: false })
+        .catch(() => {});
+      pool.push(network, undefined, { retryOnTimeout: false }).catch(() => {});
+      await advance(5000);
+
+      expect(serverError).toHaveBeenCalledTimes(3);
+      expect(network).toHaveBeenCalledTimes(3);
+    });
+
+    test("a rate limit is still retried after its cooldown", async () => {
+      const { getFetchPool } = loadPool();
+      const pool = getFetchPool(0, 10);
+      const fn = jest
+        .fn()
+        .mockRejectedValueOnce(httpError(429, { retryAfter: 1 }))
+        .mockResolvedValueOnce("ok");
+
+      const state = track(pool.push(fn, undefined, { retryOnTimeout: false }));
+      await advance(1500);
+
+      expect(fn).toHaveBeenCalledTimes(2);
+      expect(state).toMatchObject({ status: "resolved", value: "ok" });
+    });
+
+    // 閘道逾時（504、Cloudflare 的 524）：代理先放棄了，模型多半還在跑、照樣計費，跟逾時一樣不重送
+    test.each([504, 524])(
+      "rejects a gateway timeout (%i) right away, without a retry",
+      async (status) => {
+        const { getFetchPool } = loadPool();
+        const pool = getFetchPool(0, 10);
+        const error = httpError(status);
+        const fn = jest.fn(() => Promise.reject(error));
+
+        const state = track(
+          pool.push(fn, undefined, { retryOnTimeout: false })
+        );
+        await advance(5000);
+
+        expect(fn).toHaveBeenCalledTimes(1);
+        expect(state.status).toBe("rejected");
+        expect(state.error).toBe(error);
+      }
+    );
+
+    test.each([504, 524])(
+      "an unflagged task still retries a gateway timeout (%i)",
+      async (status) => {
+        const { getFetchPool } = loadPool();
+        const pool = getFetchPool(0, 10);
+        const fn = jest.fn(() => Promise.reject(httpError(status)));
+
+        pool.push(fn).catch(() => {});
+        await advance(5000);
+
+        expect(fn).toHaveBeenCalledTimes(3);
+      }
+    );
   });
 
   test("resolves when a retry succeeds", async () => {

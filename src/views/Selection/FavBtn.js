@@ -19,7 +19,8 @@ export default function FavBtn({ word, title }) {
   const [loading, setLoading] = useState(false);
   const i18n = useI18n();
   // 收藏後提示改成「已收藏（再按一次取消收藏）」，愛心用主題色；aria-pressed 讓螢幕閱讀器念出目前狀態
-  const saved = Boolean(favWords[word]);
+  // 用 hasOwnProperty 判斷：favWords[word] 會把 constructor、toString 這類字當成已收藏
+  const saved = Object.prototype.hasOwnProperty.call(favWords || {}, word);
   const label = saved ? i18n("collected") : title || i18n("collect");
 
   // 点击触发收藏/取消收藏

@@ -3,6 +3,7 @@ import {
   RULE_RUNTIME_PATCH_KEYS,
   RULE_SCRIPT_KEYS,
   hasRuleScripts,
+  pickFrameInheritPatch,
   pickHookResult,
   pickRuntimeRulePatch,
   redactApiSetting,
@@ -131,8 +132,29 @@ describe("ruleSecurity", () => {
           "textStyle",
           "toLang",
           "transOnly",
+          "transOnlyRevert",
         ].sort()
       );
+    });
+
+    // 「隱藏原文」底下的「滑鼠停留時顯示原文」：只收 "true" / "false"，延遲秒數不收
+    test("the hover-to-show-original switch accepts only the two flag strings", () => {
+      expect(pickRuntimeRulePatch({ transOnlyRevert: "true" })).toEqual({
+        transOnlyRevert: "true",
+      });
+      expect(pickRuntimeRulePatch({ transOnlyRevert: "false" })).toEqual({
+        transOnlyRevert: "false",
+      });
+      [true, "yes", "*", "", 1, null, { toString: () => "true" }].forEach(
+        (value) => {
+          expect(pickRuntimeRulePatch({ transOnlyRevert: value })).toEqual({});
+        }
+      );
+      expect(pickRuntimeRulePatch({ transOnlyRevertDelay: "0" })).toEqual({});
+      // 之後才建立的章節 iframe 也沿用（見 libs/frameState.js）
+      expect(
+        pickFrameInheritPatch({ transOnlyRevert: "true", transOnly: "true" })
+      ).toEqual({ transOnlyRevert: "true" });
     });
 
     test("never allows a locked (script / CSS) field", () => {

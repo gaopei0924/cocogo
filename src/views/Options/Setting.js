@@ -32,13 +32,17 @@ import {
   MSG_UPDATE_CSP,
   DEFAULT_HTTP_TIMEOUT,
   OPT_LANGS_TO_REVERSED as OPT_LANGS_TO,
+  CACHE_DAYS_OPTIONS,
+  DEFAULT_CACHE_DAYS,
+  normalizeCacheDays,
 } from "../../config";
 import { useShortcut } from "../../hooks/Shortcut";
 import ShortcutInput from "./ShortcutInput";
 import { useFab } from "../../hooks/Fab";
 import { sendBgMsg } from "../../libs/msg";
 import { LogLevel } from "../../libs/log";
-import { tryClearCaches } from "../../libs/cache";
+import { tryClearCaches, tryGetCacheUsage } from "../../libs/cache";
+import { formatCacheUsage } from "./cacheUsageText";
 import SettingBackup from "./SettingBackup";
 import NetworkListField from "./NetworkListField";
 import KeyFallbackSwitch from "./KeyFallbackSwitch";
@@ -182,6 +186,8 @@ export default function Settings() {
     const cleared = await tryClearCaches();
     if (cleared) {
       alert.success(i18n("popup_cache_cleared"));
+      // 下方的用量說明跟著更新，不會還寫著清除前的筆數
+      setCacheUsage(await tryGetCacheUsage());
     } else {
       alert.error(i18n("popup_cache_clear_failed"));
     }
@@ -193,6 +199,7 @@ export default function Settings() {
     minLength,
     maxLength,
     clearCache,
+    cacheDays,
     newlineLength = TRANS_NEWLINE_LENGTH,
     httpTimeout = DEFAULT_HTTP_TIMEOUT,
     contextMenuType = 1,
@@ -210,6 +217,25 @@ export default function Settings() {
 
   // 進階設定預設收合：大部分人不需要調整，展開狀態只在這次打開設定頁時記得
   const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  // 翻譯快取目前的用量。要請背景頁把快取的 key 全部列出來，快取很大時並不便宜，
+  // 所以展開「進階」時才查（每次展開重查一次），清除快取後再更新
+  const [cacheUsage, setCacheUsage] = useState(null);
+  useEffect(() => {
+    if (!isExt || !advancedOpen) {
+      return undefined;
+    }
+    let active = true;
+    tryGetCacheUsage().then((usage) => {
+      if (active) {
+        setCacheUsage(usage);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [advancedOpen]);
+  const cacheUsageText = formatCacheUsage(i18n, cacheUsage);
 
   return (
     <Box>
@@ -558,6 +584,39 @@ export default function Settings() {
               >
                 <MenuItem value={false}>{i18n("clear_cache_never")}</MenuItem>
                 <MenuItem value={true}>{i18n("clear_cache_restart")}</MenuItem>
+              </TextField>
+
+              {/* 翻譯快取保留幾天（預設 7 天）。選了「關閉瀏覽器時清除」就用不到，所以停用。
+                  選項以外的舊值顯示成預設，和背景頁實際採用的一致（config/setting.js normalizeCacheDays） */}
+              <TextField
+                select
+                fullWidth
+                size="small"
+                name="cacheDays"
+                value={normalizeCacheDays(cacheDays)}
+                label={i18n("cache_days")}
+                onChange={handleChange}
+                disabled={clearCache === true}
+                helperText={
+                  <>
+                    {i18n("cache_days_helper")}
+                    {cacheUsageText && (
+                      <Box component="span" sx={{ display: "block" }}>
+                        {cacheUsageText}
+                      </Box>
+                    )}
+                  </>
+                }
+              >
+                {CACHE_DAYS_OPTIONS.map((days) => (
+                  <MenuItem key={days} value={days}>
+                    {i18n(
+                      days === DEFAULT_CACHE_DAYS
+                        ? "cache_days_default"
+                        : "cache_days_option"
+                    ).replace("{0}", days)}
+                  </MenuItem>
+                ))}
               </TextField>
 
               {/* 改寫 Origin 的網址名單（有道字典需要）。「停用 CSP 名單」2026-12 拿掉：

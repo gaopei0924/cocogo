@@ -42,8 +42,14 @@ export function SettingProvider({ children, context }) {
     data: setting,
     isLoading,
     update,
+    updateFresh,
     reload,
   } = useStorage(STOKEY_SETTING, DEFAULT_SETTING, KV_SETTING_KEY);
+  // 設定頁以外的畫面（工具列面板、網頁上的面板、翻譯框、懸浮球）可能已經開了很久：
+  // 寫入一律先讀儲存裡最新的設定、只改要改的欄位（updateFresh），不把手上整份舊設定寫回去
+  // 蓋掉之後才填的金鑰、換的模型或其他修改。設定頁的表單會連續快速修改、要立刻反映在畫面上，
+  // 維持直接改記憶體裡那一份（別處的修改它會即時接手，見 hooks/Storage.js）
+  const applyUpdate = isOptionsPage ? update : updateFresh;
   const hasSetting = !!setting;
   const settingVersion = getSettingVersion(setting);
   const logLevel = setting?.logLevel;
@@ -54,7 +60,7 @@ export function SettingProvider({ children, context }) {
       return;
     }
 
-    update((currentSetting) => {
+    applyUpdate((currentSetting) => {
       if (
         !currentSetting ||
         getSettingVersion(currentSetting) >= SETTINGS_VERSION_V2
@@ -64,17 +70,22 @@ export function SettingProvider({ children, context }) {
 
       return migrateSettingPromptsToV2(currentSetting);
     });
-  }, [hasSetting, settingVersion, update]);
+  }, [hasSetting, settingVersion, applyUpdate]);
 
   // 对设置项中老版本可能存在的 boolean 类型 darkMode 进行自动平滑升级为三种模式类型 (dark, light, auto)
   useEffect(() => {
     if (typeof setting?.darkMode === "boolean") {
-      update((currentSetting) => ({
-        ...currentSetting,
-        darkMode: currentSetting.darkMode ? "dark" : "light",
-      }));
+      // 先讀最新設定的畫面，讀到的可能已經被別處升級過：只在還是 boolean 時才改
+      applyUpdate((currentSetting) =>
+        typeof currentSetting?.darkMode === "boolean"
+          ? {
+              ...currentSetting,
+              darkMode: currentSetting.darkMode ? "dark" : "light",
+            }
+          : currentSetting
+      );
     }
-  }, [setting?.darkMode, update]);
+  }, [setting?.darkMode, applyUpdate]);
 
   // 副作用：当日志等级 (logLevel) 发生变化时，同步更新 logger 配置。
   // 若在浏览器扩展环境下，需额外发送消息通知 background 页面更改对应的 logLevel 保持一致。
@@ -94,12 +105,27 @@ export function SettingProvider({ children, context }) {
   }, [isOptionsPage, logLevel]);
 
   // 包装后的更新设置项函数，更新状态的同时异步触发防抖的云端同步机制 (KV 同步)
+  // 設定頁以外是「先讀再寫」，要等讀寫完成：回傳的 Promise 表示有沒有真的寫入，
+  // 寫入了才更新同步時間（內容沒變或讀寫失敗時，不能把這份設定標成比雲端新）。
+  // syncMeta: false：只存在這台電腦、不更新同步時間（例如彈出視窗的功能開關），
+  // 免得一個小開關讓這台的整份設定比雲端新，下次同步把別台改好的設定蓋掉
   const updateSetting = useCallback(
-    (objOrFn) => {
-      update(objOrFn);
-      debounceSyncMeta(KV_SETTING_KEY);
+    (objOrFn, { syncMeta = true } = {}) => {
+      if (isOptionsPage) {
+        update(objOrFn);
+        if (syncMeta) {
+          debounceSyncMeta(KV_SETTING_KEY);
+        }
+        return Promise.resolve(true);
+      }
+      return updateFresh(objOrFn).then((changed) => {
+        if (changed && syncMeta) {
+          debounceSyncMeta(KV_SETTING_KEY);
+        }
+        return changed;
+      });
     },
-    [update]
+    [isOptionsPage, update, updateFresh]
   );
 
   // 快捷更新特定子对象键的方法（如仅更新 customStyles 或是 shortcuts 字段）

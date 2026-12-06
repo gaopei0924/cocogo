@@ -153,6 +153,43 @@ describe("fetchStreamViaPort", () => {
     expect(state.error.message).toBe("upstream failed");
   });
 
+  // 背景把錯誤名稱一起送過來：閒置逾時要還原成 TimeoutError，上層才不會再用一般請求重送
+  test("restores the error name sent by the background", async () => {
+    const state = collect(requestStream(API_URL, {}, OPTS));
+    await flush();
+    port.emit({
+      type: "error",
+      error: "Stream idle timeout",
+      name: "TimeoutError",
+    });
+    await flush();
+
+    expect(state.status).toBe("rejected");
+    expect(state.error).toBeInstanceOf(Error);
+    expect(state.error.name).toBe("TimeoutError");
+    expect(state.error.message).toBe("Stream idle timeout");
+  });
+
+  // 分頁開著時擴充功能更新：舊背景不帶 name，照舊是一般的 Error
+  test.each([
+    ["no name", undefined, "Error"],
+    ["a plain Error", "Error", "Error"],
+    ["something that is not an error name", "constructor", "Error"],
+    ["a non-string", { toString: () => "TimeoutError" }, "Error"],
+    // 取消只能由前台自己發起，別人轉來的不能被當成取消
+    ["AbortError", "AbortError", "Error"],
+    ["TypeError", "TypeError", "TypeError"],
+  ])("error message with %s", async (_label, name, expected) => {
+    const state = collect(requestStream(API_URL, {}, OPTS));
+    await flush();
+    port.emit({ type: "error", error: "upstream failed", name });
+    await flush();
+
+    expect(state.status).toBe("rejected");
+    expect(state.error.name).toBe(expected);
+    expect(state.error.message).toBe("upstream failed");
+  });
+
   test("keeps the lastError message", async () => {
     const state = collect(requestStream(API_URL, {}, OPTS));
     await flush();

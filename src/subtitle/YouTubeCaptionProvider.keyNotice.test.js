@@ -15,6 +15,11 @@ jest.mock("../apis/index.js", () => ({
 }));
 jest.mock("../apis/history.js", () => ({ clearMsgHistory: () => {} }));
 jest.mock("../libs/docInfo.js", () => ({ getDocInfo: () => ({}) }));
+// 字幕框位置的儲存（會載入擴充功能 API）：這裡用不到，當作沒存過
+jest.mock("../libs/storage.js", () => ({
+  getSubtitlePos: () => Promise.resolve(null),
+  debouncePutSubtitlePos: () => {},
+}));
 jest.mock("./BilingualSubtitleManager.js", () => ({
   BilingualSubtitleManager: class {},
 }));

@@ -3,7 +3,7 @@
  * @description 翻译规则引擎。提供选择器的继承与差分算法（如支持加减号追加/剔除选择器）、三级优先级规则合并（个人规则 > 订阅规则 > 全局规则）以及规则数据的健全性清洗校验与保存。
  */
 
-import { matchValue, type, isMatch } from "./utils";
+import { matchValue, type, isMatch, isAllchar } from "./utils";
 import {
   GLOBAL_KEY,
   OPT_LANGS_FROM,
@@ -14,7 +14,12 @@ import {
   OPT_HIGHLIGHT_WORDS_ALL,
 } from "../config";
 import { loadOrFetchSubRules } from "./subRules";
-import { getRulesWithDefault, setRules, getDisabledSubRules } from "./storage";
+import {
+  getRulesWithDefault,
+  setRules,
+  getDisabledSubRules,
+  getSettingWithDefault,
+} from "./storage";
 import { trySyncRulesPolyfill } from "./syncPolyfill";
 import { kissLog } from "./log";
 import { stripRuleScripts } from "./ruleSecurity";
@@ -132,18 +137,52 @@ function mergeSelectors(defaultStr, userStr) {
   return [...finalSet].join(", ");
 }
 
+// 只寫網域的樣式：整段看起來就是一個主機名稱，例如 readnow.kobo.com、*.wikipedia.org、*.*.c.example.com、
+// localhost、localhost:*、192.168.1.1:8080、[::1]:8080（「一律翻譯這個網站」存的選項大多是這種，見 libs/url.js getDomainOptions）。
+// 開頭的 *. 後面至少要有兩段網域，* 也不能夾在字中間：*.pdf、github.com*issues 這種舊規則是要比對
+// 路徑或查詢字串，照 2.2.2 的做法比對整串網址，升級後才不會突然失效。
+// 沒有點、也沒有連接埠的單字（watch、issues、epub）也照 2.2.2 比對整串網址：看不出是網域還是路徑裡的字，
+// 以前寫這種規則多半是要比對路徑。代價是內網主機名（例如 http://nas/ 存的 nas）也比對整串網址，和 2.2.2 一樣；
+// localhost 一定是主機，仍只比對網域
+const HOST_ONLY_PATTERN_RE =
+  /^(?:(?:(?:\*\.)+[a-z0-9_-]+(?:\.[a-z0-9_-]+)+|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+|\[[0-9a-f:.]+\])(?::(?:\d+|\*))?|[a-z0-9_-]+:(?:\d+|\*)|localhost)$/i;
+
+// http(s) 網址的主機名稱（含連接埠）；其他網址（file:// 等）或解析不了時是 null
+const httpHostOf = (href) => {
+  try {
+    const url = new URL(href);
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? url.host
+      : null;
+  } catch {
+    return null;
+  }
+};
+
 /**
  * 在给定的规则列表中，依据当前的 URL 匹配适合的规则
+ *
+ * 只寫網域的樣式（「一律翻譯這個網站」存的就是這種）只比對 http(s) 網址的主機名稱：
+ * isMatch 是子字串比對，以前拿整串網址比，搜尋結果頁（?q=readnow.kobo.com）或別的網站的
+ * /readnow.kobo.com 這種網址也會套用這條規則、自動把那一頁的內容送去翻譯。
+ * 寫了路徑或查詢的樣式、看不出是網域的樣式（見 HOST_ONLY_PATTERN_RE）、http(s) 以外的網址照舊比對整串網址。
  * @param {Array<Object>} rules 待遍历的规则数组
  * @param {string} href 当前页面的完整 URL (如 location.href)
  * @returns {Object|undefined} 匹配到的首条规则，未匹配返回 undefined
  */
 const findMatchingRule = (rules, href) => {
+  const host = httpHostOf(href);
+  const matches = (piece) => {
+    const pattern = piece.trim();
+    const target =
+      host !== null && HOST_ONLY_PATTERN_RE.test(pattern) ? host : href;
+    return isMatch(target, pattern);
+  };
   return rules.find(
     (r) =>
       r.pattern !== GLOBAL_KEY &&
       r.enabled !== false &&
-      r.pattern.split(/\n|,/).some((p) => isMatch(href, p.trim()))
+      r.pattern.split(/\n|,/).some(matches)
   );
 };
 
@@ -291,9 +330,16 @@ const readSelectedSubRules = async (subrulesList) => {
  * 优先级：个人规则 > 订阅规则 > 全局规则
  * @param {*} rules
  * @param {string} href
+ * @param {Object} [options]
+ * @param {boolean} [options.skipPersonal=false] 不套用比對到的個人規則：回傳這個網站「沒有個人規則時」
+ *   會沿用的規則（全域規則加上訂閱／內建規則），存本站規則時用它判斷哪些值不必另外存
  * @returns
  */
-export const matchRule = async (href, { injectRules, subrulesList }) => {
+export const matchRule = async (
+  href,
+  { injectRules, subrulesList },
+  { skipPersonal = false } = {}
+) => {
   // 個人規則、訂閱規則與停用清單彼此不相依，同時開始讀，不必一個等一個。
   // 訂閱這兩項的結果先收著（見 readSelectedSubRules），下面照原本的順序取用：
   // 優先順序、錯誤記錄與退回全域規則的方式都不變。個人規則讀不到時照舊整個丟出錯誤
@@ -309,7 +355,9 @@ export const matchRule = async (href, { injectRules, subrulesList }) => {
   };
 
   // 查找匹配的个人规则（排除全局规则）
-  const matchedPersonalRule = findMatchingRule(personalRules, href);
+  const matchedPersonalRule = skipPersonal
+    ? undefined
+    : findMatchingRule(personalRules, href);
 
   // 获取订阅规则并查找匹配
   let matchedSubRule = null;
@@ -492,61 +540,208 @@ export const checkRules = (rules) => {
   return rules;
 };
 
+// Popup 與網頁面板存得進個人規則的欄位：只有面板上改得到的選項，而且都是「* 表示沿用」的欄位
+// （mergeRules 第 3 段）。面板手上的是合併後的規則（全域 + 訂閱／內建 + 個人），選擇器、樣式、
+// 術語這些它改不到的欄位如果照存，會把訂閱／內建規則當時的內容凍結成個人規則，之後它們更新
+// （例如 Kobo 規則的修正）就不再生效。isPlainText 是分頁當下的狀態，不是規則欄位，也不存。
+// transOnlyRevert 是「隱藏原文」底下的「滑鼠停留時顯示原文」；延遲秒數面板改不到，不存
+const SITE_RULE_TEXT_KEYS = ["apiSlug", "fromLang", "toLang", "textStyle"];
+const SITE_RULE_FLAG_KEYS = [
+  "transOpen",
+  "transOnly",
+  "transOnlyRevert",
+  "autoScan",
+  "scanAll",
+  "hasRichText",
+];
+export const SITE_RULE_KEYS = Object.freeze([
+  ...SITE_RULE_TEXT_KEYS,
+  ...SITE_RULE_FLAG_KEYS,
+]);
+
+// 服務、樣式代號的長度上限（與執行期規則更新相同，見 libs/ruleSecurity.js）
+const SITE_RULE_VALUE_MAX_LENGTH = 200;
+
+// 語言只收清單裡有的代號（與 checkRules 相同；* 表示沿用）
+const SITE_RULE_LANGS = {
+  fromLang: [GLOBAL_KEY, ...OPT_LANGS_FROM.map(([lang]) => lang)],
+  toLang: [GLOBAL_KEY, ...OPT_LANGS_TO.map(([lang]) => lang)],
+};
+
 /**
- * 保存或更新单条用户自定义规则。
- * 检查是否存在冲突并进行属性合并，最后同步更新规则列表。
- * @param {Object} curRule 待保存的规则对象
+ * 從面板送來的值裡只挑出 SITE_RULE_KEYS，而且值要合法：開關是字串 "true"／"false"，
+ * 語言是清單裡的代號，服務與樣式是不超過長度上限的非空字串。
+ * 其他欄位與不合法的值一律丟掉（不會動到規則裡原本的值）。
+ * @param {unknown} values
+ * @returns {Object} 新物件；沒有可存的欄位時是空物件
+ */
+export const pickSiteRuleValues = (values) => {
+  if (type(values) !== "object") {
+    return {};
+  }
+  const picked = {};
+  SITE_RULE_KEYS.forEach((key) => {
+    const value = values[key];
+    let isValid;
+    if (SITE_RULE_FLAG_KEYS.includes(key)) {
+      isValid = value === "true" || value === "false";
+    } else if (SITE_RULE_LANGS[key]) {
+      isValid = SITE_RULE_LANGS[key].includes(value);
+    } else {
+      isValid =
+        typeof value === "string" &&
+        value.trim() !== "" &&
+        value.length <= SITE_RULE_VALUE_MAX_LENGTH;
+    }
+    if (isValid) {
+      picked[key] = value;
+    }
+  });
+  return picked;
+};
+
+const hasPattern = (rule, pattern) =>
+  typeof rule?.pattern === "string" && rule.pattern.trim() === pattern;
+
+// 整條規則除了網域以外都是沿用值（空值或 *，與 mergeRules 判斷「不覆蓋」的條件相同）
+const inheritsEverything = (rule) =>
+  Object.entries(rule).every(
+    ([key, value]) =>
+      key === "pattern" ||
+      key === "enabled" ||
+      !value ||
+      value === GLOBAL_KEY ||
+      (typeof value === "string" && value.trim() === "")
+  );
+
+/**
+ * 讀出一個網址目前的三層規則：
+ * - baseline：沒有個人規則時會沿用的規則（全域規則加上比對到的訂閱／內建規則）
+ * - rules：全部個人規則
+ * - matched：這個網址實際套用的那條個人規則（與 matchRule 相同，取第一條比對到的；沒有就是 undefined）
+ * 訂閱設定讀儲存裡最新的，不用分頁載入當時的那一份。
+ * @param {string} href
+ * @returns {Promise<{baseline: Object, rules: Array<Object>, matched: Object|undefined}>}
+ */
+const readSiteRuleLayers = async (href) => {
+  const setting = await getSettingWithDefault();
+  const [baseline, rules] = await Promise.all([
+    matchRule(href, setting, { skipPersonal: true }),
+    getRulesWithDefault(),
+  ]);
+  return { baseline, rules, matched: findMatchingRule(rules, href) };
+};
+
+/**
+ * 這個網址下次打開時會不會自動翻譯（儲存裡的規則合併後的 transOpen，不是分頁當下的開關），
+ * 以及它套用的是哪一條個人規則。給 Popup 的「一律翻譯這個網站」開關顯示用。
+ * @param {string} href 頁面網址
+ * @returns {Promise<{transOpen: boolean, pattern: string}>} pattern 是套用中的個人規則網域，沒有就是空字串
+ */
+export const getSiteRuleState = async (href) => {
+  const { baseline, matched } = await readSiteRuleLayers(href);
+  const { transOpen } = mergeRules(baseline, matched);
+  return { transOpen: transOpen === "true", pattern: matched?.pattern || "" };
+};
+
+// saveRule 遇到同網域、但被使用者停用的個人規則時丟出的錯誤訊息。
+// 會經過背景頁訊息傳回網頁面板，所以用固定字串比對，不用錯誤類別
+export const SAVE_RULE_DISABLED_ERROR =
+  "save rule: a disabled rule with this pattern exists";
+
+/**
+ * 把 Popup／網頁面板對目前網站的修改存成個人規則（「儲存本站規則」與「一律翻譯這個網站」共用）。
+ *
+ * - 只存 SITE_RULE_KEYS，其餘欄位不碰（見上方說明）。
+ * - 每個值跟「沒有個人規則時會沿用的值」比：一樣就存 *（沿用），不一樣才存下來。
+ *   以前是跟全域規則比，訂閱／內建規則把某一項設成別的值時，使用者改回全域的值會被存成 *，
+ *   重新整理後又變回訂閱規則的值（例如選用 ON 訂閱源後，想關掉某個網站的自動翻譯）。
+ * - 寫在哪一條：這個網址目前套用的個人規則網域剛好是 pattern 就原地改（位置不動）。套用的是另一條
+ *   （比較寬的網域）時，另存一條放最前面，內容從那一條複製過來：個人規則之間不會合併，只取
+ *   第一條比對到的，從空白規則開始存的話，原本那條的術語、選擇器、樣式在這個網域就全部失效了。
+ *   都沒有才從空白規則開始。以前用子字串比對找舊規則，存 readnow.kobo.com 會改到 kobo.com 那一條。
+ * - 同網域但被前面比較寬的規則蓋住的舊規則：以它自己的內容為底改，搬到最前面才會生效
+ *   （規則的網域不能重複，設定頁與 checkRules 都這樣要求）。它自己的術語、選擇器、樣式都保留。
+ * - 同網域但被使用者停用的舊規則：不存，丟出 SAVE_RULE_DISABLED_ERROR，請使用者到設定頁處理。
+ *   直接重新啟用會連同它裡面的舊選擇器、樣式一起悄悄生效；另存一條又會讓網域重複或丟掉它的內容。
+ * - 存下來的規則一律帶齊 DEFAULT_RULE 的欄位，設定頁的規則編輯器看到的形狀不變。
+ *   其他個人規則不會被改寫或搬移。
+ *
+ * @param {Object} params
+ * @param {string} params.href 頁面網址。🔒 背景頁要用瀏覽器給的 sender 網址，不能用訊息裡帶的
+ * @param {string} params.pattern 新增規則時要用的網域（Popup「網域」選單選的那一項）
+ * @param {Object} params.values 要存的欄位與值，會再過一次 pickSiteRuleValues
+ * @param {boolean} [params.inPlace=false] 「一律翻譯這個網站」開關用：有套用中的個人規則就只改那一條
+ *   （不管它的網域寫法），沒有才用 pattern 新增；改完整條都是沿用值就移除，不留空規則
+ *   （沒有套用中的規則、要新增的又全是沿用值時，什麼都不存）
  * @param {Function} [syncRules] 存檔後觸發的雲端同步。背景頁直接傳入 sync.js 的 trySyncRules；
  *   其餘環境經由 syncPolyfill（擴充功能前台請背景頁代為同步，油猴在本地同步）。
  *   本檔會被打包進 content.js，不能直接 import sync.js，否則會連同 webdav 一起打包。
+ * @returns {Promise<{pattern: string, removed: boolean}>} 實際寫入（或移除）的那條規則的網域
  */
-export const saveRule = async (curRule, syncRules = trySyncRulesPolyfill) => {
-  // 获取当前所有的规则列表
-  const rules = await getRulesWithDefault();
-
-  // 查找是否存在相同或模糊匹配 pattern 的已有规则
-  // REVIEW: 此处使用 isMatch(curRule.pattern, item.pattern) 进行判断。
-  // 如果 curRule.pattern 或 item.pattern 带有通配符，极易造成模糊匹配的误判，
-  // 导致非同名的其它规则被错误合并覆盖。建议改为精确的字符串对比：item.pattern === curRule.pattern。
-  const index = rules.findIndex(
-    (item) =>
-      item.pattern !== GLOBAL_KEY && isMatch(curRule.pattern, item.pattern)
-  );
-
-  if (index !== -1) {
-    // 若匹配到了已有规则，将其从数组中取出，并与新属性合并，保留老规则的选择器等配置
-    const rule = rules.splice(index, 1)[0];
-    curRule = {
-      ...rule,
-      ...curRule,
-      pattern: rule.pattern,
-      selector: rule.selector,
-      keepSelector: rule.keepSelector,
-      blockSelector: rule.blockSelector,
-      rootsSelector: rule.rootsSelector,
-      ignoreSelector: rule.ignoreSelector,
-    };
+export const saveRule = async (
+  { href, pattern, values, inPlace = false } = {},
+  syncRules = trySyncRulesPolyfill
+) => {
+  const newPattern = typeof pattern === "string" ? pattern.trim() : "";
+  if (
+    typeof href !== "string" ||
+    !href ||
+    !newPattern ||
+    isAllchar(newPattern, GLOBAL_KEY)
+  ) {
+    throw new Error("save rule: page url or pattern is missing");
+  }
+  const picked = pickSiteRuleValues(values);
+  if (Object.keys(picked).length === 0) {
+    throw new Error("save rule: nothing to save");
   }
 
-  const newRule = {};
-  // 获取当前的全局规则配置，用于做“冗余值过滤”
-  const globalRule = {
-    ...GLOBLA_RULE,
-    ...(rules.find((r) => r.pattern === GLOBAL_KEY) || {}),
+  const { baseline, rules, matched } = await readSiteRuleLayers(href);
+  const updatesMatched =
+    Boolean(matched) && (inPlace || hasPattern(matched, newPattern));
+  const buildRule = (source, rulePattern) => {
+    const rule = {
+      ...DEFAULT_RULE,
+      ...source,
+      pattern: rulePattern,
+      enabled: true,
+    };
+    Object.entries(picked).forEach(([key, value]) => {
+      rule[key] = value === baseline[key] ? DEFAULT_RULE[key] : value;
+    });
+    return rule;
   };
 
-  // 遍历所有全局规则键值，若新规则的某项值与全局规则一致，则只保存 DEFAULT_RULE 中的占位符以优化存储大小
-  Object.keys(GLOBLA_RULE).forEach((key) => {
-    newRule[key] =
-      !curRule[key] || curRule[key] === globalRule[key]
-        ? DEFAULT_RULE[key]
-        : curRule[key];
-  });
+  // 開關的畫面可能是舊的（例如規則剛在設定頁被刪掉）：沒有套用中的規則、要新增的又全是沿用值，
+  // 這條規則不會有任何作用，不必存
+  if (inPlace && !matched && inheritsEverything(buildRule({}, newPattern))) {
+    return { pattern: newPattern, removed: false };
+  }
 
-  // 将新规则插入到列表的最前端并保存
-  rules.unshift(newRule);
-  await setRules(rules);
+  let nextRule;
+  let nextRules;
+  let removed = false;
+  if (updatesMatched) {
+    nextRule = buildRule(matched, matched.pattern);
+    // 開關關掉後整條都是沿用值：這條規則已經沒有作用，移除，不在設定頁留一條空規則
+    removed = inPlace && inheritsEverything(nextRule);
+    nextRules = rules.flatMap((rule) =>
+      rule !== matched ? [rule] : removed ? [] : [nextRule]
+    );
+  } else {
+    const samePattern = rules.find((rule) => hasPattern(rule, newPattern));
+    if (samePattern?.enabled === false) {
+      throw new Error(SAVE_RULE_DISABLED_ERROR);
+    }
+    // 新存一條時的底：同網域但被蓋住的舊規則 > 套用中的（比較寬的）個人規則 > 空白規則
+    nextRule = buildRule(samePattern || matched || {}, newPattern);
+    nextRules = [nextRule, ...rules.filter((rule) => rule !== samePattern)];
+  }
+  await setRules(nextRules);
 
   // 触发跨端/多终端规则同步
   syncRules();
+
+  return { pattern: nextRule.pattern, removed };
 };

@@ -5,7 +5,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import { useEffect, useMemo, useState } from "react";
 import { apiTranslate } from "../../apis";
-import { getKeyFallbackInfo } from "../../apis/keyFallback";
+import { getKeyFallbackInfo, needsKeyFallback } from "../../apis/keyFallback";
 import {
   API_SPE_TYPES,
   OPT_TRANS_BUILTINAI,
@@ -22,7 +22,9 @@ import {
   formatServiceErrorLog,
   formatServiceErrorText,
 } from "../../libs/pageErrorText";
+import { canRetryServiceError } from "../../libs/serviceRetry";
 import CopyBtn from "./CopyBtn";
+import RetryBtn from "./RetryBtn";
 
 /**
  * 判断划词翻译结果是否允许进行可见的流式渲染。
@@ -203,6 +205,8 @@ export default function TranCont({
   const [trText, setTrText] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // 按「重試」時加一，讓下面的翻譯 effect 用同一個服務、同一段文字再送一次（失敗的結果不會進快取）
+  const [retryNonce, setRetryNonce] = useState(0);
 
   // 根据 slug 找到当前组件实例负责调用的翻译接口配置。
   const apiSetting = useMemo(
@@ -213,6 +217,18 @@ export default function TranCont({
   const errorText = error
     ? formatServiceErrorText(error, { i18n, apiSetting })
     : "";
+  const retryButton =
+    error && canRetryServiceError(error) ? (
+      <RetryBtn
+        serviceName={apiSetting?.apiName}
+        onRetry={() => {
+          // 同一次渲染就收起按鈕、顯示載入中：連按兩下也只會再送一次
+          setError("");
+          setLoading(true);
+          setRetryNonce((nonce) => nonce + 1);
+        }}
+      />
+    ) : null;
 
   // 送出前就決定會不會改用 Google 翻譯（與 apiTranslate 同一個判斷），
   // 文字一送出就往 Google 去了，載入中與翻譯失敗時也要標出實際送往的服務
@@ -220,6 +236,15 @@ export default function TranCont({
     () => getKeyFallbackInfo(apiSetting, fallbackOnMissingKey),
     [apiSetting, fallbackOnMissingKey]
   );
+  // 設定頁改了任何一個服務，開著的翻譯框整份 transApis 都會換成新的物件（見 libs/tranbox.js）：
+  // 翻譯只看這一欄服務的設定內容有沒有變，別的服務改了設定時，這一欄不重新送出（不重複計費）
+  const apiSettingKey = JSON.stringify(apiSetting || {});
+  // 「缺金鑰時改用 Google」只影響沒填金鑰的服務：設定頁切換「使用第三方服務」或這個開關時，
+  // 有金鑰的欄位送出的內容完全一樣，不中斷、不重送（串流不會被切斷重新計費）；
+  // 沒填金鑰的欄位會改送 Google 或改成不送出，才重新翻譯
+  const fallbackRouteKey = needsKeyFallback(apiSetting)
+    ? Boolean(fallbackOnMissingKey)
+    : null;
 
   useEffect(() => {
     if (!text?.trim() || !apiSetting) {
@@ -307,7 +332,10 @@ export default function TranCont({
       // 组件卸载或依赖变化时主动中止请求，确保后台流式连接不会继续为旧划词结果推送数据。
       controller.abort();
     };
-  }, [text, fromLang, toLang, apiSetting, fallbackOnMissingKey]);
+    // apiSetting 本身不放進依賴：內容一樣、只是換了新物件時不重送（見上面的 apiSettingKey）；
+    // fallbackOnMissingKey 也只在這一欄真的會改走別的路時才重送（見上面的 fallbackRouteKey）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, fromLang, toLang, apiSettingKey, fallbackRouteKey, retryNonce]);
 
   if (!apiSetting) {
     return null;
@@ -352,6 +380,7 @@ export default function TranCont({
             {errorText}
           </Alert>
         )}
+        {retryButton}
       </Box>
     );
   }
@@ -402,6 +431,7 @@ export default function TranCont({
           {errorText}
         </Alert>
       )}
+      {retryButton}
     </Box>
   );
 }

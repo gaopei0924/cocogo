@@ -1,6 +1,7 @@
 import { DEFAULT_FETCH_INTERVAL, DEFAULT_FETCH_LIMIT } from "../config";
 import { kissLog } from "./log";
 import { isQuotaExhausted, parseHttpError } from "./httpError";
+import { isContextInvalidatedError } from "./extContext";
 
 // 金鑰錯、權限不足、請求格式錯、模型不存在：再送幾次結果都一樣，只會多花錢、晚兩秒才看到錯誤
 // 402（Payment Required）：OpenRouter、DeepSeek 等餘額用完時回這個，儲值前重送幾次都一樣
@@ -12,6 +13,14 @@ const isAbortError = (err) => err?.name === "AbortError";
 
 const createAbortError = (message = "The operation was aborted.") =>
   new DOMException(message, "AbortError");
+
+// 請求逾時（AbortSignal.timeout）。經背景代發時，背景頁先換成同名的 Error（toBgMessageError），
+// 前台再由 normalizeBgError 還原名稱（都在 libs/msg.js）
+const isTimeoutError = (err) => err?.name === "TimeoutError";
+
+// 閘道逾時：504（Gateway Timeout）、524（Cloudflare 等太久沒有回應）。
+// 是服務商前面的代理先放棄，模型多半還在跑、照樣計費，對標明逾時不重試的任務來說跟逾時一樣
+const GATEWAY_TIMEOUT_STATUSES = new Set([504, 524]);
 
 // 服務商限流（429）或暫時過載（503；Anthropic 用 529）：要等久一點，而且整個請求池一起等，
 // 否則其他排隊的批次照樣連發，限流只會更久
@@ -159,6 +168,8 @@ export class TaskPool {
   /**
    * 決定失敗的任務要不要重試。
    * 取消（AbortError）、執行期間請求池被清空、或重送也不會成功的 HTTP 錯誤（含額度用完的 429），直接拒絕；
+   * 任務標明逾時不重試（retryOnTimeout: false，AI 服務用）時，逾時與閘道逾時（504、524）也直接拒絕：
+   * 模型在時限內回不完，馬上再送一次多半一樣回不完，每一次卻都照樣計費；
    * 限流錯誤先讓整個請求池冷卻，再依冷卻時間重試（最多 3 次）；
    * 其他錯誤（網路錯誤、逾時、5xx）照舊延遲重試，等待中的任務記在 #retrying，clear() 才找得到。
    * @param {object} task - 任務物件
@@ -166,6 +177,12 @@ export class TaskPool {
    * @param {number} generation - 任務開始執行時的 clear() 次數
    */
   #retryOrReject(task, err, generation) {
+    // 擴充功能已重新載入或更新：這個分頁的請求一定失敗，隔一秒重送兩次只是晚兩秒才收工
+    if (isContextInvalidatedError(err)) {
+      task.reject(err);
+      return;
+    }
+
     const { retry } = task;
     // 不論這個任務還重不重試，限流都要讓整個請求池先冷卻
     const rateLimitDelay = this.noteRateLimit(err, retry);
@@ -174,6 +191,9 @@ export class TaskPool {
       isAbortError(err) ||
       generation !== this.#generation ||
       isHopelessHttpError(parseHttpError(err)) ||
+      (task.retryOnTimeout === false &&
+        (isTimeoutError(err) ||
+          GATEWAY_TIMEOUT_STATUSES.has(parseHttpError(err)?.status))) ||
       task.settled ||
       retry >= maxRetry
     ) {
@@ -211,11 +231,21 @@ export class TaskPool {
    * 向任务池中添加一个新任务
    * @param {Function} fn - 要执行的异步函数
    * @param {*} args - 函数的参数
+   * @param {object} [options] - 這個任務自己的重試設定；不放在 args 裡，
+   *   args 會原樣交給 fn（內容腳本裡還會轉送給背景頁）
+   * @param {boolean} [options.retryOnTimeout=true] - 逾時（TimeoutError）或閘道逾時（504、524）後要不要重試
    * @returns {Promise} 返回一个在任务完成后 resolve 的 Promise
    */
-  push(fn, args) {
+  push(fn, args, { retryOnTimeout = true } = {}) {
     return new Promise((resolve, reject) => {
-      const task = { fn, args, retry: 0, settled: false, retryTimer: null };
+      const task = {
+        fn,
+        args,
+        retry: 0,
+        settled: false,
+        retryTimer: null,
+        retryOnTimeout,
+      };
       // 只結算一次：結算時一併取消重試計時器，已結束的任務不會再被排回佇列
       const settle = (callback, value) => {
         if (task.settled) return;

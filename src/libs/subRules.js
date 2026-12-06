@@ -119,21 +119,35 @@ export const syncSubRules = async (url) => {
 /**
  * 遍历并同步所有订阅规则源。
  * @param {Array<Object>} subrulesList 包含订阅信息的列表，每项需有 url 字段
+ * @returns {Promise<number>} 成功同步了幾個訂閱源
  */
 export const syncAllSubRules = async (subrulesList) => {
+  let synced = 0;
   for (const subrules of subrulesList) {
     try {
       await syncSubRules(subrules.url);
       await updateSyncDataCache(subrules.url);
+      synced += 1;
     } catch (err) {
       // 记录单个订阅源同步失败的日志，不影响后续其他订阅源同步
       kissLog(`sync subrule error: ${subrules.url}`, err);
     }
   }
+  return synced;
 };
+
+// 自動同步訂閱規則的間隔：一天
+export const SUB_RULES_SYNC_INTERVAL = 24 * 60 * 60 * 1000;
+// 每個訂閱源都失敗（多半是剛好離線）時，多久之後可以再試
+export const SUB_RULES_RETRY_AFTER = 60 * 60 * 1000;
+// 背景頁的每日整理滿一天就呼叫這裡，而上次記下的同步時間會比上次整理晚一點（先清快取才同步）：
+// 放寬幾分鐘，才不會因為差幾秒就拖到後天
+const SUB_RULES_SYNC_SLACK = 5 * 60 * 1000;
 
 /**
  * 根据时间间隔（目前为24小时）尝试增量同步所有选中的订阅规则。
+ * 以前每個訂閱源都失敗時也記成剛同步過，離線時開的瀏覽器要等到隔天以後才會再試；
+ * 現在一個都沒成功時記成「差一小時滿一天」，大約一小時後的下一次呼叫就會再試。
  * @param {Object} params
  * @param {Array<Object>} params.subrulesList 订阅列表
  */
@@ -141,17 +155,17 @@ export const trySyncAllSubRules = async ({ subrulesList }) => {
   try {
     const { subRulesSyncAt } = await getSyncWithDefault();
     const now = Date.now();
-    const interval = 24 * 60 * 60 * 1000; // 间隔一天
+    const interval = SUB_RULES_SYNC_INTERVAL;
 
-    // REVIEW: 只要距离上次成功时间超过 1 天，就会开始同步。
-    // 在循环调用 syncAllSubRules 中，如果有些订阅源由于网络原因失败了，
-    // 此处依然会执行 putSync({ subRulesSyncAt: now }) 更新最后同步时间。
-    // 这样会导致那些失败的订阅规则在未来 24 小时内不会再次触发自动同步。
-    // 建议对同步失败的订阅源，在本地进行标记，并在短时间（如 1 小时）后重试。
-    if (now - subRulesSyncAt > interval) {
+    if (now - subRulesSyncAt > interval - SUB_RULES_SYNC_SLACK) {
       // 同步订阅规则
-      await syncAllSubRules(subrulesList);
-      await putSync({ subRulesSyncAt: now });
+      const synced = await syncAllSubRules(subrulesList);
+      const failedAll = synced === 0 && subrulesList.length > 0;
+      await putSync({
+        subRulesSyncAt: failedAll
+          ? now - interval + SUB_RULES_RETRY_AFTER
+          : now,
+      });
     }
   } catch (err) {
     kissLog("try sync all subrules", err);

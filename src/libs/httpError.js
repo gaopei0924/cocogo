@@ -39,6 +39,21 @@ export const MODEL_UNAVAILABLE_ERROR = "ModelUnavailableError";
 // 「選用的服務沒有金鑰、又不准改用 Google」：送出前就停下時丟的錯誤（見 apis/keyFallback.js）
 export const MISSING_API_KEY_ERROR = "MissingApiKeyError";
 
+// 「這一段沒有拿到譯文」：模型漏掉或合併了某一段、輸出被截斷，或回覆裡解析不出譯文。
+// 網頁上依這個名稱換成介面語言的一句說明，原本的英文句子只留在 message 裡給 kissLog
+export const MISSING_TRANSLATION_ERROR = "MissingTranslationError";
+
+/**
+ * 建立「沒有拿到譯文」的錯誤。
+ *
+ * @param {string} message 給 kissLog 看的原因（英文，照舊）
+ * @returns {Error} name 是 MISSING_TRANSLATION_ERROR
+ */
+export const createMissingTranslationError = (message) =>
+  Object.assign(new Error(message), { name: MISSING_TRANSLATION_ERROR });
+// 「規則選的翻譯服務已經不在清單裡、又不准改用 Google」：送出前就停下時丟的錯誤（見 libs/missingService.js）
+export const MISSING_SERVICE_ERROR = "MissingServiceError";
+
 // 附在提示後面的服務商原始訊息上限，太長會把提示擠到看不見
 export const PROVIDER_MESSAGE_MAX_LENGTH = 200;
 

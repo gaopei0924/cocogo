@@ -4,6 +4,8 @@ import {
   dismissApiKeyNotice,
   getActiveApiSlug,
   hasConfiguredAiService,
+  hasUserApiKey,
+  isConfiguredApi,
   markApiKeyNoticePending,
   readApiKeyNoticeState,
   shouldShowApiKeyNotice,
@@ -211,6 +213,73 @@ describe("hasConfiguredAiService agrees with the translation engine", () => {
       expect(hasConfiguredAiService([api])).toBe(!needsKeyFallback(api));
     }
   );
+});
+
+// API 設定清單的「已填金鑰」標記
+describe("hasUserApiKey", () => {
+  test("is true only for a key the user typed", () => {
+    expect(hasUserApiKey({ apiType: "OpenAI", key: "sk-test" })).toBe(true);
+    expect(hasUserApiKey({ apiType: "OpenAI", key: "" })).toBe(false);
+    expect(hasUserApiKey({ apiType: "OpenAI", key: " ,\n " })).toBe(false);
+    expect(hasUserApiKey({ apiType: "OpenAI" })).toBe(false);
+    expect(hasUserApiKey({ apiType: "OpenAI", key: 123 })).toBe(false);
+    expect(hasUserApiKey(null)).toBe(false);
+  });
+
+  test("the built-in public key does not count, a replaced one does", () => {
+    const google2 = findDefault(OPT_TRANS_GOOGLE_2);
+    expect(google2.key).toBeTruthy();
+    expect(hasUserApiKey(google2)).toBe(false);
+    expect(hasUserApiKey({ ...google2, key: "my-own-key" })).toBe(true);
+  });
+
+  test("a disabled service with a key still counts as having one", () => {
+    expect(
+      hasUserApiKey({ apiType: "OpenAI", key: "sk-test", isDisabled: true })
+    ).toBe(true);
+  });
+});
+
+// 「可以直接拿來翻譯網頁」：API 設定頁決定要不要建議改用這個服務
+describe("isConfiguredApi", () => {
+  test("a service that needs a key is ready once the key is there", () => {
+    const openai = findDefault(OPT_TRANS_OPENAI);
+    expect(isConfiguredApi(openai)).toBe(false);
+    expect(isConfiguredApi({ ...openai, key: "sk-test" })).toBe(true);
+  });
+
+  test("agrees with the translation engine for every key-requiring type", () => {
+    API_TYPES_REQUIRING_KEY.forEach((apiType) => {
+      const api = { ...findDefault(apiType), key: "user-key" };
+      expect([apiType, isConfiguredApi(api)]).toEqual([apiType, true]);
+      expect(needsKeyFallback(api)).toBe(false);
+    });
+  });
+
+  test("free engines have nothing to set up, so they are never suggested", () => {
+    expect(isConfiguredApi(findDefault(OPT_TRANS_GOOGLE_2))).toBe(false);
+    expect(isConfiguredApi(findDefault(OPT_TRANS_BUILTINAI))).toBe(false);
+  });
+
+  test("a local or custom service counts once the user set it up", () => {
+    const ollama = findDefault(OPT_TRANS_OLLAMA);
+    const custom = findDefault(OPT_TRANS_CUSTOMIZE);
+    expect(isConfiguredApi(ollama)).toBe(false);
+    expect(
+      isConfiguredApi({
+        ...ollama,
+        url: "http://192.168.1.5:11434/v1/chat/completions",
+      })
+    ).toBe(true);
+    expect(
+      isConfiguredApi({ ...custom, url: "https://my.proxy/translate" })
+    ).toBe(true);
+  });
+
+  test("tolerates a missing service", () => {
+    expect(isConfiguredApi(null)).toBe(false);
+    expect(isConfiguredApi(undefined)).toBe(false);
+  });
 });
 
 describe("getActiveApiSlug", () => {

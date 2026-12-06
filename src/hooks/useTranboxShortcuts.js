@@ -3,6 +3,13 @@ import { isGm } from "../libs/client";
 import { kissLog } from "../libs/log";
 import { subscribeInnerAction } from "../libs/innerChannel";
 import { isTrustedEvent } from "../libs/trustedEvent";
+import { isIframe } from "../libs/iframe";
+import {
+  focusedSelectionElsewhere,
+  hasLiveSelection,
+  inspectChildFrames,
+  shouldHandleOpenTranbox,
+} from "../libs/tranboxRouting";
 import { useLangMap } from "./I18n";
 import { MSG_OPEN_TRANBOX } from "../config";
 
@@ -47,19 +54,21 @@ export default function useTranboxShortcuts({
   setShowBox,
   handleToggleTranbox,
   handleOpenTranbox,
+  hasNewSelection,
   contextMenuType,
   uiLang,
 }) {
   const langMap = useLangMap(uiLang);
 
   // 快捷展开/隐藏翻译面板的切换函数
+  // 框開著、但網頁上選了另一段文字時不關框，改翻新選的字（見 useSelectionController 的 hasNewSelection）
   const handleToggle = useCallback(() => {
-    if (showBox) {
+    if (showBox && !hasNewSelection?.()) {
       setShowBox(false);
     } else {
       handleToggleTranbox();
     }
-  }, [showBox, handleToggleTranbox, setShowBox]);
+  }, [showBox, handleToggleTranbox, hasNewSelection, setShowBox]);
 
   // 翻譯框開著時按 Esc 關閉
   const handleClose = useCallback(() => setShowBox(false), [setShowBox]);
@@ -67,19 +76,44 @@ export default function useTranboxShortcuts({
 
   // 副作用：订阅打开翻译面板的内部指令（浏览器扩展快捷键触发时由 translatorManager 发出）。
   // 🔒 走模組內的通道而不是 document 事件，網頁無法偽造（見 libs/innerChannel.js）
+  // 回傳這個 frame 有沒有接手：分頁裡每個 frame 都收得到指令，但只該有一個 frame 開框
+  // （判斷寫在 libs/tranboxRouting.js），背景頁靠回報決定要不要再請頂層開空白框
   useEffect(() => {
     const handleInnerAction = (message) => {
-      if (message?.action !== MSG_OPEN_TRANBOX) return;
+      if (message?.action !== MSG_OPEN_TRANBOX) return false;
+      // 右鍵選單找不到頂層 frame 時的廣播（見 background.js 的 openTranboxFromMenu）：
+      // 只給頂層，內嵌框架不開框、也不拿選取的文字去翻
+      if (message.args?.topOnly === true && isIframe) return false;
       const text = message.args?.text;
       if (typeof text === "string" && text.trim()) {
         handleOpenTranbox?.(text.trim());
-        return;
+        return true;
       }
+
+      // 沒帶文字（快速鍵）。選取文字要讀現在的，不能用先前記下的那一份
+      const hasSelection = hasLiveSelection();
+      const force = message.args?.force === true;
+      const needsChildCheck = !isIframe && !force && !showBox && !hasSelection;
+      // 自己有選取文字、框沒開：焦點在另一個也有選取文字的 frame 上時讓給它。
+      // force 是背景頁確認沒有人接手之後才送的，這時頂層不再讓
+      const selectionElsewhere =
+        hasSelection && !showBox && !force && focusedSelectionElsewhere();
+      const handles = shouldHandleOpenTranbox({
+        isIframe,
+        force,
+        hasSelection,
+        boxOpen: showBox,
+        selectionElsewhere,
+        ...(needsChildCheck ? inspectChildFrames() : {}),
+      });
+      if (!handles) return false;
+
       handleToggle();
+      return true;
     };
 
     return subscribeInnerAction(handleInnerAction);
-  }, [handleToggle, handleOpenTranbox]);
+  }, [handleToggle, handleOpenTranbox, showBox]);
 
   // 副作用：注册油猴脚本专用的右键菜单/脚本管理器菜单，供用户点击菜单拉起划词翻译框
   // REVIEW: GM.registerMenuCommand 在不同的油猴运行器（如 Tampermonkey 或是 VM/Violentmonkey）中，

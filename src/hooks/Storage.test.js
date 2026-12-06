@@ -8,12 +8,15 @@ import { kissLog } from "../libs/log";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+// 這個檔案只看 hook 自己的讀寫與同步排程，不模擬別處寫入的通知
+// （那一部分用真正的 libs/storage.js 測，見 Storage.external.test.js）
 jest.mock("../libs/storage", () => ({
   storage: {
     getObj: jest.fn(),
     setObj: jest.fn(() => Promise.resolve()),
     del: jest.fn(() => Promise.resolve()),
   },
+  onStorageKeyChanged: jest.fn(),
 }));
 
 // hooks/Storage.js 會被打包進 content.js，同步一律經由 syncPolyfill，不直接 import sync.js

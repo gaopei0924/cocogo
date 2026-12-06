@@ -1,5 +1,6 @@
 import { BilingualSubtitleManager } from "./BilingualSubtitleManager";
 import { apiTranslate } from "../apis/index.js";
+import { clearAllBatchQueue, getBatchQueue } from "../libs/batchQueue.js";
 
 jest.mock("../apis/index.js", () => ({
   apiTranslate: jest.fn(),
@@ -107,6 +108,48 @@ function setControlBarVisible(videoEl, isVisible) {
 
 async function waitForMutationObserver() {
   await Promise.resolve();
+}
+
+// 讓已經 resolve／reject 的翻譯請求跑完 try/catch/finally
+async function flush() {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+// 請求層丟出的 HTTP 錯誤：message 是 JSON（見 libs/httpError.js 的 createHttpError）
+function httpError(status, response = {}) {
+  return new Error(
+    JSON.stringify({
+      url: "https://api.example.com/v1/chat/completions",
+      status,
+      statusText: "",
+      response,
+    })
+  );
+}
+
+function missingKeyError() {
+  return Object.assign(new Error('"OpenAI" has no API key'), {
+    name: "MissingApiKeyError",
+    apiName: "OpenAI",
+    canFallback: true,
+  });
+}
+
+const FAILED_TEXT = "（這一句翻譯失敗）";
+// 跳轉後停在同一個位置這麼久才送翻譯；等被取消的舊請求結束的上限（與 BilingualSubtitleManager.js 一致）
+const SEEK_SETTLE_MS = 500;
+const SEEK_DRAIN_MAX_MS = 1500;
+
+// 幾句都落在預翻譯範圍（90 秒）裡的字幕
+function makeSubtitles(count) {
+  return Array.from({ length: count }, (_, i) => ({
+    start: i * 1000,
+    end: i * 1000 + 900,
+    text: `line ${i + 1}`,
+    translation: "",
+  }));
 }
 
 describe("BilingualSubtitleManager", () => {
@@ -250,7 +293,8 @@ describe("BilingualSubtitleManager", () => {
     const videoEl = createVideoElement();
     const failedSubtitle = {
       ...subtitle,
-      translation: "[Translation failed]",
+      translation: "",
+      _translateFailed: true,
     };
     const manager = new BilingualSubtitleManager({
       videoEl,
@@ -287,7 +331,8 @@ describe("BilingualSubtitleManager", () => {
     const videoEl = createVideoElement();
     const failedSubtitle = {
       ...subtitle,
-      translation: "[Translation failed]",
+      translation: "",
+      _translateFailed: true,
     };
     const manager = new BilingualSubtitleManager({
       videoEl,
@@ -352,7 +397,8 @@ describe("BilingualSubtitleManager", () => {
     const videoEl = createVideoElement();
     const failedSubtitle = {
       ...subtitle,
-      translation: "[Translation failed]",
+      translation: "",
+      _translateFailed: true,
     };
     const manager = new BilingualSubtitleManager({
       videoEl,
@@ -390,7 +436,8 @@ describe("BilingualSubtitleManager", () => {
     const videoEl = createVideoElement();
     const translatingSubtitle = {
       ...subtitle,
-      translation: "[Translation failed]",
+      translation: "",
+      _translateFailed: true,
       isTranslating: true,
     };
     const manager = new BilingualSubtitleManager({
@@ -547,5 +594,1915 @@ describe("BilingualSubtitleManager", () => {
     expect(getCaptionBottom()).toBe(30);
 
     manager.destroy();
+  });
+
+  // 字幕框的位置記成「離播放器底部的距離佔播放器高度的比例」：換影片、全螢幕、劇院模式都留在同樣的相對位置
+  describe("remembered caption position", () => {
+    let resizeObservers;
+
+    // jsdom 沒有 ResizeObserver：用替身記下回呼，測試裡自己觸發「播放器大小變了」
+    function mockResizeObserver() {
+      resizeObservers = [];
+      global.ResizeObserver = class {
+        constructor(callback) {
+          this.callback = callback;
+          this.observed = [];
+          this.disconnected = false;
+          resizeObservers.push(this);
+        }
+
+        observe(element) {
+          this.observed.push(element);
+        }
+
+        disconnect() {
+          this.disconnected = true;
+        }
+      };
+    }
+
+    function resizePlayer(videoEl, height) {
+      const player = videoEl.closest(".html5-video-player");
+      Object.defineProperty(player, "clientHeight", {
+        value: height,
+        configurable: true,
+      });
+      resizeObservers.forEach((observer) => observer.callback([]));
+    }
+
+    function createManager({ playerHeight = 400, ...extraSetting } = {}) {
+      const videoEl = createVideoElement({ playerHeight });
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle, translation: "你好世界" }],
+        setting: { ...setting, ...extraSetting },
+      });
+      return { videoEl, manager };
+    }
+
+    // 把字幕框從現在的位置拖到離底部 bottomPx 的地方（控制列藏著時）
+    function dragCaptionTo(bottomPx, { containerHeight = 400 } = {}) {
+      const paper = document.querySelector(".kiss-caption-paper");
+      const container = document.querySelector(".kiss-caption-container");
+      const handle = document.querySelector(".kiss-caption-window");
+      Object.defineProperty(container, "clientHeight", {
+        value: containerHeight,
+        configurable: true,
+      });
+      container.getBoundingClientRect = () => ({ bottom: containerHeight });
+      paper.getBoundingClientRect = () => ({
+        bottom: containerHeight - getCaptionBottom(),
+      });
+      const from = getCaptionBottom();
+
+      handle.dispatchEvent(
+        new MouseEvent("mousedown", { button: 0, clientY: 1000 })
+      );
+      document.dispatchEvent(
+        new MouseEvent("mousemove", { clientY: 1000 - (bottomPx - from) })
+      );
+      document.dispatchEvent(new MouseEvent("mouseup", {}));
+    }
+
+    afterEach(() => {
+      delete global.ResizeObserver;
+    });
+
+    test("starts at the saved position instead of the default", () => {
+      const { manager } = createManager({ captionBottomRatio: 0.25 });
+
+      manager.start();
+
+      expect(getCaptionBottom()).toBe(100);
+      manager.destroy();
+    });
+
+    test.each([
+      ["a string", "0.25"],
+      ["NaN", NaN],
+      ["a negative number", -0.1],
+      ["more than the whole player", 1.5],
+      ["null", null],
+      ["an object", { bottomRatio: 0.25 }],
+    ])("a saved value that is %s falls back to the default", (_, value) => {
+      const { manager } = createManager({ captionBottomRatio: value });
+
+      manager.start();
+
+      expect(getCaptionBottom()).toBe(20);
+      manager.destroy();
+    });
+
+    test("a drag reports the new position as a share of the player height", () => {
+      const onCaptionPositionChange = jest.fn();
+      const { manager } = createManager({ onCaptionPositionChange });
+      manager.start();
+
+      dragCaptionTo(100);
+
+      expect(getCaptionBottom()).toBe(100);
+      expect(onCaptionPositionChange).toHaveBeenCalledTimes(1);
+      expect(onCaptionPositionChange).toHaveBeenCalledWith(0.25);
+      manager.destroy();
+    });
+
+    test("a click without movement reports nothing", () => {
+      const onCaptionPositionChange = jest.fn();
+      const { manager } = createManager({ onCaptionPositionChange });
+      manager.start();
+      const handle = document.querySelector(".kiss-caption-window");
+
+      handle.dispatchEvent(
+        new MouseEvent("mousedown", { button: 0, clientY: 100 })
+      );
+      document.dispatchEvent(new MouseEvent("mouseup", { clientY: 100 }));
+
+      expect(onCaptionPositionChange).not.toHaveBeenCalled();
+      manager.destroy();
+    });
+
+    test("with the control bar showing, the reported position is the one without the lift", () => {
+      const onCaptionPositionChange = jest.fn();
+      const { videoEl, manager } = createManager({ onCaptionPositionChange });
+      setControlBarVisible(videoEl, true);
+      manager.start();
+      expect(getCaptionBottom()).toBe(60);
+
+      // 拖到離底部 30 的地方：太靠近控制列，放開後往上浮 40；記住的是沒有浮起來的 30
+      dragCaptionTo(30);
+
+      expect(getCaptionBottom()).toBe(70);
+      expect(onCaptionPositionChange).toHaveBeenCalledWith(30 / 400);
+      manager.destroy();
+    });
+
+    test("keeps the same relative position when the player changes size", () => {
+      mockResizeObserver();
+      const { videoEl, manager } = createManager({
+        playerHeight: 1080,
+        captionBottomRatio: 0.5,
+      });
+      manager.start();
+      expect(getCaptionBottom()).toBe(540);
+      expect(resizeObservers[0].observed).toEqual([
+        videoEl.closest(".html5-video-player"),
+      ]);
+
+      resizePlayer(videoEl, 480);
+
+      expect(getCaptionBottom()).toBe(240);
+      manager.destroy();
+    });
+
+    // 以前記的是像素：全螢幕拖到 600，退出後 480 高的播放器裡字幕在畫面外，看不到也拖不回來
+    test("a position dragged in fullscreen stays inside the player after leaving fullscreen", () => {
+      mockResizeObserver();
+      const { videoEl, manager } = createManager({ playerHeight: 1080 });
+      manager.start();
+
+      dragCaptionTo(600, { containerHeight: 1080 });
+      expect(getCaptionBottom()).toBe(600);
+
+      resizePlayer(videoEl, 480);
+
+      expect(getCaptionBottom()).toBeCloseTo((600 / 1080) * 480, 5);
+      expect(getCaptionBottom()).toBeLessThan(480);
+      manager.destroy();
+    });
+
+    test("the lift above the control bar follows the new size and the new bar height", async () => {
+      mockResizeObserver();
+      const { videoEl, manager } = createManager({
+        playerHeight: 1600,
+        captionBottomRatio: 0.1,
+      });
+      setControlBarVisible(videoEl, true);
+      manager.start();
+      // 160 離控制列夠遠，不用浮起來
+      expect(getCaptionBottom()).toBe(160);
+
+      // 縮小後變成 40，控制列也變成 60 高：太近了，要浮起來
+      videoEl
+        .closest(".html5-video-player")
+        .querySelector(".ytp-left-controls").style.height = "60px";
+      resizePlayer(videoEl, 400);
+      expect(getCaptionBottom()).toBe(100);
+
+      setControlBarVisible(videoEl, false);
+      await waitForMutationObserver();
+      expect(getCaptionBottom()).toBe(40);
+      manager.destroy();
+    });
+
+    describe("when the caption would stick out of the player", () => {
+      let offsetHeight;
+
+      // 跟瀏覽器一樣：字幕框藏著時量到的高度是 0，顯示時才量得到
+      beforeEach(() => {
+        offsetHeight = Object.getOwnPropertyDescriptor(
+          HTMLElement.prototype,
+          "offsetHeight"
+        );
+        Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+          configurable: true,
+          get() {
+            return this.classList.contains("kiss-caption-paper") &&
+              this.style.display !== "none"
+              ? 60
+              : 0;
+          },
+        });
+      });
+
+      afterEach(() => {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "offsetHeight",
+          offsetHeight
+        );
+      });
+
+      test("it is pulled back so the whole box stays inside", () => {
+        mockResizeObserver();
+        const { videoEl, manager } = createManager({
+          playerHeight: 1000,
+          captionBottomRatio: 0.9,
+        });
+        manager.start();
+        expect(getCaptionBottom()).toBe(900);
+
+        // 縮到 400：照比例是 360，但字幕框高 60，最多只能到 340
+        resizePlayer(videoEl, 400);
+
+        expect(getCaptionBottom()).toBe(340);
+        manager.destroy();
+      });
+
+      test("a size change while the box is hidden is corrected when the box shows again", () => {
+        mockResizeObserver();
+        const { videoEl, manager } = createManager({
+          playerHeight: 1000,
+          captionBottomRatio: 0.9,
+        });
+        // 這個時間點沒有字幕，字幕框是藏起來的
+        videoEl.currentTime = 5;
+        manager.start();
+
+        resizePlayer(videoEl, 400);
+        expect(getCaptionBottom()).toBe(360);
+
+        videoEl.currentTime = 0.5;
+        manager.onTimeUpdate();
+
+        expect(getCaptionLines()).toEqual(["hello world", "你好世界"]);
+        expect(getCaptionBottom()).toBe(340);
+        manager.destroy();
+      });
+
+      test("the remembered share is kept, so a bigger player gets the original place back", () => {
+        mockResizeObserver();
+        const { videoEl, manager } = createManager({
+          playerHeight: 1000,
+          captionBottomRatio: 0.9,
+        });
+        manager.start();
+        resizePlayer(videoEl, 400);
+        expect(getCaptionBottom()).toBe(340);
+
+        resizePlayer(videoEl, 1000);
+
+        expect(getCaptionBottom()).toBe(900);
+        manager.destroy();
+      });
+    });
+
+    test("the box gets a position even when the control bar is not there", () => {
+      const videoEl = createVideoElement({ playerHeight: 400 });
+      document.querySelector(".ytp-left-controls").remove();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle, translation: "你好世界" }],
+        setting: { ...setting, captionBottomRatio: 0.25 },
+      });
+
+      manager.start();
+
+      expect(getCaptionBottom()).toBe(100);
+      manager.destroy();
+    });
+
+    test("a saved position that arrives late is applied", () => {
+      const { manager } = createManager();
+      manager.start();
+      expect(getCaptionBottom()).toBe(20);
+
+      manager.setCaptionBottomRatio(0.25);
+
+      expect(getCaptionBottom()).toBe(100);
+      manager.destroy();
+    });
+
+    test("a late saved position that is not a usable number is ignored", () => {
+      const { manager } = createManager({ captionBottomRatio: 0.25 });
+      manager.start();
+
+      manager.setCaptionBottomRatio("0.5");
+      manager.setCaptionBottomRatio(NaN);
+      manager.setCaptionBottomRatio(2);
+
+      expect(getCaptionBottom()).toBe(100);
+      manager.destroy();
+    });
+
+    test("a late saved position does not override what the viewer just dragged", () => {
+      mockResizeObserver();
+      const { videoEl, manager } = createManager();
+      manager.start();
+      dragCaptionTo(100);
+
+      manager.setCaptionBottomRatio(0.5);
+
+      expect(getCaptionBottom()).toBe(100);
+      // 之後播放器大小改變，用的也是拖出來的位置
+      resizePlayer(videoEl, 800);
+      expect(getCaptionBottom()).toBe(200);
+      manager.destroy();
+    });
+
+    test("stops watching the player size when destroyed", () => {
+      mockResizeObserver();
+      const { videoEl, manager } = createManager();
+      manager.start();
+
+      manager.destroy();
+
+      expect(resizeObservers[0].disconnected).toBe(true);
+      // 已經排進去的回呼晚一步才跑也不能出錯
+      expect(() => resizePlayer(videoEl, 800)).not.toThrow();
+    });
+  });
+
+  // 關掉再打開 CC、切換「顯示原字幕」都會銷毀管理器再建一個新的，字幕物件則沿用
+  describe("lines that were being translated when the manager was destroyed", () => {
+    test("the next manager translates them again instead of leaving them stuck", async () => {
+      const first = createDeferred();
+      apiTranslate.mockReturnValueOnce(first.promise);
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+
+      const managerA = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting,
+      });
+      managerA.start();
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+      expect(shared[0].isTranslating).toBe(true);
+
+      managerA.destroy();
+      expect(shared[0].isTranslating).toBe(false);
+
+      const second = createDeferred();
+      apiTranslate.mockReturnValueOnce(second.promise);
+      const managerB = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting,
+      });
+      managerB.start();
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+
+      second.resolve({ trText: "你好世界" });
+      await flush();
+
+      expect(shared[0].translation).toBe("你好世界");
+      expect(shared[0].isTranslating).toBe(false);
+      expect(getCaptionLines()).toEqual(["hello world", "你好世界"]);
+      managerB.destroy();
+    });
+
+    test("the old request finishing late does not disturb the new manager's request", async () => {
+      const first = createDeferred();
+      apiTranslate.mockReturnValueOnce(first.promise);
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+
+      const managerA = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting,
+      });
+      managerA.start();
+      managerA.destroy();
+
+      const second = createDeferred();
+      apiTranslate.mockReturnValueOnce(second.promise);
+      const managerB = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting,
+      });
+      managerB.start();
+
+      // 舊請求被中止後才結束（也可能照常回來）：都不能動到新管理器的「翻譯中」標記與結果
+      first.resolve({ trText: "過期的譯文" });
+      await flush();
+      expect(shared[0].isTranslating).toBe(true);
+      expect(shared[0].translation).toBe("");
+
+      managerB.onTimeUpdate();
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+
+      second.resolve({ trText: "你好世界" });
+      await flush();
+      expect(shared[0].translation).toBe("你好世界");
+      managerB.destroy();
+    });
+
+    test("a translation for text that changed while in flight is dropped", async () => {
+      const deferred = createDeferred();
+      apiTranslate.mockReturnValueOnce(deferred.promise);
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting,
+      });
+      manager.start();
+
+      // AI 斷句的完整結果回來，就地改了同一句的原文
+      shared[0].text = "hello brave new world";
+      deferred.resolve({ trText: "你好世界" });
+      await flush();
+
+      expect(shared[0].translation).toBe("");
+      expect(shared[0].isTranslating).toBe(false);
+      manager.destroy();
+    });
+  });
+
+  describe("translation failures", () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    test("shows a localized notice on the line instead of an English literal", async () => {
+      apiTranslate.mockRejectedValue(httpError(500));
+      const onTranslateError = jest.fn();
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30, onTranslateError },
+      });
+      manager.onSubtitleUpdate = jest.fn();
+
+      manager.start();
+      await flush();
+
+      expect(getCaptionLines()).toEqual(["hello world", FAILED_TEXT]);
+      expect(
+        document.querySelectorAll(".kiss-caption-window p")[1].style.opacity
+      ).toBe("0.6");
+      // 說明只畫在畫面上：translation 欄位留空，清單與重翻的判斷都讀它
+      expect(shared[0].translation).toBe("");
+      expect(shared[0]._translateFailed).toBe(true);
+      expect(shared[0].isTranslating).toBe(false);
+      expect(manager.onSubtitleUpdate).toHaveBeenLastCalledWith({
+        start: 0,
+        end: 1000,
+        text: "hello world",
+        translation: "",
+        failed: true,
+      });
+      expect(onTranslateError).toHaveBeenCalledTimes(1);
+      expect(onTranslateError).toHaveBeenCalledWith(expect.any(Error), {
+        permanent: false,
+      });
+      expect(document.body.textContent).not.toContain("Translation failed");
+      manager.destroy();
+    });
+
+    test("uses the interface language for the notice", async () => {
+      apiTranslate.mockRejectedValue(httpError(500));
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle }],
+        setting: { ...setting, throttleTrans: 30, uiLang: "en" },
+      });
+
+      manager.start();
+      await flush();
+
+      expect(getCaptionLines()).toEqual([
+        "hello world",
+        "(This line could not be translated)",
+      ]);
+      manager.destroy();
+    });
+
+    test("shows the original with the notice even in translation-only mode", async () => {
+      apiTranslate.mockRejectedValue(httpError(500));
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle }],
+        setting: { ...setting, throttleTrans: 30, isBilingual: false },
+      });
+
+      manager.start();
+      await flush();
+
+      expect(getCaptionLines()).toEqual(["hello world", FAILED_TEXT]);
+      manager.destroy();
+    });
+
+    test("retries a failed line once, no sooner than the next throttle interval", async () => {
+      jest.useFakeTimers();
+      apiTranslate.mockRejectedValue(httpError(500));
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+
+      manager.start();
+      await flush();
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+
+      // AI 斷句每回來一句都會強制觸發預翻譯：時間還沒到，不能重送
+      manager.appendSubtitles(shared);
+      manager.repairChunkTranslations(shared);
+      jest.advanceTimersByTime(10000);
+      manager.appendSubtitles(shared);
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(20000);
+      manager.onTimeUpdate();
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+      await flush();
+
+      // 第二次也失敗：這個管理器不再重送這一句
+      jest.advanceTimersByTime(120000);
+      manager.onTimeUpdate();
+      manager.appendSubtitles(shared);
+      manager.repairChunkTranslations(shared);
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+      expect(getCaptionLines()).toEqual(["hello world", FAILED_TEXT]);
+      manager.destroy();
+    });
+
+    test("retries at the very next throttle tick, although the failure came back later than the request went out", async () => {
+      jest.useFakeTimers();
+      // 請求池自己先重試過，失敗要 2 秒後才回來
+      apiTranslate.mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            setTimeout(() => reject(httpError(500)), 2000);
+          })
+      );
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+      // 模擬播放：每 250 毫秒一次 timeupdate
+      const play = async (ms) => {
+        for (let elapsed = 0; elapsed < ms; elapsed += 250) {
+          jest.advanceTimersByTime(250);
+          manager.onTimeUpdate();
+          await flush();
+        }
+      };
+
+      manager.start();
+      await play(29000);
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+      expect(shared[0]._translateFailed).toBe(true);
+
+      // 送出後滿 30 秒的那個節流觸發點就重送，不是再等一個週期
+      await play(1500);
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+      manager.destroy();
+    });
+
+    test("an appended line that just failed is not re-sent by a throttle tick a few seconds later", async () => {
+      jest.useFakeTimers();
+      apiTranslate.mockImplementation(() => Promise.reject(httpError(500)));
+      const videoEl = createVideoElement();
+      const shared = [];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+      shared.push({ ...subtitle });
+      manager.start();
+      await flush();
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+
+      // 第 28 秒 AI 斷句送來新的一句，馬上失敗
+      jest.advanceTimersByTime(28000);
+      const later = { start: 2000, end: 2900, text: "later", translation: "" };
+      shared.push(later);
+      manager.appendSubtitles([later]);
+      await flush();
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+
+      // 第 30 秒的節流觸發點：只重送第一句，剛失敗 2 秒的那一句要等下一個週期
+      jest.advanceTimersByTime(2000);
+      manager.onTimeUpdate();
+      expect(apiTranslate).toHaveBeenCalledTimes(3);
+      expect(apiTranslate.mock.calls[2][0].text).toBe("hello world");
+      manager.destroy();
+    });
+
+    test("a retry that succeeds replaces the notice with the translation", async () => {
+      jest.useFakeTimers();
+      apiTranslate
+        .mockRejectedValueOnce(httpError(503))
+        .mockResolvedValueOnce({ trText: "你好世界" });
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+      manager.onSubtitleUpdate = jest.fn();
+
+      manager.start();
+      await flush();
+      expect(getCaptionLines()).toEqual(["hello world", FAILED_TEXT]);
+
+      jest.advanceTimersByTime(30000);
+      manager.onTimeUpdate();
+      await flush();
+
+      expect(getCaptionLines()).toEqual(["hello world", "你好世界"]);
+      expect(shared[0]._translateFailed).toBe(false);
+      expect(manager.onSubtitleUpdate).toHaveBeenLastCalledWith({
+        start: 0,
+        end: 1000,
+        text: "hello world",
+        translation: "你好世界",
+      });
+      manager.destroy();
+    });
+
+    // 重送也一樣、或重送要多付一次錢的失敗：隔一個節流週期也不自動重送
+    test.each([
+      [
+        "an AI service timeout",
+        "OpenAI",
+        () => new DOMException("signal timed out", "TimeoutError"),
+      ],
+      ["an AI service gateway timeout (504)", "OpenAI", () => httpError(504)],
+      ["an AI service gateway timeout (524)", "OpenAI", () => httpError(524)],
+      ["a request the service rejects (422)", "OpenAI", () => httpError(422)],
+      ["a model that does not exist (404)", "OpenAI", () => httpError(404)],
+      ["a bad request (400)", "Google", () => httpError(400)],
+    ])("does not re-send a line after %s", async (_, apiType, makeError) => {
+      jest.useFakeTimers();
+      apiTranslate.mockImplementation(() => Promise.reject(makeError()));
+      const onTranslateError = jest.fn();
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: {
+          ...setting,
+          apiSetting: { ...setting.apiSetting, apiType },
+          throttleTrans: 30,
+          onTranslateError,
+        },
+      });
+
+      manager.start();
+      await flush();
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+      expect(shared[0]._translateFailed).toBe(true);
+      // 這一句顯示失敗說明，但不是整個停止送出
+      expect(onTranslateError).toHaveBeenCalledWith(expect.any(Error), {
+        permanent: false,
+      });
+
+      jest.advanceTimersByTime(30000);
+      manager.onTimeUpdate();
+      manager.repairChunkTranslations(shared);
+      jest.advanceTimersByTime(120000);
+      manager.onTimeUpdate();
+      await flush();
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+      expect(getCaptionLines()).toEqual(["hello world", FAILED_TEXT]);
+      manager.destroy();
+    });
+
+    // 一般翻譯服務的逾時、AI 服務的其他 5xx：照舊隔一個節流週期再送一次
+    test.each([
+      [
+        "a timeout of a non-AI service",
+        "Google",
+        () => new DOMException("signal timed out", "TimeoutError"),
+      ],
+      ["a gateway timeout of a non-AI service", "Google", () => httpError(504)],
+      ["an AI service server error (502)", "OpenAI", () => httpError(502)],
+    ])("still re-sends a line once after %s", async (_, apiType, makeError) => {
+      jest.useFakeTimers();
+      apiTranslate.mockImplementation(() => Promise.reject(makeError()));
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: {
+          ...setting,
+          apiSetting: { ...setting.apiSetting, apiType },
+          throttleTrans: 30,
+        },
+      });
+
+      manager.start();
+      await flush();
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(30000);
+      manager.onTimeUpdate();
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+      await flush();
+
+      jest.advanceTimersByTime(120000);
+      manager.onTimeUpdate();
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+      manager.destroy();
+    });
+
+    // 同一個分頁關掉整頁翻譯、重新掃描或凍結時，批次佇列會被清掉：還在排隊的句子根本沒送出
+    test("a line dropped from the batch queue before it was sent is not a failure and goes out again", async () => {
+      jest.useFakeTimers();
+      const queue = getBatchQueue("subtitle-queue-cleared", jest.fn(), {
+        batchInterval: 1000,
+        batchSize: 10,
+        batchLength: 1000,
+      });
+      apiTranslate
+        .mockImplementationOnce(({ text }) => queue.addTask(text))
+        .mockResolvedValue({ trText: "你好世界" });
+      const onTranslateError = jest.fn();
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30, onTranslateError },
+      });
+
+      manager.start();
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+      clearAllBatchQueue();
+      await flush();
+
+      expect(onTranslateError).not.toHaveBeenCalled();
+      expect(shared[0]._translateFailed).toBeUndefined();
+      expect(shared[0].isTranslating).toBe(false);
+      expect(getCaptionLines()).toEqual(["hello world", "..."]);
+
+      // 下一次觸發預翻譯時照常送出
+      jest.advanceTimersByTime(30000);
+      manager.onTimeUpdate();
+      await flush();
+      expect(apiTranslate).toHaveBeenCalledTimes(2);
+      expect(getCaptionLines()).toEqual(["hello world", "你好世界"]);
+      manager.destroy();
+    });
+
+    test("a new manager gives lines that failed before a fresh try", async () => {
+      apiTranslate.mockRejectedValue(httpError(500));
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const managerA = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+      managerA.start();
+      await flush();
+      managerA.destroy();
+      expect(shared[0]._translateFailed).toBe(true);
+
+      apiTranslate.mockReset();
+      apiTranslate.mockResolvedValue({ trText: "你好世界" });
+      const managerB = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+      managerB.start();
+      await flush();
+
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+      expect(getCaptionLines()).toEqual(["hello world", "你好世界"]);
+      managerB.destroy();
+    });
+
+    test.each([
+      ["a wrong key (401)", () => httpError(401)],
+      ["a payment problem (402)", () => httpError(402)],
+      [
+        "used-up quota (429 insufficient_quota)",
+        () => httpError(429, { error: { code: "insufficient_quota" } }),
+      ],
+      ["a missing key", missingKeyError],
+    ])(
+      "stops sending lines for the rest of this manager after %s",
+      async (_, makeError) => {
+        jest.useFakeTimers();
+        apiTranslate.mockImplementation(() => Promise.reject(makeError()));
+        const onTranslateError = jest.fn();
+        const videoEl = createVideoElement();
+        const shared = makeSubtitles(3);
+        const manager = new BilingualSubtitleManager({
+          videoEl,
+          formattedSubtitles: shared,
+          setting: { ...setting, throttleTrans: 30, onTranslateError },
+        });
+
+        manager.start();
+        // 同一批（預翻譯範圍內）的三句已經一起送出
+        expect(apiTranslate).toHaveBeenCalledTimes(3);
+        await flush();
+
+        // 三句各失敗一次，只通知一次
+        expect(onTranslateError).toHaveBeenCalledTimes(1);
+        expect(onTranslateError).toHaveBeenCalledWith(expect.any(Error), {
+          permanent: true,
+        });
+
+        // 之後進來的句子不再送出，也不重試
+        const later = {
+          start: 5000,
+          end: 5900,
+          text: "later line",
+          translation: "",
+        };
+        shared.push(later);
+        manager.appendSubtitles([later]);
+        manager.repairChunkTranslations(shared);
+        jest.advanceTimersByTime(300000);
+        manager.onTimeUpdate();
+        manager.onSeek();
+        // 跳轉後要等使用者停下來才會再送翻譯（SEEK_SETTLE_MS）
+        jest.advanceTimersByTime(SEEK_SETTLE_MS);
+        expect(apiTranslate).toHaveBeenCalledTimes(3);
+
+        // 沒送出的句子也顯示失敗說明，不是永遠的「...」
+        videoEl.currentTime = 5.5;
+        manager.onTimeUpdate();
+        expect(getCaptionLines()).toEqual(["later line", FAILED_TEXT]);
+        expect(later._translateFailed).toBeUndefined();
+        manager.destroy();
+      }
+    );
+
+    describe("key and permission errors that may not mean the whole service is unusable", () => {
+      const twoKeys = {
+        ...setting.apiSetting,
+        key: "sk-test-AAAAAAAA,sk-test-BBBBBBBB",
+      };
+      const later = () => ({
+        start: 50000,
+        end: 50900,
+        text: "later line",
+        translation: "",
+      });
+      const permanentCalls = (onTranslateError) =>
+        onTranslateError.mock.calls.filter(([, info]) => info.permanent);
+
+      test("with several keys in rotation, one dead key does not stop the other lines", async () => {
+        jest.useFakeTimers();
+        // 兩把金鑰輪流用，壞的那一把回 401（很快），好的那一把晚一點才回來
+        const good = [];
+        let calls = 0;
+        apiTranslate.mockImplementation(() => {
+          calls += 1;
+          if (calls <= 10 && calls % 2 === 1) {
+            return Promise.reject(httpError(401));
+          }
+          const deferred = createDeferred();
+          good.push(deferred);
+          return deferred.promise;
+        });
+        const onTranslateError = jest.fn();
+        const videoEl = createVideoElement();
+        const shared = makeSubtitles(10);
+        const manager = new BilingualSubtitleManager({
+          videoEl,
+          formattedSubtitles: shared,
+          setting: {
+            ...setting,
+            apiSetting: twoKeys,
+            throttleTrans: 30,
+            onTranslateError,
+          },
+        });
+
+        manager.start();
+        expect(apiTranslate).toHaveBeenCalledTimes(10);
+        // 五句 401 先回來：其他句子還在路上，不能就此認定兩把金鑰都壞了
+        await flush();
+        expect(permanentCalls(onTranslateError)).toEqual([]);
+        expect(onTranslateError).toHaveBeenCalledWith(expect.any(Error), {
+          permanent: false,
+        });
+        expect(getCaptionLines()).toEqual(["line 1", FAILED_TEXT]);
+
+        good.forEach((deferred) => deferred.resolve({ trText: "譯文" }));
+        await flush();
+        expect(shared.filter((sub) => sub.translation === "譯文")).toHaveLength(
+          5
+        );
+
+        // 有句子成功了：之後進來的句子照常送出（不用等下一個節流週期）
+        const next = later();
+        shared.push(next);
+        manager.appendSubtitles([next]);
+        expect(apiTranslate).toHaveBeenCalledTimes(11);
+        good[5].resolve({ trText: "譯文" });
+        await flush();
+        expect(next.translation).toBe("譯文");
+
+        // 輪到壞金鑰的句子，下一個節流週期各重送一次（換到另一把金鑰）
+        jest.advanceTimersByTime(30000);
+        manager.onTimeUpdate();
+        expect(apiTranslate).toHaveBeenCalledTimes(16);
+        good
+          .slice(6)
+          .forEach((deferred) => deferred.resolve({ trText: "譯文" }));
+        await flush();
+        expect(shared.every((sub) => sub.translation === "譯文")).toBe(true);
+        expect(getCaptionLines()).toEqual(["line 1", "譯文"]);
+        manager.destroy();
+      });
+
+      test("with several keys, sending stops once every key has failed twice over with no success", async () => {
+        jest.useFakeTimers();
+        apiTranslate.mockImplementation(() => Promise.reject(httpError(401)));
+        const onTranslateError = jest.fn();
+        const videoEl = createVideoElement();
+        const shared = makeSubtitles(3);
+        const manager = new BilingualSubtitleManager({
+          videoEl,
+          formattedSubtitles: shared,
+          setting: {
+            ...setting,
+            apiSetting: twoKeys,
+            throttleTrans: 30,
+            onTranslateError,
+          },
+        });
+
+        manager.start();
+        await flush();
+        // 三句失敗：兩把金鑰還沒輪滿兩圈，先不停
+        expect(apiTranslate).toHaveBeenCalledTimes(3);
+        expect(permanentCalls(onTranslateError)).toEqual([]);
+
+        const fourth = later();
+        shared.push(fourth);
+        manager.appendSubtitles([fourth]);
+        expect(apiTranslate).toHaveBeenCalledTimes(4);
+        await flush();
+        expect(permanentCalls(onTranslateError)).toHaveLength(1);
+
+        // 停止之後不再送新的句子，也不重試
+        const fifth = { ...later(), start: 52000, end: 52900 };
+        shared.push(fifth);
+        manager.appendSubtitles([fifth]);
+        jest.advanceTimersByTime(300000);
+        manager.onTimeUpdate();
+        manager.onSeek();
+        // 跳轉後要等使用者停下來才會再送翻譯（SEEK_SETTLE_MS）
+        jest.advanceTimersByTime(SEEK_SETTLE_MS);
+        expect(apiTranslate).toHaveBeenCalledTimes(4);
+        videoEl.currentTime = 52.5;
+        manager.onTimeUpdate();
+        expect(getCaptionLines()).toEqual(["later line", FAILED_TEXT]);
+        manager.destroy();
+      });
+
+      test("several keys on a service that does not rotate keys count as one key", async () => {
+        apiTranslate.mockImplementation(() => Promise.reject(httpError(401)));
+        const onTranslateError = jest.fn();
+        const videoEl = createVideoElement();
+        const manager = new BilingualSubtitleManager({
+          videoEl,
+          formattedSubtitles: makeSubtitles(2),
+          setting: {
+            ...setting,
+            apiSetting: { ...twoKeys, apiType: "Google" },
+            throttleTrans: 30,
+            onTranslateError,
+          },
+        });
+
+        manager.start();
+        await flush();
+        expect(onTranslateError).toHaveBeenCalledTimes(1);
+        expect(onTranslateError).toHaveBeenCalledWith(expect.any(Error), {
+          permanent: true,
+        });
+        manager.destroy();
+      });
+
+      test.each([
+        ["a 403", () => httpError(403)],
+        [
+          "a 400 that mentions the API key",
+          () => httpError(400, { error: { message: "Invalid API key" } }),
+        ],
+      ])(
+        "%s on a single line does not stop the other lines",
+        async (_, makeError) => {
+          jest.useFakeTimers();
+          // 被擋的那一句先回來，其他句子晚一點才成功
+          const slow = [];
+          apiTranslate.mockImplementation(({ text }) => {
+            if (text === "line 2" || text === "line 3") {
+              return Promise.reject(makeError());
+            }
+            const deferred = createDeferred();
+            slow.push(deferred);
+            return deferred.promise;
+          });
+          const onTranslateError = jest.fn();
+          const videoEl = createVideoElement();
+          const shared = makeSubtitles(4);
+          const manager = new BilingualSubtitleManager({
+            videoEl,
+            formattedSubtitles: shared,
+            setting: { ...setting, throttleTrans: 30, onTranslateError },
+          });
+
+          manager.start();
+          await flush();
+          slow.forEach((deferred) => deferred.resolve({ trText: "譯文" }));
+          await flush();
+          expect(permanentCalls(onTranslateError)).toEqual([]);
+          expect(shared.map((sub) => sub.translation)).toEqual([
+            "譯文",
+            "",
+            "",
+            "譯文",
+          ]);
+
+          // 下一個節流週期只剩那兩句重送、又被擋：重試的失敗不累計，其他句子照常送出
+          jest.advanceTimersByTime(30000);
+          manager.onTimeUpdate();
+          expect(apiTranslate).toHaveBeenCalledTimes(6);
+          await flush();
+          expect(permanentCalls(onTranslateError)).toEqual([]);
+
+          const next = later();
+          shared.push(next);
+          manager.appendSubtitles([next]);
+          expect(apiTranslate).toHaveBeenCalledTimes(7);
+          expect(apiTranslate.mock.calls[6][0].text).toBe("later line");
+          manager.destroy();
+        }
+      );
+
+      test("403 on every line stops sending once the whole batch has come back", async () => {
+        jest.useFakeTimers();
+        apiTranslate.mockImplementation(() => Promise.reject(httpError(403)));
+        const onTranslateError = jest.fn();
+        const videoEl = createVideoElement();
+        const shared = makeSubtitles(3);
+        const manager = new BilingualSubtitleManager({
+          videoEl,
+          formattedSubtitles: shared,
+          setting: { ...setting, throttleTrans: 30, onTranslateError },
+        });
+
+        manager.start();
+        await flush();
+        expect(apiTranslate).toHaveBeenCalledTimes(3);
+        expect(permanentCalls(onTranslateError)).toHaveLength(1);
+
+        const next = later();
+        shared.push(next);
+        manager.appendSubtitles([next]);
+        jest.advanceTimersByTime(300000);
+        manager.onTimeUpdate();
+        manager.onSeek();
+        // 跳轉後要等使用者停下來才會再送翻譯（SEEK_SETTLE_MS）
+        jest.advanceTimersByTime(SEEK_SETTLE_MS);
+        expect(apiTranslate).toHaveBeenCalledTimes(3);
+        manager.destroy();
+      });
+    });
+
+    test("switches the line on screen to the notice when sending stops", async () => {
+      const deferreds = [createDeferred(), createDeferred()];
+      apiTranslate
+        .mockReturnValueOnce(deferreds[0].promise)
+        .mockReturnValueOnce(deferreds[1].promise);
+      const videoEl = createVideoElement();
+      const shared = makeSubtitles(2);
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+
+      manager.start();
+      expect(getCaptionLines()).toEqual(["line 1", "..."]);
+
+      // 失敗的是第二句，畫面上是還在等的第一句
+      deferreds[1].reject(httpError(401));
+      await flush();
+
+      expect(getCaptionLines()).toEqual(["line 1", FAILED_TEXT]);
+      manager.destroy();
+    });
+
+    test("an aborted request is not a failure", async () => {
+      apiTranslate.mockRejectedValue(
+        Object.assign(new Error("aborted"), { name: "AbortError" })
+      );
+      const onTranslateError = jest.fn();
+      const videoEl = createVideoElement();
+      const shared = [{ ...subtitle }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30, onTranslateError },
+      });
+
+      manager.start();
+      await flush();
+
+      expect(onTranslateError).not.toHaveBeenCalled();
+      expect(shared[0]._translateFailed).toBeUndefined();
+      expect(shared[0].isTranslating).toBe(false);
+      expect(getCaptionLines()).toEqual(["hello world", "..."]);
+      manager.destroy();
+    });
+
+    test("pauses new lines after five failures in a row until the next throttle interval", async () => {
+      jest.useFakeTimers();
+      apiTranslate.mockImplementation(() => Promise.reject(httpError(500)));
+      const videoEl = createVideoElement();
+      const shared = makeSubtitles(5);
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+
+      manager.start();
+      await flush();
+      expect(apiTranslate).toHaveBeenCalledTimes(5);
+
+      const later = {
+        start: 6000,
+        end: 6900,
+        text: "later line",
+        translation: "",
+      };
+      shared.push(later);
+      manager.appendSubtitles([later]);
+      expect(apiTranslate).toHaveBeenCalledTimes(5);
+
+      // 下一個節流週期：新的句子送出，失敗過的五句各重試一次
+      apiTranslate.mockImplementation(() =>
+        Promise.resolve({ trText: "譯文" })
+      );
+      jest.advanceTimersByTime(30000);
+      manager.onTimeUpdate();
+      await flush();
+
+      expect(apiTranslate).toHaveBeenCalledTimes(11);
+      expect(shared.every((sub) => sub.translation === "譯文")).toBe(true);
+      manager.destroy();
+    });
+
+    test("a line that succeeds also lifts the pause", async () => {
+      jest.useFakeTimers();
+      // 第一句晚一點才成功，其他五句很快就失敗
+      const first = createDeferred();
+      apiTranslate.mockImplementation(({ text }) =>
+        text === "line 1" ? first.promise : Promise.reject(httpError(500))
+      );
+      const videoEl = createVideoElement();
+      const shared = makeSubtitles(6);
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+
+      manager.start();
+      await flush();
+      const later = {
+        start: 8000,
+        end: 8900,
+        text: "later line",
+        translation: "",
+      };
+      shared.push(later);
+      manager.appendSubtitles([later]);
+      expect(apiTranslate).toHaveBeenCalledTimes(6);
+
+      // 有一句成功，表示服務是通的：下一句進來時照常送出
+      first.resolve({ trText: "譯文" });
+      await flush();
+      manager.appendSubtitles([later]);
+      expect(apiTranslate).toHaveBeenCalledTimes(7);
+      expect(apiTranslate.mock.calls[6][0].text).toBe("later line");
+      manager.destroy();
+    });
+
+    test("seeking also lifts the pause", async () => {
+      jest.useFakeTimers();
+      apiTranslate.mockImplementation(() => Promise.reject(httpError(500)));
+      const videoEl = createVideoElement();
+      const shared = makeSubtitles(5);
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30 },
+      });
+
+      manager.start();
+      await flush();
+
+      const later = {
+        start: 6000,
+        end: 6900,
+        text: "later line",
+        translation: "",
+      };
+      shared.push(later);
+      manager.appendSubtitles([later]);
+      expect(apiTranslate).toHaveBeenCalledTimes(5);
+
+      manager.onSeek();
+      // 跳轉後不會馬上送，要等使用者停下來（SEEK_SETTLE_MS）
+      expect(apiTranslate).toHaveBeenCalledTimes(5);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS);
+      // 新的句子送出；剛失敗的五句還沒到重試時間
+      expect(apiTranslate).toHaveBeenCalledTimes(6);
+      expect(apiTranslate.mock.calls[5][0].text).toBe("later line");
+      manager.destroy();
+    });
+
+    test("keeps the segmentation service's translation when re-translating it fails", async () => {
+      apiTranslate.mockRejectedValue(httpError(500));
+      const onTranslateError = jest.fn();
+      const videoEl = createVideoElement();
+      const shared = [
+        { ...subtitle, translation: "草稿譯文", _isDraftTranslation: true },
+      ];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        setting: { ...setting, throttleTrans: 30, onTranslateError },
+      });
+
+      manager.start();
+      await flush();
+
+      expect(shared[0].translation).toBe("草稿譯文");
+      expect(shared[0]._isDraftTranslation).toBe(false);
+      expect(shared[0]._translateFailed).toBeUndefined();
+      expect(getCaptionLines()).toEqual(["hello world", "草稿譯文"]);
+      expect(onTranslateError).toHaveBeenCalledTimes(1);
+      manager.destroy();
+    });
+
+    test("does not blur the failure notice in blur mode", async () => {
+      apiTranslate.mockRejectedValue(httpError(500));
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle }],
+        setting: { ...setting, throttleTrans: 30, blurTranslation: true },
+      });
+
+      manager.start();
+      const pending = document.querySelectorAll(".kiss-caption-window p")[1];
+      expect(pending.style.filter).toBe("blur(6px)");
+      await flush();
+
+      const notice = document.querySelectorAll(".kiss-caption-window p")[1];
+      expect(notice.textContent).toBe(FAILED_TEXT);
+      expect(notice.style.filter).toBe("");
+      manager.destroy();
+    });
+  });
+
+  describe("lines whose translation has not arrived yet", () => {
+    test("translation-only mode shows the dimmed original until the translation arrives", async () => {
+      const deferred = createDeferred();
+      apiTranslate.mockReturnValue(deferred.promise);
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle }],
+        setting: { ...setting, isBilingual: false },
+      });
+
+      manager.start();
+
+      expect(getCaptionLines()).toEqual(["hello world"]);
+      const pending = document.querySelector(".kiss-caption-window p");
+      expect(pending.style.opacity).toBe("0.6");
+
+      deferred.resolve({ trText: "你好世界" });
+      await flush();
+
+      expect(getCaptionLines()).toEqual(["你好世界"]);
+      expect(
+        document.querySelector(".kiss-caption-window p").style.opacity
+      ).toBe("");
+      manager.destroy();
+    });
+
+    test("translation-only mode with blurred translations keeps the dots", () => {
+      apiTranslate.mockReturnValue(createDeferred().promise);
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle }],
+        setting: { ...setting, isBilingual: false, blurTranslation: true },
+      });
+
+      manager.start();
+
+      expect(getCaptionLines()).toEqual(["..."]);
+      manager.destroy();
+    });
+
+    test("bilingual mode still shows the original with dots", () => {
+      apiTranslate.mockReturnValue(createDeferred().promise);
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle }],
+        setting,
+      });
+
+      manager.start();
+
+      expect(getCaptionLines()).toEqual(["hello world", "..."]);
+      manager.destroy();
+    });
+
+    // 查字會把單字送到 Bing 字典：暫時顯示的原文也要照同一個同意開關
+    test.each([
+      ["allowed", true, ["hello", "world"]],
+      ["not allowed", false, []],
+    ])(
+      "the pending original follows the lookup consent when lookups are %s",
+      (_, allowThirdPartyLookups, words) => {
+        apiTranslate.mockReturnValue(createDeferred().promise);
+        const videoEl = createVideoElement();
+        const manager = new BilingualSubtitleManager({
+          videoEl,
+          formattedSubtitles: [{ ...subtitle }],
+          setting: {
+            ...setting,
+            isBilingual: false,
+            hoverLookupMode: "on",
+            allowThirdPartyLookups,
+          },
+        });
+
+        manager.start();
+
+        expect(getCaptionLines()).toEqual(["hello world"]);
+        expect(
+          Array.from(document.querySelectorAll(".kiss-subtitle-word")).map(
+            (node) => node.textContent
+          )
+        ).toEqual(words);
+        manager.destroy();
+      }
+    );
+  });
+
+  // 在時間軸上找片段時會連點好幾個位置：只停一下的位置不送翻譯，已經離開的位置還沒翻完的就取消
+  describe("jumping around the timeline", () => {
+    const lineAt = (seconds) => ({
+      start: seconds * 1000,
+      end: seconds * 1000 + 2000,
+      text: `line ${seconds}`,
+      translation: "",
+    });
+    const abortError = () =>
+      Object.assign(new Error("aborted"), { name: "AbortError" });
+    const sentTexts = () =>
+      apiTranslate.mock.calls.map(([params]) => params.text);
+    const jumpTo = (manager, videoEl, seconds) => {
+      videoEl.currentTime = seconds;
+      manager.onSeeking();
+      manager.onSeek();
+    };
+    const createManager = (subtitles, extraSetting = {}) => {
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: subtitles,
+        setting: { ...setting, throttleTrans: 30, ...extraSetting },
+      });
+      return { videoEl, manager };
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      apiTranslate.mockImplementation(({ text }) =>
+        Promise.resolve({ trText: `譯:${text}` })
+      );
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    test("several jumps in a row only send the position where the viewer stops", async () => {
+      const onSubtitleTimeWindow = jest.fn();
+      const shared = [lineAt(0), lineAt(300), lineAt(600), lineAt(900)];
+      const { videoEl, manager } = createManager(shared, {
+        onSubtitleTimeWindow,
+      });
+
+      manager.start();
+      await flush();
+      expect(sentTexts()).toEqual(["line 0"]);
+
+      jumpTo(manager, videoEl, 300);
+      jest.advanceTimersByTime(100);
+      jumpTo(manager, videoEl, 600);
+      jest.advanceTimersByTime(100);
+      jumpTo(manager, videoEl, 900);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS - 1);
+      expect(sentTexts()).toEqual(["line 0"]);
+
+      jest.advanceTimersByTime(1);
+      expect(sentTexts()).toEqual(["line 0", "line 900"]);
+      // AI 斷句的排程也只收到停下來的那個位置
+      expect(
+        onSubtitleTimeWindow.mock.calls.map(([info]) => info.currentTimeMs)
+      ).toEqual([0, 900000]);
+      manager.destroy();
+    });
+
+    test("the caption on screen changes at once, only the translation waits", async () => {
+      const shared = [lineAt(0), lineAt(300)];
+      const { videoEl, manager } = createManager(shared);
+
+      manager.start();
+      await flush();
+      expect(getCaptionLines()).toEqual(["line 0", "譯:line 0"]);
+
+      jumpTo(manager, videoEl, 301);
+      expect(getCaptionLines()).toEqual(["line 300", "..."]);
+      expect(sentTexts()).toEqual(["line 0"]);
+
+      jest.advanceTimersByTime(SEEK_SETTLE_MS);
+      await flush();
+      expect(getCaptionLines()).toEqual(["line 300", "譯:line 300"]);
+      manager.destroy();
+    });
+
+    test("playback ticks and newly arrived lines do not send anything while waiting", async () => {
+      const shared = [lineAt(0), lineAt(300)];
+      const { videoEl, manager } = createManager(shared);
+
+      manager.start();
+      await flush();
+
+      jumpTo(manager, videoEl, 300);
+      // 跳過去之後繼續播放、AI 斷句又送來新的句子
+      manager.onTimeUpdate();
+      const arrived = lineAt(310);
+      shared.push(arrived);
+      manager.appendSubtitles([arrived]);
+      manager.repairChunkTranslations([
+        { ...lineAt(320), _translateFailed: true },
+      ]);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS - 1);
+      manager.onTimeUpdate();
+      expect(sentTexts()).toEqual(["line 0"]);
+
+      // 停下來之後一次送出這個位置的句子，包含等待期間才到的
+      jest.advanceTimersByTime(1);
+      expect(sentTexts()).toEqual(["line 0", "line 300", "line 310"]);
+      manager.destroy();
+    });
+
+    test("a request for a position the viewer left is cancelled, and the line is translated when playback returns", async () => {
+      const first = createDeferred();
+      apiTranslate.mockReturnValueOnce(first.promise);
+      const onTranslateError = jest.fn();
+      const shared = [lineAt(0), lineAt(600)];
+      const { videoEl, manager } = createManager(shared, { onTranslateError });
+
+      manager.start();
+      expect(shared[0].isTranslating).toBe(true);
+      const firstSignal = apiTranslate.mock.calls[0][0].signal;
+
+      jumpTo(manager, videoEl, 600);
+      expect(firstSignal.aborted).toBe(false);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS);
+
+      expect(firstSignal.aborted).toBe(true);
+      expect(shared[0].isTranslating).toBe(false);
+
+      // 批次佇列對排隊中被取消的句子回的是一般錯誤，不是 AbortError：一樣不算失敗
+      first.reject(new Error("No response for item at index 0"));
+      await flush();
+      expect(onTranslateError).not.toHaveBeenCalled();
+      expect(shared[0]._translateFailed).toBeUndefined();
+      expect(sentTexts()).toEqual(["line 0", "line 600"]);
+      expect(apiTranslate.mock.calls[1][0].signal.aborted).toBe(false);
+      expect(shared[1].translation).toBe("譯:line 600");
+
+      // 播放回到原來的位置：那一句重新送出並翻好
+      jumpTo(manager, videoEl, 0.5);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS);
+      await flush();
+      expect(sentTexts()).toEqual(["line 0", "line 600", "line 0"]);
+      expect(getCaptionLines()).toEqual(["line 0", "譯:line 0"]);
+      manager.destroy();
+    });
+
+    // 新舊句子排進同一批的話，新的句子會跟著舊的那一批被取消（libs/batchQueue.js 用第一筆的取消信號）
+    test("lines of the new position wait until the cancelled requests have ended", async () => {
+      const first = createDeferred();
+      apiTranslate.mockReturnValueOnce(first.promise);
+      const shared = [lineAt(0), lineAt(600)];
+      const { videoEl, manager } = createManager(shared);
+
+      manager.start();
+      jumpTo(manager, videoEl, 600);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS);
+      manager.onTimeUpdate();
+      expect(sentTexts()).toEqual(["line 0"]);
+
+      first.reject(abortError());
+      await flush();
+      expect(sentTexts()).toEqual(["line 0", "line 600"]);
+      manager.destroy();
+    });
+
+    test("it stops waiting for a cancelled request that never ends", async () => {
+      apiTranslate.mockReturnValueOnce(createDeferred().promise);
+      const shared = [lineAt(0), lineAt(600)];
+      const { videoEl, manager } = createManager(shared);
+
+      manager.start();
+      jumpTo(manager, videoEl, 600);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS + SEEK_DRAIN_MAX_MS - 1);
+      expect(sentTexts()).toEqual(["line 0"]);
+
+      jest.advanceTimersByTime(1);
+      expect(sentTexts()).toEqual(["line 0", "line 600"]);
+      manager.destroy();
+    });
+
+    test("another jump while waiting for cancelled requests sends only the final position", async () => {
+      const first = createDeferred();
+      apiTranslate.mockReturnValueOnce(first.promise);
+      const shared = [lineAt(0), lineAt(600), lineAt(900)];
+      const { videoEl, manager } = createManager(shared);
+
+      manager.start();
+      jumpTo(manager, videoEl, 600);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS);
+      // 舊請求還沒結束，使用者又跳走了
+      jumpTo(manager, videoEl, 900);
+      first.reject(abortError());
+      await flush();
+      expect(sentTexts()).toEqual(["line 0"]);
+
+      jest.advanceTimersByTime(SEEK_SETTLE_MS);
+      expect(sentTexts()).toEqual(["line 0", "line 900"]);
+      manager.destroy();
+    });
+
+    test("a short jump keeps the requests that are still needed", async () => {
+      apiTranslate.mockImplementation(() => createDeferred().promise);
+      const shared = [lineAt(0), lineAt(10), lineAt(20)];
+      const { videoEl, manager } = createManager(shared);
+
+      manager.start();
+      expect(sentTexts()).toEqual(["line 0", "line 10", "line 20"]);
+
+      // 快轉 15 秒：後面兩句還在預翻譯範圍裡，整批都不取消、也不重送
+      jumpTo(manager, videoEl, 15);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS + SEEK_DRAIN_MAX_MS);
+
+      expect(
+        apiTranslate.mock.calls.map(([params]) => params.signal.aborted)
+      ).toEqual([false, false, false]);
+      expect(shared.map((sub) => sub.isTranslating)).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      expect(apiTranslate).toHaveBeenCalledTimes(3);
+      manager.destroy();
+    });
+
+    test("a half-streamed translation of a cancelled line goes back to what it was", async () => {
+      apiTranslate.mockImplementation(({ text, onStreamChunk }) => {
+        if (text !== "line 600") onStreamChunk({ text: "只串流到一半" });
+        return createDeferred().promise;
+      });
+      const draft = {
+        ...lineAt(10),
+        translation: "斷句服務的草稿",
+        _isDraftTranslation: true,
+      };
+      const shared = [lineAt(0), draft, lineAt(600)];
+      const { videoEl, manager } = createManager(shared);
+      const updates = [];
+      manager.onSubtitleUpdate = (update) => updates.push(update);
+
+      manager.start();
+      expect(shared[0].translation).toBe("只串流到一半");
+      expect(draft.translation).toBe("只串流到一半");
+      expect(draft._isDraftTranslation).toBe(false);
+
+      jumpTo(manager, videoEl, 600);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS);
+
+      // 沒翻完的不能當成最後結果留著，否則播放回來時不會重翻
+      expect(shared[0].translation).toBe("");
+      expect(draft.translation).toBe("斷句服務的草稿");
+      expect(draft._isDraftTranslation).toBe(true);
+      // 字幕清單也跟著改回來
+      expect(updates.slice(-2)).toEqual([
+        expect.objectContaining({ start: 0, translation: "" }),
+        expect.objectContaining({
+          start: 10000,
+          translation: "斷句服務的草稿",
+        }),
+      ]);
+      manager.destroy();
+    });
+
+    test("a late answer to a cancelled request does not touch the line or its new request", async () => {
+      const first = createDeferred();
+      const second = createDeferred();
+      apiTranslate
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(createDeferred().promise)
+        .mockReturnValueOnce(second.promise);
+      const shared = [lineAt(0), lineAt(600)];
+      const { videoEl, manager } = createManager(shared);
+
+      manager.start();
+      jumpTo(manager, videoEl, 600);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS + SEEK_DRAIN_MAX_MS);
+      // 又跳回來：第一句重新送出（第三個請求），這時第一個請求才回來
+      jumpTo(manager, videoEl, 0.5);
+      jest.advanceTimersByTime(SEEK_SETTLE_MS + SEEK_DRAIN_MAX_MS);
+      expect(sentTexts()).toEqual(["line 0", "line 600", "line 0"]);
+
+      first.resolve({ trText: "過期的譯文" });
+      await flush();
+      expect(shared[0].translation).toBe("");
+      expect(shared[0].isTranslating).toBe(true);
+
+      second.resolve({ trText: "新的譯文" });
+      await flush();
+      expect(shared[0].translation).toBe("新的譯文");
+      expect(shared[0].isTranslating).toBe(false);
+      manager.destroy();
+    });
+
+    test("destroying the manager while waiting sends nothing afterwards", async () => {
+      const shared = [lineAt(0), lineAt(600)];
+      const { videoEl, manager } = createManager(shared);
+
+      manager.start();
+      await flush();
+      jumpTo(manager, videoEl, 600);
+      manager.destroy();
+      jest.advanceTimersByTime(SEEK_SETTLE_MS + SEEK_DRAIN_MAX_MS);
+
+      expect(sentTexts()).toEqual(["line 0"]);
+    });
+
+    test("a seek that never finishes still sends the target position once the viewer stops", () => {
+      apiTranslate.mockImplementation(() => createDeferred().promise);
+      const shared = [lineAt(600)];
+      const { videoEl, manager } = createManager(shared);
+
+      manager.start();
+      expect(sentTexts()).toEqual([]);
+
+      // 只有 seeking、還在緩衝沒有 seeked
+      videoEl.currentTime = 600;
+      manager.onSeeking();
+      jest.advanceTimersByTime(SEEK_SETTLE_MS);
+
+      expect(sentTexts()).toEqual(["line 600"]);
+      manager.destroy();
+    });
+  });
+
+  // AI 斷句還沒處理到播放位置時，provider 會給內建斷句的原文先頂著（setting.getProvisionalCue）
+  describe("provisional cues", () => {
+    const realCue = {
+      start: 0,
+      end: 1000,
+      text: "real cue",
+      translation: "正式字幕",
+    };
+    const provisionalA = {
+      start: 60000,
+      end: 62000,
+      text: "not processed yet",
+    };
+    const provisionalB = { start: 62000, end: 64000, text: "still waiting" };
+    const provisionalAt = (timeMs) =>
+      [provisionalA, provisionalB].find(
+        (cue) => timeMs >= cue.start && timeMs < cue.end
+      ) || null;
+
+    function getPaperDisplay() {
+      return document.querySelector(".kiss-caption-paper").style.display;
+    }
+
+    test("shows the provisional original where no real cue exists, and never translates it", () => {
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...realCue }],
+        setting: { ...setting, getProvisionalCue: jest.fn(provisionalAt) },
+      });
+
+      manager.start();
+      expect(getCaptionLines()).toEqual(["real cue", "正式字幕"]);
+
+      videoEl.currentTime = 60.5;
+      manager.onTimeUpdate();
+
+      expect(getPaperDisplay()).toBe("block");
+      expect(getCaptionLines()).toEqual(["not processed yet", "..."]);
+      expect(apiTranslate).not.toHaveBeenCalled();
+      expect(provisionalA).toEqual({
+        start: 60000,
+        end: 62000,
+        text: "not processed yet",
+      });
+      manager.destroy();
+    });
+
+    test("moves on to the next provisional cue and hides the box in a gap", () => {
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...realCue }],
+        setting: { ...setting, getProvisionalCue: provisionalAt },
+      });
+
+      manager.start();
+      videoEl.currentTime = 60.5;
+      manager.onTimeUpdate();
+      expect(getCaptionLines()).toEqual(["not processed yet", "..."]);
+
+      // 索引一直是 -1，也要換成下一句
+      videoEl.currentTime = 62.5;
+      manager.onTimeUpdate();
+      expect(getCaptionLines()).toEqual(["still waiting", "..."]);
+
+      videoEl.currentTime = 70;
+      manager.onTimeUpdate();
+      expect(getPaperDisplay()).toBe("none");
+      manager.destroy();
+    });
+
+    test("does not rewrite the caption while the same provisional cue stays on screen", () => {
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...realCue }],
+        setting: { ...setting, getProvisionalCue: provisionalAt },
+      });
+
+      manager.start();
+      videoEl.currentTime = 60.5;
+      manager.onTimeUpdate();
+      const node = document.querySelector(".kiss-caption-window p");
+
+      videoEl.currentTime = 61;
+      manager.onTimeUpdate();
+
+      expect(document.querySelector(".kiss-caption-window p")).toBe(node);
+      manager.destroy();
+    });
+
+    test("translation-only mode shows the provisional original dimmed", () => {
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...realCue }],
+        setting: {
+          ...setting,
+          isBilingual: false,
+          getProvisionalCue: provisionalAt,
+        },
+      });
+
+      manager.start();
+      videoEl.currentTime = 60.5;
+      manager.onTimeUpdate();
+
+      expect(getCaptionLines()).toEqual(["not processed yet"]);
+      expect(
+        document.querySelector(".kiss-caption-window p").style.opacity
+      ).toBe("0.6");
+      manager.destroy();
+    });
+
+    test("a real cue arriving for that time replaces the provisional one", async () => {
+      apiTranslate.mockResolvedValue({ trText: "處理好了" });
+      const videoEl = createVideoElement();
+      const shared = [{ ...realCue }];
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: shared,
+        // provider 的規則：這段時間有正式字幕就不再給暫時的原文
+        setting: {
+          ...setting,
+          getProvisionalCue: (timeMs) =>
+            shared.some((cue) => timeMs >= cue.start && timeMs <= cue.end)
+              ? null
+              : provisionalAt(timeMs),
+        },
+      });
+
+      manager.start();
+      videoEl.currentTime = 60.5;
+      manager.onTimeUpdate();
+      expect(getCaptionLines()).toEqual(["not processed yet", "..."]);
+
+      const arrived = { start: 60000, end: 63000, text: "processed now" };
+      shared.push(arrived);
+      manager.appendSubtitles([arrived]);
+      expect(getCaptionLines()).toEqual(["processed now", "..."]);
+      expect(apiTranslate).toHaveBeenCalledTimes(1);
+      expect(apiTranslate.mock.calls[0][0].text).toBe("processed now");
+
+      await flush();
+      expect(getCaptionLines()).toEqual(["processed now", "處理好了"]);
+      manager.destroy();
+    });
+
+    test("an ad still hides the box while a provisional cue is due", () => {
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...realCue }],
+        setting: { ...setting, getProvisionalCue: provisionalAt },
+      });
+
+      manager.start();
+      videoEl.currentTime = 60.5;
+      manager.onTimeUpdate();
+      expect(getPaperDisplay()).toBe("block");
+
+      manager.setIsAdPlaying(true);
+      expect(getPaperDisplay()).toBe("none");
+      manager.destroy();
+    });
+
+    test("without a provider callback nothing is shown between cues", () => {
+      const videoEl = createVideoElement();
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...realCue }],
+        setting,
+      });
+
+      manager.start();
+      videoEl.currentTime = 60.5;
+      manager.onTimeUpdate();
+
+      expect(getPaperDisplay()).toBe("none");
+      manager.destroy();
+    });
   });
 });

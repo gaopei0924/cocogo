@@ -4,13 +4,86 @@ import { decodeHTMLEntities } from "../libs/html.js";
 import { apiTranslate } from "../apis/index.js";
 import { resolveApiPromptSettings } from "../config/prompt.js";
 import { isKeyFallbackEnabled } from "../config/setting.js";
+import { API_SPE_TYPES } from "../config/api.js";
+import { newI18n } from "../config/i18n.js";
 import { trustedTypesHelper } from "../libs/trustedTypes.js";
+import { DEFAULT_UI_LANG } from "../libs/uiLanguage.js";
+import {
+  MISSING_API_KEY_ERROR,
+  MODEL_UNAVAILABLE_ERROR,
+  isQuotaExhausted,
+  parseHttpError,
+  shouldSkipStreamFallback,
+} from "../libs/httpError.js";
+import { isContextInvalidatedError } from "../libs/extContext.js";
+import { canRetryServiceError } from "../libs/serviceRetry.js";
+import { isQueueDestroyedError } from "../libs/batchQueue.js";
 import { isSubtitleModeEnabled } from "./modes.js";
+import {
+  findLineSeekTarget,
+  listenLineShortcuts,
+  readLineShortcuts,
+} from "./subtitleShortcuts.js";
 import {
   addWordHoverStyles,
   WordTooltipController,
   wrapWordsWithSpans,
 } from "./wordHover.js";
+
+// 一句字幕翻譯失敗後，字幕管理器最多再自己重送幾次。請求池已經在幾秒內重試過連線錯誤與限流，
+// 這裡只是隔一個節流週期（throttleTrans）再給一次機會，失敗的句子才不會整部影片都不再翻。
+// 重送也一樣的失敗不給這次機會（見 #isPointlessToResend）：AI 服務逾時（服務商可能已經在產生、照樣計費）、
+// 請求本身有問題（400、404、422 這類）
+const MAX_LINE_RETRIES = 1;
+// AI 服務的閘道逾時：服務商前面的代理先放棄，模型多半還在跑、照樣計費（同 libs/pool.js）
+const GATEWAY_TIMEOUT_STATUSES = new Set([504, 524]);
+// 連續這麼多句失敗（還沒到整個停止送出的程度）就先不送新的句子，
+// 等下一個節流週期、拖曳進度，或還在路上的句子有一句成功後再試
+const MAX_CONSECUTIVE_FAILURES = 5;
+
+// 節流計時器可能比預定時間早或晚幾毫秒觸發，判斷「隔了一個節流週期」時留的餘裕上限
+const RETRY_TIMER_SLACK_MS = 1000;
+// 一定是金鑰或帳戶的問題、跟送出的是哪一句無關的狀態碼：金鑰不正確（401）、需要付款（402）
+const ACCOUNT_ERROR_STATUSES = new Set([401, 402]);
+// 在時間軸上跳轉後，停在同一個位置這麼久才送出翻譯（與 AI 斷句）。找片段時連點好幾個位置，
+// 只停一下的位置就不會各花一次費用；畫面上的字幕照樣馬上換
+const SEEK_SETTLE_MS = 500;
+// 取消舊位置的請求後，最多等這麼久讓它們結束，再送新位置的句子（見 #abortAbandonedTranslations）
+const SEEK_DRAIN_MAX_MS = 1500;
+// 字幕框預設離播放器底部的距離，佔播放器高度的比例
+const DEFAULT_CAPTION_BOTTOM_RATIO = 0.05;
+
+// 存下來的字幕位置可能是壞的（別的版本寫的、手動改過）：不是 0～1 的數字就不用
+const isValidBottomRatio = (ratio) =>
+  typeof ratio === "number" && ratio >= 0 && ratio <= 1;
+
+/**
+ * 不管哪一句、哪一把金鑰，再送都不會成功的錯誤：沒填金鑰、模型已停用，
+ * 或擴充功能更新後這個分頁要重新整理。第一次遇到就停止送出。
+ * 錯誤從背景轉送過來只剩 message，所以靠 name 與 message 判讀，不用 instanceof。
+ *
+ * @param {*} error 翻譯流程丟出的錯誤
+ * @returns {boolean}
+ */
+const isHardStopError = (error) =>
+  error?.name === MISSING_API_KEY_ERROR ||
+  error?.name === MODEL_UNAVAILABLE_ERROR ||
+  isContextInvalidatedError(error);
+
+/**
+ * 這個服務填了幾把輪流使用的金鑰。拆法跟請求層的輪替（apis/trans.js 的 keyPick）一致：
+ * 只有支援多把金鑰的服務才拆，用逗號或換行分隔。
+ *
+ * @param {object} apiSetting 翻譯服務設定
+ * @returns {number} 至少是 1
+ */
+const countApiKeys = (apiSetting) => {
+  if (!API_SPE_TYPES.mulkeys.has(apiSetting?.apiType)) return 1;
+  const keys = String(apiSetting?.key || "")
+    .split(/\n|,/)
+    .filter((key) => key.trim());
+  return Math.max(1, keys.length);
+};
 
 /**
  * @class BilingualSubtitleManager
@@ -23,17 +96,39 @@ export class BilingualSubtitleManager {
   #captionWindowEl = null; // 悬浮字幕窗口的内部 DOM 引用
   #paperEl = null; // 悬浮字幕外层背景画布 DOM 引用
   #currentSubtitleIndex = -1; // 当前正在显示的字幕在数组中的索引，-1 代表无字幕显示
+  #currentProvisionalCue = null; // 這個時間點沒有正式字幕時，暫時顯示的內建斷句原文（AI 斷句還沒處理到這裡）
   #setting = {}; // 全局设置项副本
+  #i18n = () => ""; // 字幕上的說明文字（翻譯失敗）跟著介面語言
   #isAdPlaying = false; // 当前视频是否正在播放 YouTube 广告
   #throttledTriggerTranslations; // 预翻译请求防抖节流函数
   #wordTooltipController = null; // 划词查义气泡弹窗控制器
   #seekSyncRafId = null; // 控制进度 seek 完毕后强制同步的 requestAnimationFrame ID
   #translationSessionId = 0; // 当前翻译会话版本 ID，用于防竞态过滤过期异步请求
   #abortController = null; // 用于在实例销毁时中止所有尚未返回的网络请求
+  // 這個管理器送出、還沒回來的句子 → 送出前的狀態 { translation, isDraft }；
+  // 銷毀或跳到別處取消時要把 isTranslating 清掉，串流到一半的譯文也靠它還原
+  #inFlightSubtitles = new Map();
+  #seekSettleTimer = null; // 跳轉後等使用者停下來的計時器；等待期間不送翻譯
+  #drainingEntries = new Set(); // 跳到別處時取消、還沒真正結束的請求（#inFlightSubtitles 裡的那筆紀錄）
+  #drainTimer = null; // 等被取消的請求結束的上限計時器
+  #failStates = new WeakMap(); // 每一句的失敗紀錄 { count, at }（at 是送出的時間）；只記在這個管理器，重開字幕就重新計算
+  #retryDelayMs = 30000; // 失敗的句子從送出起至少隔這麼久才重送（跟著 throttleTrans）
+  #consecutiveFailures = 0; // 連續失敗的句數，任何一句成功就歸零
+  #translationPaused = false; // 連續失敗太多，暫時不送新的句子
+  #keyErrorStreak = 0; // 連續幾句（各自第一次送出）遇到金鑰、額度這類錯誤，任何一句成功就歸零
+  #translationBlocked = false; // 金鑰、額度這類錯誤：這個管理器不再送出任何句子
   #wasPlayingBeforeHover = false; // 记录鼠标 hover 单词前视频是否原本处于播放状态，用于离开时恢复播放
   #hoverTarget = null;
   #playerControlBarObserver = null; // 监听播放器底部控制条显隐突变的 MutationObserver
   #syncPaperBottomAfterDrag = null; // 拖拽结束后按当前控制条状态修正字幕位置
+  // 字幕框離播放器底部的距離佔播放器高度的比例：記比例不記像素，全螢幕、劇院模式切換後才會留在同樣的相對位置
+  #captionBottomRatio = DEFAULT_CAPTION_BOTTOM_RATIO;
+  #hasDraggedCaption = false; // 使用者在這個管理器拖過字幕框：之後才讀到的儲存位置不再套用
+  #applyCaptionBottomRatio = null; // 照比例重算字幕框位置（播放器大小改變、晚到的儲存位置）
+  #clampPaperBottom = null; // 字幕框重新出現時，確認它沒有超出播放器
+  #recheckPaperBottomOnShow = false; // 上次算位置時字幕框藏著、量不到高度
+  #playerResizeObserver = null; // 播放器大小改變（全螢幕、劇院模式、視窗縮放）時重算字幕位置
+  #stopLineShortcuts = null; // 停止監聽句子快速鍵（上一句、重聽這一句、下一句）
 
   /**
    * @param {object} options
@@ -46,6 +141,11 @@ export class BilingualSubtitleManager {
     this.#videoEl = videoEl;
     this.#formattedSubtitles = formattedSubtitles;
     this.#abortController = new AbortController();
+    this.#i18n = newI18n(setting.uiLang || DEFAULT_UI_LANG);
+    this.#retryDelayMs = (setting.throttleTrans ?? 30) * 1000;
+    if (isValidBottomRatio(setting.captionBottomRatio)) {
+      this.#captionBottomRatio = setting.captionBottomRatio;
+    }
 
     // 绑定事件上下文，确保回调中 this 指向本管理实例
     this.onTimeUpdate = this.onTimeUpdate.bind(this);
@@ -53,10 +153,12 @@ export class BilingualSubtitleManager {
     this.onSeek = this.onSeek.bind(this);
 
     // 对预翻译机制进行节流控制，以 (setting.throttleTrans 缺省 30秒) 为步长触发，防止频繁向服务端发送翻译请求
-    this.#throttledTriggerTranslations = throttle(
-      this.#triggerTranslations.bind(this),
-      (setting.throttleTrans ?? 30) * 1000
-    );
+    this.#throttledTriggerTranslations = throttle((currentTimeMs) => {
+      // 節流週期到了（拖曳進度後會重新計時）：連續失敗造成的暫停到此為止，再試一次
+      this.#translationPaused = false;
+      this.#consecutiveFailures = 0;
+      this.#triggerTranslations(currentTimeMs);
+    }, this.#retryDelayMs);
 
     // 如果启用了悬浮背词/查词翻译功能，将所需 CSS 样式表写入 head
     if (this.#isHoverLookupEnabled()) {
@@ -64,6 +166,7 @@ export class BilingualSubtitleManager {
       this.#wordTooltipController = new WordTooltipController({
         getVideoContainer: () => this.#videoEl.parentElement?.parentElement,
         getTimestamp: () => this.#getCurrentSubtitleStartTime(),
+        uiLang: setting.uiLang || DEFAULT_UI_LANG,
       });
     }
   }
@@ -92,6 +195,11 @@ export class BilingualSubtitleManager {
     logger.info("Bilingual Subtitle Manager: Starting...");
     this.#createCaptionWindow(); // 1. 创建悬浮字幕 DOM 树并挂载到网页
     this.#attachEventListeners(); // 2. 绑定视频播放事件
+    // 句子快速鍵只在雙語字幕顯示時有用；沒設定時不會加任何按鍵監聽
+    this.#stopLineShortcuts = listenLineShortcuts(
+      readLineShortcuts(this.#setting),
+      (action) => this.#handleLineShortcut(action)
+    );
     this.onTimeUpdate(); // 3. 触发一次初始化同步渲染
   }
 
@@ -103,8 +211,23 @@ export class BilingualSubtitleManager {
     this.#translationSessionId += 1; // 递增会话 ID，使当前在途的异步请求回调全部失效
     this.#abortController?.abort(); // 中止未返回的底层请求
     this.#abortController = null;
+    // 字幕物件由 provider 保留，會交給下一個管理器（關掉再打開 CC、切換「顯示原字幕」）。
+    // 中止的請求要等一下才會結束，這裡先把還在翻的句子標回「沒在翻」，下一個管理器才會馬上重翻，
+    // 不會永遠停在「...」
+    this.#inFlightSubtitles.forEach((_, subtitle) => {
+      subtitle.isTranslating = false;
+    });
+    this.#inFlightSubtitles.clear();
+    clearTimeout(this.#seekSettleTimer);
+    this.#seekSettleTimer = null;
+    clearTimeout(this.#drainTimer);
+    this.#drainTimer = null;
+    this.#drainingEntries.clear();
     this.onSubtitleUpdate = null;
     this.#removeEventListeners(); // 解绑视频播放监听
+    // 每部影片、每次重開字幕都會建新的管理器：舊的不拿掉的話，按一下會跳好幾次
+    this.#stopLineShortcuts?.();
+    this.#stopLineShortcuts = null;
     this.#throttledTriggerTranslations?.cancel(); // 取消节流触发器
     if (this.#seekSyncRafId !== null) {
       cancelAnimationFrame(this.#seekSyncRafId);
@@ -115,8 +238,13 @@ export class BilingualSubtitleManager {
     // 释放 MutationObserver 监听器
     this.#playerControlBarObserver?.disconnect();
     this.#playerControlBarObserver = null;
+    this.#playerResizeObserver?.disconnect();
+    this.#playerResizeObserver = null;
     this.#syncPaperBottomAfterDrag = null;
+    this.#applyCaptionBottomRatio = null;
+    this.#clampPaperBottom = null;
     this.#formattedSubtitles = [];
+    this.#currentProvisionalCue = null;
     this.#wordTooltipController?.destroy();
     this.#wordTooltipController = null;
   }
@@ -127,25 +255,49 @@ export class BilingualSubtitleManager {
    */
   setIsAdPlaying(isPlaying) {
     this.#isAdPlaying = isPlaying;
-    this.onTimeUpdate();
+    // 強制重畫：廣告開始時畫面上的那一句（或暫時顯示的原文）可能沒換，不重畫就不會藏起來
+    this.#syncToCurrentTime({ forceRender: true });
+  }
+
+  /**
+   * 套用晚一步才讀到的儲存位置（provider 讀儲存空間是非同步的，管理器可能已經先用預設位置建好了）。
+   * 使用者已經在這個管理器拖過字幕框的話不動，以他剛拖的位置為準。
+   *
+   * @param {number} ratio 字幕框離播放器底部的距離佔播放器高度的比例（0～1）。
+   */
+  setCaptionBottomRatio(ratio) {
+    if (this.#hasDraggedCaption || !isValidBottomRatio(ratio)) return;
+    this.#captionBottomRatio = ratio;
+    this.#applyCaptionBottomRatio?.();
   }
 
   /**
    * 监听 YouTube 原生控制栏的显示状态突变。
    * 字幕贴近底部时，控制条弹出需要临时上浮，控制条隐退后回到用户确认的基础位置。
+   * 基礎位置照比例（#captionBottomRatio）乘上播放器高度算出來，播放器大小改變時重算。
    */
   #observePlayerControlBar() {
     const player = this.#videoEl.closest(".html5-video-player");
-    if (!player) return;
-    const controlBar = player.querySelector(".ytp-left-controls");
-    if (!controlBar) return;
-    const controlBarHeight = parseFloat(getComputedStyle(controlBar).height);
+    // 找不到播放器外框時用字幕自己的容器量高度，字幕框一樣要有位置
+    const sizeEl = player || this.#paperEl.parentElement;
+    if (!sizeEl) return;
 
-    let baseBottomWhenControlsHidden = player.clientHeight * 0.05;
+    // 控制列可能還沒出現，也會跟著播放器大小變高變矮，所以每次重算時再量
+    const readControlBarHeight = () => {
+      const controlBar = player?.querySelector(".ytp-left-controls");
+      return controlBar
+        ? parseFloat(getComputedStyle(controlBar).height) || 0
+        : 0;
+    };
+    let controlBarHeight = readControlBarHeight();
+
+    let baseBottomWhenControlsHidden = 0;
     let lastControlBarHiddenState = null;
 
     const syncPaperElBottom = ({ force = false } = {}) => {
-      const isHidden = player.classList.contains("ytp-autohide");
+      const isHidden = player
+        ? player.classList.contains("ytp-autohide")
+        : true;
       if (!force && isHidden === lastControlBarHiddenState) return;
       lastControlBarHiddenState = isHidden;
 
@@ -159,17 +311,66 @@ export class BilingualSubtitleManager {
       this.#paperEl.style.bottom = `${bottom}px`;
     };
 
-    this.#syncPaperBottomAfterDrag = () => {
+    // 基礎位置不能讓字幕框超出播放器（在大畫面拖到很上面，縮小後字幕框相對變高）。
+    // 兩句字幕之間字幕框是藏起來的，量到的高度是 0，等它出現時再確認一次
+    const clampBaseBottom = () => {
+      const paperHeight = this.#paperEl.offsetHeight;
+      this.#recheckPaperBottomOnShow = paperHeight === 0;
+      const maxBottom = Math.max(0, sizeEl.clientHeight - paperHeight);
+      baseBottomWhenControlsHidden = Math.min(
+        Math.max(0, baseBottomWhenControlsHidden),
+        maxBottom
+      );
+    };
+
+    this.#applyCaptionBottomRatio = () => {
       baseBottomWhenControlsHidden =
-        parseFloat(this.#paperEl.style.bottom) || 0;
+        sizeEl.clientHeight * this.#captionBottomRatio;
+      clampBaseBottom();
+      controlBarHeight = readControlBarHeight();
       syncPaperElBottom({ force: true });
     };
 
-    syncPaperElBottom({ force: true });
+    this.#clampPaperBottom = () => {
+      clampBaseBottom();
+      syncPaperElBottom({ force: true });
+    };
 
-    const observer = new MutationObserver(() => syncPaperElBottom());
-    observer.observe(player, { attributes: true, attributeFilter: ["class"] });
-    this.#playerControlBarObserver = observer;
+    this.#syncPaperBottomAfterDrag = () => {
+      baseBottomWhenControlsHidden =
+        parseFloat(this.#paperEl.style.bottom) || 0;
+      // 拖曳時已經限制在播放器範圍內，這裡直接換算成比例交給 provider 記住
+      this.#hasDraggedCaption = true;
+      this.#recheckPaperBottomOnShow = false;
+      const height = sizeEl.clientHeight;
+      if (height > 0) {
+        this.#captionBottomRatio = Math.min(
+          1,
+          baseBottomWhenControlsHidden / height
+        );
+        this.#setting.onCaptionPositionChange?.(this.#captionBottomRatio);
+      }
+      syncPaperElBottom({ force: true });
+    };
+
+    this.#applyCaptionBottomRatio();
+
+    if (player) {
+      const observer = new MutationObserver(() => syncPaperElBottom());
+      observer.observe(player, {
+        attributes: true,
+        attributeFilter: ["class"],
+      });
+      this.#playerControlBarObserver = observer;
+    }
+
+    // 全螢幕、劇院模式、視窗縮放都會改變播放器高度：照比例重算，字幕才不會留在畫面外
+    if (typeof ResizeObserver !== "undefined") {
+      this.#playerResizeObserver = new ResizeObserver(() =>
+        this.#applyCaptionBottomRatio?.()
+      );
+      this.#playerResizeObserver.observe(sizeEl);
+    }
   }
 
   /**
@@ -392,6 +593,47 @@ export class BilingualSubtitleManager {
   }
 
   /**
+   * 句子快速鍵：跳到上一句、這一句的開頭或下一句。播放或暫停的狀態不變，跟 YouTube 自己的快轉鍵一樣。
+   * 廣告播放中、還沒有字幕時不處理，按鍵照常交給 YouTube。
+   * 跳過去之後由 seeking／seeked 重畫字幕與安排翻譯，這裡不用另外處理。
+   *
+   * @param {string} action 快速鍵動作（subtitleShortcuts.js 的 LINE_SHORTCUT_*）
+   * @returns {boolean} 這個按鍵是不是由字幕處理了
+   */
+  #handleLineShortcut(action) {
+    const videoEl = this.#videoEl;
+    if (!videoEl || !this.#formattedSubtitles.length) return false;
+    // 廣告和影片共用同一個 video 節點：廣告播放時跳轉會跳到廣告裡
+    if (
+      this.#isAdPlaying ||
+      videoEl.closest(".html5-video-player")?.classList.contains("ad-showing")
+    ) {
+      return false;
+    }
+
+    const currentMs = videoEl.currentTime * 1000;
+    const targetMs = findLineSeekTarget(
+      this.#formattedSubtitles,
+      currentMs,
+      action
+    );
+    // 沒有可以跳的句子（例如最後一句按「下一句」）：什麼都不做，但這個鍵還是字幕的，不交給 YouTube
+    if (targetMs === null) return true;
+    // 中間夾著 AI 斷句還沒處理的地方：那裡的句子還不在陣列裡，跳過去會一口氣跳好幾分鐘。
+    // 一樣不跳、也不交給 YouTube，等處理好再按就能一句一句走
+    if (
+      this.#setting.isLineSpanReady?.(
+        Math.min(currentMs, targetMs),
+        Math.max(currentMs, targetMs)
+      ) === false
+    ) {
+      return true;
+    }
+    videoEl.currentTime = targetMs / 1000;
+    return true;
+  }
+
+  /**
    * 视频播放进度时间点前进回调，促使更新字幕与预翻译抓取
    */
   onTimeUpdate() {
@@ -405,6 +647,7 @@ export class BilingualSubtitleManager {
     this.#throttledTriggerTranslations.cancel(); // 暂停预翻译，防止产生大量断续的无效预翻译网络请求
     // 强制高亮展示对应处的字幕，且不在此触发翻译
     this.#syncToCurrentTime({ forceRender: true, triggerTranslations: false });
+    this.#scheduleSeekSettle();
   }
 
   /**
@@ -412,8 +655,97 @@ export class BilingualSubtitleManager {
    */
   onSeek() {
     this.#throttledTriggerTranslations.cancel();
-    this.#syncToCurrentTime({ forceRender: true });
+    // 畫面馬上換成新位置的那一句；翻譯等使用者停下來（#scheduleSeekSettle）再送，
+    // 連續點好幾個位置時，只停一下的位置就不會各送一次 90 秒的字幕
+    this.#syncToCurrentTime({ forceRender: true, triggerTranslations: false });
     this.#scheduleSeekSettledSync(); // 调度下一帧做一次确认位置同步
+    this.#scheduleSeekSettle();
+  }
+
+  // 跳轉後還在等使用者停下來，或還在等舊位置被取消的請求結束：這段時間不送翻譯、不回報播放窗口
+  #isSeekSettling() {
+    return this.#seekSettleTimer !== null || this.#drainingEntries.size > 0;
+  }
+
+  // 每次跳轉都重新計時，停在同一個位置 SEEK_SETTLE_MS 之後才送出那個位置的翻譯
+  #scheduleSeekSettle() {
+    clearTimeout(this.#seekSettleTimer);
+    this.#seekSettleTimer = setTimeout(() => {
+      this.#seekSettleTimer = null;
+      this.#onSeekSettled();
+    }, SEEK_SETTLE_MS);
+  }
+
+  /**
+   * 使用者停在新的位置了：先取消舊位置已經用不到的請求，再送出這個位置的翻譯。
+   */
+  #onSeekSettled() {
+    this.#abortAbandonedTranslations(this.#videoEl.currentTime * 1000);
+
+    if (this.#drainingEntries.size > 0) {
+      // 等被取消的請求結束（最後一筆結束時會呼叫 #finishSeekDrain），等太久就不等了
+      if (this.#drainTimer === null) {
+        this.#drainTimer = setTimeout(
+          () => this.#finishSeekDrain(),
+          SEEK_DRAIN_MAX_MS
+        );
+      }
+      return;
+    }
+
+    this.#triggerAfterSeek();
+  }
+
+  /**
+   * 還在路上的句子如果全部都不在新位置的預翻譯範圍裡，就整批取消，
+   * 還在排隊的不會送出，串流中的也停止。只要有一句還用得到就不動：
+   * 小幅度的快轉、倒退不會把馬上要看的句子取消掉再送一次。
+   *
+   * 取消後要等這些請求真的結束才送新位置的句子：批次佇列（libs/batchQueue.js）
+   * 是用每一批第一筆的取消信號送出整批，新舊句子排進同一批的話，新的句子會跟著被取消。
+   *
+   * @param {number} currentTimeMs 播放器目前時間，單位毫秒。
+   */
+  #abortAbandonedTranslations(currentTimeMs) {
+    if (this.#inFlightSubtitles.size === 0) return;
+
+    const endTimeMs = currentTimeMs + (this.#setting.preTrans ?? 90) * 1000;
+    for (const subtitle of this.#inFlightSubtitles.keys()) {
+      if (subtitle.end >= currentTimeMs && subtitle.start <= endTimeMs) return;
+    }
+
+    // 換一個會話與取消控制器：舊請求之後不管成功、失敗還是被中止，回來時都不再處理
+    this.#translationSessionId += 1;
+    this.#abortController?.abort();
+    this.#abortController = new AbortController();
+
+    this.#inFlightSubtitles.forEach((entry, subtitle) => {
+      subtitle.isTranslating = false;
+      // 串流到一半的譯文不完整：回到送出前的樣子，播放回到這裡時整句重翻
+      if (subtitle.translation !== entry.translation) {
+        subtitle.translation = entry.translation;
+        subtitle._isDraftTranslation = entry.isDraft;
+        this.#publishSubtitle(subtitle);
+      }
+      this.#drainingEntries.add(entry);
+    });
+    this.#inFlightSubtitles.clear();
+  }
+
+  // 被取消的請求都結束了（或等太久）：送出目前位置的翻譯
+  #finishSeekDrain() {
+    clearTimeout(this.#drainTimer);
+    this.#drainTimer = null;
+    this.#drainingEntries.clear();
+    // 這期間又跳了一次：等那一次停下來再送
+    if (this.#seekSettleTimer !== null) return;
+    this.#triggerAfterSeek();
+  }
+
+  // 跳轉後第一次送出翻譯：節流重新計時（馬上放行一次），連續失敗造成的暫停也到此為止
+  #triggerAfterSeek() {
+    this.#throttledTriggerTranslations.cancel();
+    this.#syncToCurrentTime();
   }
 
   // 通过两轮 requestAnimationFrame 确认视频底层解码已经落定，执行再次字幕位置校正，防止偶发性的字幕延迟错位
@@ -440,17 +772,30 @@ export class BilingualSubtitleManager {
   } = {}) {
     const currentTimeMs = this.#videoEl.currentTime * 1000;
     const subtitleIndex = this.#findSubtitleIndexForTime(currentTimeMs);
+    // 這個時間點沒有正式字幕：AI 斷句還沒處理到這裡時，provider 會給一句內建斷句的原文先頂著。
+    // 它不在字幕陣列裡，索引一直是 -1，所以要另外比對是不是換了一句
+    const provisionalCue =
+      subtitleIndex === -1
+        ? this.#setting.getProvisionalCue?.(currentTimeMs) || null
+        : null;
 
     // 如果强制重绘，或者是当前计算出的字幕索引与窗口上展示的字幕行不匹配，执行重画 DOM
-    if (forceRender || subtitleIndex !== this.#currentSubtitleIndex) {
+    if (
+      forceRender ||
+      subtitleIndex !== this.#currentSubtitleIndex ||
+      provisionalCue !== this.#currentProvisionalCue
+    ) {
       this.#currentSubtitleIndex = subtitleIndex;
+      this.#currentProvisionalCue = provisionalCue;
       this.#updateCaptionDisplay(
-        subtitleIndex !== -1 ? this.#formattedSubtitles[subtitleIndex] : null
+        subtitleIndex !== -1
+          ? this.#formattedSubtitles[subtitleIndex]
+          : provisionalCue
       );
     }
 
-    // 触发预翻译加载
-    if (triggerTranslations) {
+    // 触发预翻译加载（跳轉後還在等使用者停下來時先不送，停下來後會補送一次）
+    if (triggerTranslations && !this.#isSeekSettling()) {
       // 将播放前瞻窗口同步给上层 provider，用于按需触发后续 AI 断句 chunk。
       // 这里跟随预翻译触发路径，避免 seeking 过程中产生无效的 AI 断句请求。
       this.#setting.onSubtitleTimeWindow?.({
@@ -515,6 +860,16 @@ export class BilingualSubtitleManager {
     }
 
     if (subtitle) {
+      const { isBilingual, blurTranslation } = this.#setting;
+      const hasTranslation = Boolean(subtitle.translation);
+      // 這一句翻譯失敗，或金鑰、額度這類錯誤後不再送出：譯文那一行改顯示說明。
+      // 說明只畫在畫面上，不寫進 subtitle.translation（清單與重翻的判斷都讀那個欄位）
+      const isFailed = this.#isFailedLine(subtitle);
+      // 只看譯文、譯文還沒回來：先放淡色的原文，不要只有「...」。
+      // 模糊譯文是練聽力用的，維持「...」
+      const showOriginAsPending =
+        !hasTranslation && !isFailed && !isBilingual && !blurTranslation;
+
       // 1. 创建字幕原文 (text) 显示节点
       const p1 = document.createElement("p");
       p1.style.cssText = this.#setting.originStyle;
@@ -522,21 +877,29 @@ export class BilingualSubtitleManager {
 
       const isHoverLookupEnabled = this.#isHoverLookupEnabled();
 
-      if (isHoverLookupEnabled) {
-        // 如果开启划词查词，用 span 标记每个单词
-        p1.innerHTML = trustedTypesHelper.createHTML(
-          wrapWordsWithSpans(subtitle.text)
-        );
-      } else {
-        // 没有查词需要时，只做常规安全截断后展示 text 文本内容
-        p1.textContent = truncateWords(subtitle.text);
-      }
+      // 原文：开启划词查词时用 span 标记每个单词，否则只做常规安全截断后展示
+      const fillOriginText = (el) => {
+        if (isHoverLookupEnabled) {
+          el.innerHTML = trustedTypesHelper.createHTML(
+            wrapWordsWithSpans(subtitle.text)
+          );
+        } else {
+          el.textContent = truncateWords(subtitle.text);
+        }
+      };
+      fillOriginText(p1);
 
       // 2. 创建字幕译文 (translation) 显示节点
       const p2 = document.createElement("p");
       p2.style.cssText = this.#setting.translationStyle;
       p2.style.margin = "0";
-      if (isHoverLookupEnabled) {
+      if (isFailed) {
+        p2.textContent = this.#i18n("subtitle_translate_failed");
+        p2.style.opacity = "0.6";
+      } else if (showOriginAsPending) {
+        fillOriginText(p2);
+        p2.style.opacity = "0.6";
+      } else if (isHoverLookupEnabled) {
         p2.innerHTML = trustedTypesHelper.createHTML(
           wrapWordsWithSpans(subtitle.translation || "...")
         );
@@ -544,8 +907,9 @@ export class BilingualSubtitleManager {
         p2.textContent = truncateWords(subtitle.translation) || "...";
       }
 
-      // 3. 根据用户设置，决定显示双语对照还是仅显示翻译
-      if (this.#setting.isBilingual) {
+      // 3. 根据用户设置，决定显示双语对照还是仅显示翻译。
+      //    翻譯失敗時就算只看譯文也把原文放出來，畫面上才有字可讀（模糊譯文模式除外）
+      if (isBilingual || (isFailed && !blurTranslation)) {
         const children =
           this.#setting.displayOrder === "translation-first"
             ? [p2, p1]
@@ -555,8 +919,8 @@ export class BilingualSubtitleManager {
         this.#captionWindowEl.replaceChildren(p2);
       }
 
-      // 4. 背词背句模式（模糊译文，鼠标悬停时才显现翻译）
-      if (this.#setting.blurTranslation) {
+      // 4. 背词背句模式（模糊译文，鼠标悬停时才显现翻译）；失敗說明沒有要藏的內容，不模糊
+      if (blurTranslation && !isFailed) {
         const blurValue = "blur(6px)";
         p2.style.setProperty("filter", blurValue);
         p2.addEventListener("pointerenter", () => {
@@ -573,6 +937,10 @@ export class BilingualSubtitleManager {
       }
 
       this.#paperEl.style.display = "block";
+      // 上次算位置時字幕框藏著、量不到高度：出現後補確認一次
+      if (this.#recheckPaperBottomOnShow) {
+        this.#clampPaperBottom?.();
+      }
     } else {
       this.#paperEl.style.display = "none";
     }
@@ -584,6 +952,9 @@ export class BilingualSubtitleManager {
    * @param {number} currentTimeMs - 当前视频播放毫秒
    */
   #triggerTranslations(currentTimeMs) {
+    // 金鑰、額度這類錯誤之後不再送；連續失敗太多時等下一個節流週期
+    if (this.#translationBlocked || this.#translationPaused) return;
+
     const { preTrans = 90 } = this.#setting;
     const endTimeMs = currentTimeMs + preTrans * 1000;
     const subs = this.#formattedSubtitles;
@@ -606,27 +977,186 @@ export class BilingualSubtitleManager {
     for (let i = startIdx; i < subs.length; i++) {
       const sub = subs[i];
       if (sub.start > endTimeMs) break; // 超出了预翻译时间窗口，退出扫描
-      if ((!sub.translation || sub._isDraftTranslation) && !sub.isTranslating) {
+      if (
+        (!sub.translation || sub._isDraftTranslation) &&
+        !sub.isTranslating &&
+        this.#canAttempt(sub)
+      ) {
         this.#translateAndStore(sub);
       }
     }
   }
 
+  /**
+   * 這一句現在能不能送出翻譯。沒失敗過的句子一律可以；失敗過的最多再送 MAX_LINE_RETRIES 次，
+   * 而且要隔一個節流週期：AI 斷句每回來一句都會觸發一次預翻譯，不看時間的話失敗的句子會被連續重送。
+   *
+   * @param {object} subtitle 字幕條目
+   * @returns {boolean}
+   */
+  #canAttempt(subtitle) {
+    const state = this.#failStates.get(subtitle);
+    if (!state) return true;
+    if (state.count > MAX_LINE_RETRIES) return false;
+    // at 是送出的時間，不是失敗的時間：節流的觸發點固定每隔一個週期一次，失敗一定比送出晚，
+    // 從失敗起算的話下一個觸發點永遠「還差一點」，要等到再下一個週期才重送
+    const slack = Math.min(RETRY_TIMER_SLACK_MS, this.#retryDelayMs / 10);
+    return Date.now() - state.at >= this.#retryDelayMs - slack;
+  }
+
+  // 這一句是不是該顯示「翻譯失敗」：沒有譯文，而且這一句失敗過，或整個管理器已經停止送出
+  #isFailedLine(subtitle) {
+    return (
+      !subtitle.translation &&
+      (subtitle._translateFailed === true || this.#translationBlocked)
+    );
+  }
+
   #needsRepairTranslation(subtitle) {
-    return subtitle?.translation === "[Translation failed]";
+    return subtitle?._translateFailed === true && !subtitle.translation;
+  }
+
+  /**
+   * 把一句字幕目前的狀態（譯文或翻譯失敗）同步到播放器上的字幕與右側清單。
+   *
+   * @param {object} subtitle 字幕條目
+   */
+  #publishSubtitle(subtitle) {
+    const currentSubtitleIndexNow = this.#findSubtitleIndexForTime(
+      this.#videoEl.currentTime * 1000
+    );
+    if (this.#formattedSubtitles[currentSubtitleIndexNow] === subtitle) {
+      this.#updateCaptionDisplay(subtitle);
+    }
+
+    if (this.onSubtitleUpdate) {
+      this.onSubtitleUpdate({
+        start: subtitle.start,
+        end: subtitle.end,
+        text: subtitle.text,
+        translation: subtitle.translation,
+        // 失敗說明不放進 translation，另外帶一個旗標讓清單顯示同一句說明
+        ...(this.#needsRepairTranslation(subtitle) && { failed: true }),
+      });
+    }
+  }
+
+  // 重畫目前畫面上的那一句（設定變了，或剛停止送出、還沒翻的句子要改顯示失敗說明）
+  #rerenderCurrentCaption() {
+    const current =
+      this.#formattedSubtitles[this.#currentSubtitleIndex] ||
+      this.#currentProvisionalCue;
+    if (current) {
+      this.#updateCaptionDisplay(current);
+    }
+  }
+
+  /**
+   * 這次失敗之後，這個管理器是不是該停止送出所有句子。
+   *
+   * 沒填金鑰、模型停用、分頁失效：第一次就停。
+   * 金鑰、付款、權限、額度這類錯誤（shouldSkipStreamFallback）要看情況：
+   * - 只有一把金鑰、而且是 401／402／額度用完：第一次就停，再送只會每一句都再失敗一次。
+   * - 403 與「訊息提到金鑰的 400」不一定是金鑰問題（有的服務對單獨一句的內容回 403，
+   *   中繼站偶爾也會），要連續兩句都遇到才停。
+   * - 同一個服務填了多把金鑰輪流用：只壞一把時其他句子照樣翻得出來，
+   *   要連續失敗到輪過兩圈、中間沒有任何一句成功才停。
+   * 需要累計的情況還要等同一批送出的句子都回來：失敗通常比成功早回來，
+   * 只看先回來的幾句會把「只有一句被擋」「只壞一把金鑰」誤判成全部不能用。
+   *
+   * @param {*} error 翻譯流程丟出的錯誤（不含中止）
+   * @param {boolean} isFirstFailure 這一句是不是第一次失敗（重試又失敗的不重複累計）
+   * @returns {boolean}
+   */
+  #shouldStopSending(error, isFirstFailure) {
+    if (isHardStopError(error)) return true;
+    if (!shouldSkipStreamFallback(error)) return false;
+
+    if (isFirstFailure) {
+      this.#keyErrorStreak += 1;
+    }
+
+    const keyCount = countApiKeys(this.#setting.apiSetting);
+    const detail = parseHttpError(error);
+    const isAccountError =
+      ACCOUNT_ERROR_STATUSES.has(detail?.status) || isQuotaExhausted(detail);
+    if (keyCount === 1 && isAccountError) return true;
+
+    const threshold = Math.max(2, keyCount * 2);
+    // 這一句還在集合裡（finally 才移除），所以只剩 1 表示沒有其他句子還在路上
+    return (
+      this.#keyErrorStreak >= threshold && this.#inFlightSubtitles.size <= 1
+    );
+  }
+
+  /**
+   * 這一句失敗之後，隔一個節流週期自動重送也不會有不同結果、或重送要多付一次錢的錯誤：
+   * - AI 服務逾時（含閘道逾時 504、524）：模型在時限內回不完，服務商可能已經在產生、照樣計費，
+   *   整頁翻譯與請求池也都不自動重送（見 libs/pageErrorText.js、libs/pool.js）；
+   * - 請求本身有問題（400、404、422 這類，canRetryServiceError 說不值得重試的）。
+   * 金鑰、付款、權限、額度這類（shouldSkipStreamFallback）不算在這裡，照舊隔一個節流週期重送一次：
+   * 403 與提到金鑰的 400 不一定跟這一句有關、多把金鑰輪流用時換一把可能就好了，
+   * 停不停由 #shouldStopSending 判斷，跟以前一樣。
+   *
+   * @param {*} error 翻譯流程丟出的錯誤（不含中止）
+   * @returns {boolean}
+   */
+  #isPointlessToResend(error) {
+    if (API_SPE_TYPES.ai.has(this.#setting.apiSetting?.apiType)) {
+      if (error?.name === "TimeoutError") return true;
+      if (GATEWAY_TIMEOUT_STATUSES.has(parseHttpError(error)?.status)) {
+        return true;
+      }
+    }
+    return !shouldSkipStreamFallback(error) && !canRetryServiceError(error);
+  }
+
+  /**
+   * 記錄一句字幕翻譯失敗，並決定之後還送不送。
+   *
+   * @param {object} subtitle 失敗的字幕條目
+   * @param {*} error 翻譯流程丟出的錯誤（不含中止）
+   * @param {number} sentAt 這一句送出的時間（毫秒），重試的間隔從這裡起算
+   */
+  #handleTranslateError(subtitle, error, sentAt) {
+    let isFirstFailure = true;
+    if (subtitle.translation) {
+      // 已經有譯文（AI 斷句附的草稿，或串流到一半的內容）：留著當最後結果，不標成失敗
+      subtitle._isDraftTranslation = false;
+    } else {
+      subtitle._translateFailed = true;
+      const count = (this.#failStates.get(subtitle)?.count || 0) + 1;
+      // 重送也一樣的失敗直接用完重試次數，這一句不再自動重送（讀者重開字幕會重新計算）
+      this.#failStates.set(subtitle, {
+        count: this.#isPointlessToResend(error) ? MAX_LINE_RETRIES + 1 : count,
+        at: sentAt,
+      });
+      isFirstFailure = count === 1;
+    }
+
+    // 已經停止送出：同一批的其他句子還會各自失敗一次，不用再判斷、再通知
+    if (this.#translationBlocked) return;
+
+    if (this.#shouldStopSending(error, isFirstFailure)) {
+      this.#translationBlocked = true;
+      this.#setting.onTranslateError?.(error, { permanent: true });
+      // 畫面上那一句可能不是失敗的這一句，也要改成失敗說明
+      this.#rerenderCurrentCaption();
+      return;
+    }
+
+    this.#consecutiveFailures += 1;
+    if (this.#consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      this.#translationPaused = true;
+    }
+    this.#setting.onTranslateError?.(error, { permanent: false });
   }
 
   /**
    * 调用大模型或常规翻译 API 对单个字幕进行翻译，并将翻译成功的译文缓存到字幕对象上。
    *
-   * // REVIEW: 视频进度 Seek 导致的在途预翻译请求资源浪费与字幕回刷隐患。
-   * //    当用户频繁拖拽视频进度条（Seeking / Seeked）时，代码仅仅取消了防抖触发定时器 `#throttledTriggerTranslations.cancel()`，
-   * //    但并没有更新 `#translationSessionId` 或中止（Abort）先前已发起的在途异步翻译网络请求。
-   * //    由于 `#translationSessionId` 只在实例销毁 `destroy()` 时递增，导致 seek 发生前已经在途的那些不再需要的预翻译请求在返回时，
-   * //    其 `sessionId !== this.#translationSessionId` 校验仍然会通过。
-   * //    这不仅会浪费 API 请求额度和网络带宽，还会在翻译完成后，如果用户已 seek 到其他地方，
-   * //    因为 subtitle 引用被错误改写而导致未来再次播放到该处时字幕显示不准，或是在 seek 到位后突然被过期请求回调触发重新渲染导致屏幕闪烁。
-   * //    推荐在 `onSeeking` 阶段也将 `this.#translationSessionId += 1` 并重置 `AbortController` 中止上一段进度的所有未决请求。
+   * 跳到別的位置後，這裡送出、已經用不到的請求會整批取消（#abortAbandonedTranslations）：
+   * 會話編號與取消控制器都換新的，舊請求回來時靠下面的 sessionId 與 signal 檢查丟掉。
    *
    * @param {object} subtitle - 待翻译的目标字幕数据条目
    */
@@ -638,31 +1168,30 @@ export class BilingualSubtitleManager {
     const normalizeStreamText = (text) =>
       Array.isArray(text) ? text[0] || "" : text || "";
 
+    // 送出時的原文。AI 斷句的完整結果回來時會就地更新同一個字幕物件，
+    // 原文要是變了，這次的譯文就對不上，丟掉讓下一輪重翻
+    const sourceText = subtitle.text;
+    const sentAt = Date.now();
+
     const updateSubtitleTranslation = (translation) => {
       if (!translation || sessionId !== this.#translationSessionId) return;
       if (signal?.aborted) return;
+      if (subtitle.text !== sourceText) return;
 
       subtitle.translation = decodeHTMLEntities(translation);
       subtitle._isDraftTranslation = false;
+      subtitle._translateFailed = false;
 
-      const currentSubtitleIndexNow = this.#findSubtitleIndexForTime(
-        this.#videoEl.currentTime * 1000
-      );
-      if (this.#formattedSubtitles[currentSubtitleIndexNow] === subtitle) {
-        this.#updateCaptionDisplay(subtitle);
-      }
-
-      if (this.onSubtitleUpdate) {
-        this.onSubtitleUpdate({
-          start: subtitle.start,
-          end: subtitle.end,
-          text: subtitle.text,
-          translation: subtitle.translation,
-        });
-      }
+      this.#publishSubtitle(subtitle);
     };
 
+    // 送出前的狀態：這個請求如果因為跳到別處被取消，串流寫到一半的譯文要還原
+    const entry = {
+      translation: subtitle.translation,
+      isDraft: subtitle._isDraftTranslation,
+    };
     subtitle.isTranslating = true;
+    this.#inFlightSubtitles.set(subtitle, entry);
     try {
       const {
         fromLang,
@@ -694,24 +1223,39 @@ export class BilingualSubtitleManager {
       });
       // 竞态校验：如翻译异步返回时会话 ID 已过时，丢弃结果防止脏数据覆盖
       if (sessionId !== this.#translationSessionId) return;
+      // 有一句成功就表示服務是通的：連續失敗的計數與暫停都到此為止
+      this.#consecutiveFailures = 0;
+      this.#keyErrorStreak = 0;
+      this.#translationPaused = false;
       updateSubtitleTranslation(trText);
     } catch (error) {
       if (sessionId !== this.#translationSessionId) return;
       if (error?.name === "AbortError") return; // 属于 Abort 中止，静默退出
+      // 還在批次佇列裡排隊時佇列被清掉（同一個分頁關掉整頁翻譯、重新掃描或凍結）：
+      // 這一句根本還沒送出，不算失敗，下一次觸發預翻譯時照常再送
+      if (isQueueDestroyedError(error)) return;
       logger.info("Translation failed for:", subtitle.text, error);
-      if (
-        !subtitle.translation ||
-        subtitle.translation === "[Translation failed]"
-      ) {
-        subtitle.translation = "[Translation failed]";
-      }
-      subtitle._isDraftTranslation = false;
+      this.#handleTranslateError(subtitle, error, sentAt);
     } finally {
-      if (sessionId !== this.#translationSessionId) return;
-      subtitle.isTranslating = false;
+      // 這一句是這個管理器標成「翻譯中」的，不管會話有沒有過期都要標回來；
+      // 已經在 destroy() 或跳到別處時清掉的（找不到這次送出的紀錄）就不動，
+      // 那時旗標可能已經屬於下一個管理器，或同一句後來又送了一次
+      if (this.#inFlightSubtitles.get(subtitle) === entry) {
+        this.#inFlightSubtitles.delete(subtitle);
+        subtitle.isTranslating = false;
+      }
+      // 跳到別處時被取消的請求全部結束了：可以送新位置的句子了
+      if (
+        this.#drainingEntries.delete(entry) &&
+        this.#drainingEntries.size === 0
+      ) {
+        this.#finishSeekDrain();
+      }
 
       // 发布最终状态更新事件；流式阶段已经推送过部分译文，这里保证失败态或最终态也同步给侧栏。
-      updateSubtitleTranslation(subtitle.translation);
+      if (sessionId === this.#translationSessionId && !signal?.aborted) {
+        this.#publishSubtitle(subtitle);
+      }
     }
   }
 
@@ -739,8 +1283,16 @@ export class BilingualSubtitleManager {
   }
 
   repairChunkTranslations(subtitles) {
+    if (this.#translationBlocked || this.#translationPaused) return;
+    // 跳轉後還在等使用者停下來：先不送，停下來後範圍內的句子會一起送
+    if (this.#isSeekSettling()) return;
+
     for (const subtitle of subtitles || []) {
-      if (!this.#needsRepairTranslation(subtitle) || subtitle.isTranslating) {
+      if (
+        !this.#needsRepairTranslation(subtitle) ||
+        subtitle.isTranslating ||
+        !this.#canAttempt(subtitle)
+      ) {
         continue;
       }
 
@@ -751,11 +1303,7 @@ export class BilingualSubtitleManager {
   // 更新配置项
   updateSetting(obj) {
     this.#setting = { ...this.#setting, ...obj };
-    const currentSubtitle =
-      this.#formattedSubtitles[this.#currentSubtitleIndex];
-    if (currentSubtitle) {
-      this.#updateCaptionDisplay(currentSubtitle);
-    }
+    this.#rerenderCurrentCaption();
   }
 
   // 获取当前字幕的开始时间（以重新分段分句后的时间轴为准）

@@ -10,6 +10,7 @@ import { limitNumber } from "../../libs/utils";
 import { isMobile } from "../../libs/mobile";
 import { putFab } from "../../libs/storage";
 import { debounce } from "../../libs/utils";
+import { runDetached } from "../../libs/extContext";
 import Paper from "@mui/material/Paper";
 
 // 鍵盤聚焦時離視窗邊的距離：懸浮球的焦點環畫在按鈕外 4px（見 hooks/Theme.js），再留 2px
@@ -124,8 +125,12 @@ export default function Draggable({
     x: left / windowWidth,
     y: top / windowHeight,
   });
-  // 缓存防抖的 putFab，用于将最新的拖拽坐标写入本地 storage 持久化
-  const setFabPosition = useMemo(() => debounce(putFab, 500), []);
+  // 缓存防抖的 putFab，用于将最新的拖拽坐标写入本地 storage 持久化。
+  // 沒有人等結果：擴充功能更新後舊分頁寫不進去時安靜略過（見 libs/extContext.js 的 runDetached）
+  const setFabPosition = useMemo(
+    () => debounce((obj) => runDetached(() => putFab(obj)), 500),
+    []
+  );
   // 最後一次存進 storage 的吸邊位置（收起時的 px 座標）；一開始就是傳進來的已存位置
   const savedPositionRef = useRef({ x: left, y: top });
 

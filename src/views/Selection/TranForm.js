@@ -24,6 +24,7 @@ import {
   findPromptBySlug,
   hasThirdPartyConsent,
   isThirdPartyConsentPending,
+  getTranboxTextZoom,
 } from "../../config";
 import { useSetting } from "../../hooks/Setting";
 import { useState, useMemo, useEffect, useRef } from "react";
@@ -46,6 +47,9 @@ const SUBMIT_HINT = isMacPlatform() ? "⌘ + Enter" : "Ctrl + Enter";
 const isSubmitKey = (e) =>
   e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent?.isComposing;
 
+// 上方的選單與原文欄位帶這個標記：調整「翻譯框文字大小」時不跟著縮放
+const FORM_HEAD_PROPS = { "data-tranform-head": "" };
+
 /**
  * 翻译交互核心表单组件 (集成源/目标语言选择、多引擎翻译、词典展示、汉典展示、语言检测与文本输入)
  */
@@ -66,6 +70,8 @@ export default function TranForm({
   prompts = [],
   selectionContext = "",
   isPlaygound = false,
+  autoFocus = true,
+  textSize,
 }) {
   const i18n = useI18n();
   // Bing／有道字典、漢典與輸入建議都是使用者沒有選的第三方服務：同意後才查（見 config/setting.js）
@@ -88,15 +94,23 @@ export default function TranForm({
   const [enSug, setEnSug] = useState(initEnSug);
   const [dictTab, setDictTab] = useState("default");
   const hasUserChangedDictTabRef = useRef(false);
+  // 打開過 AI 字典分頁的那一次查詢（見下面 AI 字典的渲染）
+  const [aiDictShownKey, setAiDictShownKey] = useState(null);
   // 异步自动检测到的源文本语言代码 (例如 "en", "zh")
   const [deLang, setDeLang] = useState("");
   const [deLoading, setDeLoading] = useState(false);
   const inputRef = useRef(null);
+  // 網頁上的劃詞翻譯框用滑鼠選字打開時（autoFocus 為 false 而且已經帶著文字）不搶焦點：
+  // 焦點在框裡時按鍵不會傳到網頁（見 TranBox.js 的 stopKeyFromReachingPage），
+  // 讀者查完字得先點一下書頁，方向鍵、空白鍵才能再翻頁或捲動。
+  // 空白的框、從鍵盤打開的框、Popup 與設定頁的試用區照舊直接可以打字。
+  // 只記掛載當下的值：框開著時再選別的字，不會中途把焦點搶走
+  const focusOnMountRef = useRef(autoFocus || !text);
 
   // 挂载时：输入框自动获取焦点，并将光标定位在文本尾部
   useEffect(() => {
     const input = inputRef.current;
-    if (!input) return;
+    if (!input || !focusOnMountRef.current) return;
 
     input.focus();
 
@@ -249,12 +263,49 @@ export default function TranForm({
     }
   }, [text, defaultDictAvailable, aiDictAvailable]);
 
+  // 只在段落上下文确实包含当前文本时传入，避免手动输入内容复用旧划词上下文。
+  const aiDictContext =
+    selectionContext && selectionContext.includes(text) ? selectionContext : "";
+  // AiDictCont 會因為這些值改變而重新查詢：藏起來時任何一個變了就卸載，不在背景替沒打開的分頁送請求
+  const aiDictKey = JSON.stringify([
+    text,
+    fromLang,
+    realToLang,
+    aiDictApiSetting,
+    aiDictContext,
+  ]);
+  const aiDictTabShown = !defaultDictAvailable || dictTab === "ai";
+  useEffect(() => {
+    if (aiDictAvailable && aiDictTabShown) {
+      setAiDictShownKey(aiDictKey);
+    }
+  }, [aiDictKey, aiDictAvailable, aiDictTabShown]);
+
+  // 網頁上的翻譯框可以放大譯文與字典（設定的「翻譯框文字大小」）。MUI 的字級用 rem，
+  // 外層改 font-size 不會跟著變，所以譯文、字典、聯想詞各區塊用 CSS zoom 整塊縮放；
+  // 上方的選單與原文欄位不動。標準大小不加任何樣式，版面與以前完全一樣。
+  // 字典的分頁列反向縮回原大小：MUI Tabs 用 getBoundingClientRect 算底線位置，
+  // 在 zoom 裡量到的是放大後的值、再設回去又被放大一次，底線會歪掉
+  const readingZoom = getTranboxTextZoom(textSize);
+  const zoomed = readingZoom !== 1;
+
   return (
-    <Stack spacing={simpleStyle ? 1 : 2}>
+    <Stack
+      spacing={simpleStyle ? 1 : 2}
+      data-text-size={zoomed ? textSize : undefined}
+      sx={
+        zoomed
+          ? {
+              "& > :not([data-tranform-head])": { zoom: readingZoom },
+              "& .MuiTabs-root": { zoom: 1 / readingZoom },
+            }
+          : undefined
+      }
+    >
       {/* 极简模式下不展示任何语言、服务商配置栏以及原始文本框 */}
       {!simpleStyle && (
         <>
-          <Box>
+          <Box {...FORM_HEAD_PROPS}>
             {/* 各类服务参数、语种设置下拉菜单网格 */}
             {/* 🔒 劃詞翻譯框掛在 open shadow root，每個下拉選單的 onChange 都用 ignoreSelectAutofill 包住，
                 網頁改 MUI 隱藏的自動填入輸入框換不掉服務或語言（見 libs/trustedEvent.js） */}
@@ -453,7 +504,7 @@ export default function TranForm({
           </Box>
 
           {/* 原始文本输入区域 */}
-          <Box>
+          <Box {...FORM_HEAD_PROPS}>
             <TextField
               size="small"
               label={i18n("original_text")}
@@ -590,20 +641,20 @@ export default function TranForm({
                   {isSingleChineseChar(text) && <Zdic text={text} />}
                 </>
               )}
-              {(!defaultDictAvailable || dictTab === "ai") && (
-                <AiDictCont
-                  text={text}
-                  fromLang={fromLang}
-                  speechLang={fromLang === "auto" ? deLang : fromLang}
-                  toLang={realToLang}
-                  apiSetting={aiDictApiSetting}
-                  context={
-                    // 只在段落上下文确实包含当前文本时传入，避免手动输入内容复用旧划词上下文。
-                    selectionContext && selectionContext.includes(text)
-                      ? selectionContext
-                      : ""
-                  }
-                />
+              {/* 同一個字切到預設字典時 AI 字典只藏起來、不卸載：卸載會被當成關框，
+                  還在生成的查詢被取消，切回來又要重送、多花一次額度（見 AiDictCont 的 releasePending）。
+                  換字（或換服務、語言）時照舊卸載，舊的查詢才會取消 */}
+              {(aiDictTabShown || aiDictShownKey === aiDictKey) && (
+                <Box sx={aiDictTabShown ? undefined : { display: "none" }}>
+                  <AiDictCont
+                    text={text}
+                    fromLang={fromLang}
+                    speechLang={fromLang === "auto" ? deLang : fromLang}
+                    toLang={realToLang}
+                    apiSetting={aiDictApiSetting}
+                    context={aiDictContext}
+                  />
+                </Box>
               )}
             </>
           ) : (

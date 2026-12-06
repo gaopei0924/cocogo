@@ -34,6 +34,8 @@ import ValidationInput from "../../hooks/ValidationInput";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { normalizeSubtitleMode } from "../../subtitle/modes";
 import { renderShortLang } from "../../libs/langOptions";
+import { getStaleApiSelect } from "./staleApiSelect";
+import SubtitleLineShortcuts from "./SubtitleLineShortcuts";
 
 /**
  * 将 CSS 字符串解析成键值对 JavaScript 对象
@@ -325,7 +327,7 @@ export default function SubtitleSetting() {
   // 字幕设置 Hook
   const { subtitleSetting, updateSubtitle } = useSubtitle();
   // 启用的翻译引擎列表与 AI 模型引擎列表
-  const { enabledApis, aiEnabledApis } = useApiList();
+  const { enabledApis, aiEnabledApis, transApis } = useApiList();
   const { prompts } = usePromptList();
   const subtitlePromptOptions = useMemo(
     () => getSubtitlePromptOptions(prompts),
@@ -397,6 +399,37 @@ export default function SubtitleSetting() {
     showLoadNotification = true,
     hideSubtitleButton = false,
   } = subtitleSetting;
+
+  // 選用的服務已被刪除或停用時，選單補上一個標示用的選項，不留一片空白（見 staleApiSelect.js）
+  const staleApi = getStaleApiSelect({
+    value: apiSlug,
+    options: enabledApis,
+    transApis,
+    i18n,
+  });
+  const staleSegApi = getStaleApiSelect({
+    value: segSlug,
+    options: aiEnabledApis,
+    transApis,
+    i18n,
+  });
+  const staleContextApi = getStaleApiSelect({
+    value: aiContextSlug,
+    options: aiEnabledApis,
+    transApis,
+    i18n,
+  });
+  // AI 斷句選單下方只有一行說明：服務找不到時先說這個（不重選就不能斷句），
+  // 其次才是「斷句和翻譯服務不同」的提醒，最後是服務已停用的提醒
+  const segDiffWarning =
+    !staleSegApi.error &&
+    forceSubtitleRetranslate &&
+    segSlug !== "-" &&
+    segSlug !== apiSlug;
+  const segHelperText = segDiffWarning
+    ? i18n("seg_trans_diff_warning") ||
+      "断句和翻译服务不同，翻译引擎会重复翻译字幕"
+    : staleSegApi.helperText;
 
   // 整理悬浮查词模式和字幕列表模式的回退逻辑
   const hoverLookupModeValue = normalizeSubtitleMode(
@@ -679,12 +712,15 @@ export default function SubtitleSetting() {
                 value={apiSlug}
                 label={i18n("translate_service")}
                 onChange={handleChange}
+                error={staleApi.error}
+                helperText={staleApi.helperText}
               >
                 {enabledApis.map((api) => (
                   <MenuItem key={api.apiSlug} value={api.apiSlug}>
                     {api.apiName}
                   </MenuItem>
                 ))}
+                {staleApi.items}
               </TextField>
             </Grid>
             {/* 字幕长句断句首选的大语言 AI 引擎服务商 */}
@@ -697,16 +733,11 @@ export default function SubtitleSetting() {
                 value={segSlug}
                 label={i18n("ai_segmentation")}
                 onChange={handleChange}
-                helperText={
-                  forceSubtitleRetranslate &&
-                  segSlug !== "-" &&
-                  segSlug !== apiSlug
-                    ? i18n("seg_trans_diff_warning") ||
-                      "断句和翻译服务不同，翻译引擎会重复翻译字幕"
-                    : ""
-                }
+                error={staleSegApi.error}
+                helperText={segHelperText}
                 FormHelperTextProps={{
-                  sx: { color: "error.main" },
+                  // 「斷句和翻譯服務不同」原本就用紅字；只是停用的服務用一般顏色，不要看起來像出錯
+                  sx: segDiffWarning ? { color: "error.main" } : undefined,
                 }}
               >
                 <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
@@ -715,6 +746,7 @@ export default function SubtitleSetting() {
                     {api.apiName}
                   </MenuItem>
                 ))}
+                {staleSegApi.items}
               </TextField>
             </Grid>
             {segSlug !== "-" && (
@@ -783,6 +815,8 @@ export default function SubtitleSetting() {
                 value={aiContextSlug}
                 label={i18n("ai_enhanced_context")}
                 onChange={handleChange}
+                error={staleContextApi.error}
+                helperText={staleContextApi.helperText}
               >
                 <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
                 {aiEnabledApis.map((api) => (
@@ -790,6 +824,7 @@ export default function SubtitleSetting() {
                     {api.apiName}
                   </MenuItem>
                 ))}
+                {staleContextApi.items}
               </TextField>
             </Grid>
             {/* 一批提交给 AI 进行断句的最长原始字幕文本长度阈值 */}
@@ -1000,6 +1035,9 @@ export default function SubtitleSetting() {
             </Grid>
           </Grid>
         </Box>
+
+        {/* 句子快速鍵：上一句、重聽這一句、下一句 */}
+        <SubtitleLineShortcuts />
 
         {/* 字幕外观样式设计及预览器板块 */}
         <Box

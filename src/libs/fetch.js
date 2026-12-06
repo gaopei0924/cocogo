@@ -29,12 +29,14 @@ export { fetchGM, fetchPatcher, fetchHandle, fnPolyfill, fetchStreamNative };
  * @param {number} [options.fetchInterval] 请求池启动间隔。
  * @param {number} [options.fetchLimit] 请求池并发限制。
  * @param {AbortSignal} [options.signal] 外部取消信号，会传递到底层 fetch。
+ * @param {boolean} [options.retryOnTimeout=true] 逾時後請求池要不要重試；AI 服務傳 false
+ *   （只在 usePool 時有作用，不會傳到底層請求）。
  * @returns {Promise<*>} 解析后的完整响应数据。
  */
 export const fetchData = async (
   input,
   init,
-  { useCache, usePool, fetchInterval, fetchLimit, ...opts } = {}
+  { useCache, usePool, fetchInterval, fetchLimit, retryOnTimeout, ...opts } = {}
 ) => {
   if (!input?.trim()) {
     throw new Error("URL is empty");
@@ -49,7 +51,11 @@ export const fetchData = async (
 
   if (usePool) {
     const fetchPool = getFetchPool(fetchInterval, fetchLimit);
-    return fetchPool.push(fnPolyfill, { fn: fetchHandle, input, init, opts });
+    return fetchPool.push(
+      fnPolyfill,
+      { fn: fetchHandle, input, init, opts },
+      { retryOnTimeout }
+    );
   }
 
   return fnPolyfill({ fn: fetchHandle, input, init, opts });

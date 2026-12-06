@@ -47,12 +47,15 @@ const isBoolean = (value) => typeof value === "boolean";
 // - Translator 內部：toggleTransOnly（transOnly）、toggleStyle（textStyle）
 // 翻譯開關、劃詞、懸停、輸入框等功能各有專屬的訊息動作，不經由規則更新。
 // 新增欄位前請確認它不能被用來執行程式碼、改變擷取範圍或注入樣式。
+// transOnlyRevert（「隱藏原文」底下的「滑鼠停留時顯示原文」）只開關 Translator 自己的懸停監聽，
+// 顯示的是頁面上本來就有的原文，不送請求；延遲秒數（transOnlyRevertDelay）面板改不到，不收
 const RULE_RUNTIME_PATCH_VALIDATORS = Object.freeze({
   fromLang: isRuntimeString,
   toLang: isRuntimeString,
   apiSlug: isRuntimeString,
   textStyle: isRuntimeString,
   transOnly: isRuntimeFlag,
+  transOnlyRevert: isRuntimeFlag,
   autoScan: isRuntimeFlag,
   scanAll: isRuntimeFlag,
   hasRichText: isRuntimeFlag,
@@ -194,4 +197,25 @@ export function pickRuntimeRulePatch(patch) {
       )
       .map(([key]) => [key, patch[key]])
   );
+}
+
+// 新建立的子 frame 不從頂層沿用的執行期欄位：
+// - transOnly：跟著翻譯開關另外沿用（見 libs/frameState.js），不放兩份
+// - isPlainText：只給純文字文件的頂層頁面用，Translator 啟動時一律從 false 開始
+const FRAME_INHERIT_EXCLUDED_KEYS = Object.freeze(["transOnly", "isPlainText"]);
+
+/**
+ * 從頂層 frame「讀者啟動後改過的規則欄位」裡，挑出之後才建立的子 frame 可以沿用的部分：
+ * 執行期白名單（pickRuntimeRulePatch）再扣掉 FRAME_INHERIT_EXCLUDED_KEYS。
+ * 頂層 frame 回覆時、背景頁轉交時、子 frame 套用前各呼叫一次，三邊都不信任對方給的物件。
+ *
+ * @param {unknown} patch
+ * @returns {object} 可安全沿用的新物件；沒有可沿用的欄位時為空物件
+ */
+export function pickFrameInheritPatch(patch) {
+  const picked = pickRuntimeRulePatch(patch);
+  FRAME_INHERIT_EXCLUDED_KEYS.forEach((key) => {
+    delete picked[key];
+  });
+  return picked;
 }

@@ -2,33 +2,50 @@
 
 收到批次請求（使用者訊息是 {"segments":[{"id":0,"text":"..."}]} 的 JSON）時，
 把每一段的譯文回成「譯：」加上原文，標籤與實體原樣保留，方便測試核對有沒有對錯段落。
+系統提示詞要求「ID | Text」逐行格式（內建的 LINE 批次提示詞）時，譯文也照那個格式回。
 用 GET /__mode?m=<模式> 切換行為：
 
     ok        正常回覆
-    skip1     超過 2 段的批次漏掉第 2 段（模擬模型漏段）
+    short     正常回覆，但譯文只留原文開頭四成（模擬中文譯文比英文原文短，「隱藏原文」時一頁放得下更多段）
+    echo      譯文原樣回傳原文（翻不翻都一樣的人名、品牌）
+    skip1     超過 2 段的批次漏掉第 2 段（模擬模型漏段）；補送那一段時會正常回覆
+    skipAlways  同 skip1，而且漏過的那一段之後每次都漏（補翻也拿不到）
     error200  HTTP 200 裡夾帶「額度用完」的錯誤（串流時是錯誤資料框）
     http429   第一個請求回 429 與 Retry-After: 1，之後正常
     http401   一律回 401（金鑰錯誤）
+    http500   一律回 500（服務商暫時出錯，換回 ok 就恢復）
     slow      正常回覆，但每個請求先等 1.5 秒（模擬 AI 回得慢）
+    stall     每個請求先等 6 秒才回覆（比測試設定的逾時久，模擬 AI 一直沒有回應）
+    cut       超過 2 段的串流請求只回完第 1 段就斷線（模擬串流中途中斷）；其他請求正常回覆
 
-GET /__log 取回收到的請求摘要，GET /__reset 清空紀錄。
+GET /__log 取回收到的請求摘要（段落、術語表、各訊息的角色、系統提示詞的結尾，以及收到的時間 t 與
+開始回覆的時間 t_reply：slow、stall 模式的等待算在兩者之間），GET /__reset 清空紀錄。
 """
 
 import json
 import re
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"mode": "ok", "log": [], "count429": 0}
+STATE = {"mode": "ok", "log": [], "count429": 0, "skipped": set()}
+
+# 內建 LINE 批次提示詞的開頭：系統提示詞有這一句時，譯文要逐行回「id | 譯文」
+LINE_FORMAT_MARK = 'Output raw text lines in "ID | Text" format'
 
 
 def translate(text):
+    if STATE["mode"] == "echo":
+        return text
+    # 帶標籤或實體的段落不截短，免得切在標籤中間
+    if STATE["mode"] == "short" and "<" not in text and "&" not in text:
+        return "譯：" + text[: max(8, len(text) * 2 // 5)]
     return "譯：" + text
 
 
-def find_segments(content):
-    """從使用者訊息找出批次的 segments；不是批次格式時回傳 None。"""
+def find_batch(content):
+    """從使用者訊息找出批次請求的 JSON 物件；不是批次格式時回傳 None。"""
     try:
         obj = json.loads(content)
     except (TypeError, ValueError):
@@ -38,8 +55,15 @@ def find_segments(content):
         except ValueError:
             obj = None
     if isinstance(obj, dict) and isinstance(obj.get("segments"), list):
-        return obj["segments"]
+        return obj
     return None
+
+
+def text_of(content):
+    """訊息內容可能是字串，也可能是 [{type: "text", text: "..."}] 這種分段格式。"""
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return content or ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -57,7 +81,30 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass  # 擴充功能等不到回覆、已經關閉連線（stall 模式）
+
+    def _sse_cut(self, frames):
+        """送出幾個資料框之後直接斷線：用 chunked 編碼但不送結尾，瀏覽器會當成網路錯誤。"""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        try:
+            for frame in frames:
+                data = f"data: {json.dumps(frame, ensure_ascii=False)}\n\n".encode()
+                self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+                self.wfile.flush()
+                time.sleep(0.01)
+            time.sleep(0.2)  # 讓擴充功能先處理完已經送到的段落
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.close_connection = True
 
     def _sse(self, frames, done=True):
         self.send_response(200)
@@ -91,12 +138,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/__mode"):
             STATE["mode"] = self.path.split("m=")[-1]
             STATE["count429"] = 0
+            STATE["skipped"].clear()
             return self._json(200, {"mode": STATE["mode"]})
         if self.path.startswith("/__log"):
             return self._json(200, STATE["log"])
         if self.path.startswith("/__reset"):
             STATE["log"].clear()
             STATE["count429"] = 0
+            STATE["skipped"].clear()
             return self._json(200, {"ok": True})
         return self._json(404, {"error": "not found"})
 
@@ -108,17 +157,21 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             body = {}
         messages = body.get("messages") or []
-        user = next(
-            (m.get("content") for m in reversed(messages) if m.get("role") == "user"),
-            "",
+        user = text_of(
+            next(
+                (m.get("content") for m in reversed(messages) if m.get("role") == "user"),
+                "",
+            )
         )
-        if isinstance(user, list):
-            user = "".join(p.get("text", "") for p in user if isinstance(p, dict))
-        segments = find_segments(user)
+        system = text_of(
+            next((m.get("content") for m in messages if m.get("role") == "system"), "")
+        )
+        batch = find_batch(user)
+        segments = batch["segments"] if batch else None
         stream = bool(body.get("stream"))
         mode = STATE["mode"]
         STATE["log"].append(
-            {
+            entry := {  # 開始回覆時補上 t_reply
                 "t": time.time(),
                 "stream": stream,
                 "mode": mode,
@@ -127,11 +180,19 @@ class Handler(BaseHTTPRequestHandler):
                 "n_segments": len(segments) if segments is not None else None,
                 "ids": [s.get("id") for s in segments] if segments else None,
                 "texts": [s.get("text") for s in segments] if segments else None,
+                "glossary": batch.get("glossary") if batch else None,
+                "target": batch.get("targetLanguage") if batch else None,
+                "roles": [m.get("role") for m in messages],
+                "system_tail": system[-260:],
             }
         )
 
         if mode == "slow":
             time.sleep(1.5)
+        if mode == "stall":
+            time.sleep(6)
+        # 從這裡開始回覆：用來判斷擴充功能有沒有在前一個請求回來之前就送出下一個
+        entry["t_reply"] = time.time()
         if mode == "http429":
             STATE["count429"] += 1
             if STATE["count429"] <= 1:
@@ -140,6 +201,9 @@ class Handler(BaseHTTPRequestHandler):
         if mode == "http401":
             error = {"message": "Incorrect API key provided", "code": "invalid_api_key"}
             return self._json(401, {"error": error})
+        if mode == "http500":
+            error = {"message": "The server had an error while processing your request"}
+            return self._json(500, {"error": error})
         if mode == "error200":
             error = {
                 "error": {
@@ -155,8 +219,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             translations = []
             for index, segment in enumerate(segments):
-                if mode == "skip1" and index == 1 and len(segments) > 2:
+                if mode in ("skip1", "skipAlways") and index == 1 and len(segments) > 2:
+                    STATE["skipped"].add(segment.get("text"))
                     continue  # 模擬模型漏掉第 2 段
+                if mode == "skipAlways" and segment.get("text") in STATE["skipped"]:
+                    continue  # 漏過的段落再送一次也還是漏
                 translations.append(
                     {
                         "id": segment.get("id"),
@@ -164,7 +231,25 @@ class Handler(BaseHTTPRequestHandler):
                         "sourceLanguage": "en",
                     }
                 )
-            content = json.dumps({"translations": translations}, ensure_ascii=False)
+            if LINE_FORMAT_MARK in system:
+                content = "\n".join(
+                    f"{item['id']} | {item['text']}".replace("\n", "<br>") for item in translations
+                )
+            else:
+                content = json.dumps({"translations": translations}, ensure_ascii=False)
+
+            if mode == "cut" and stream and len(translations) > 2:
+                # 第 1 段完整、第 2 段只有開頭，然後斷線
+                first = json.dumps(translations[0], ensure_ascii=False)
+                second = json.dumps(translations[1], ensure_ascii=False)
+                partial = '{"translations": [' + first + ", " + second[: len(second) // 2]
+                step = 24
+                return self._sse_cut(
+                    [
+                        {"choices": [{"index": 0, "delta": {"content": partial[i : i + step]}}]}
+                        for i in range(0, len(partial), step)
+                    ]
+                )
 
         if not stream:
             message = {"role": "assistant", "content": content}

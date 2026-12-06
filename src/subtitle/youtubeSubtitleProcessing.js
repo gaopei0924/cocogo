@@ -417,6 +417,70 @@ export function formatSubtitles(
 }
 
 /**
+ * 在按開始時間排好的字幕裡，找出涵蓋某個時間點的那一句（二分搜尋）。
+ *
+ * @param {Array<object>} cues 按 start 由小到大排好的字幕條目。
+ * @param {number} timeMs 時間點，單位毫秒。
+ * @returns {object|null} 涵蓋該時間點的字幕條目；沒有時回傳 null。
+ */
+export function findCueAtTime(cues, timeMs) {
+  if (!cues?.length || !Number.isFinite(timeMs)) return null;
+
+  // 找出最後一句「開始時間不晚於 timeMs」的字幕
+  let left = 0;
+  let right = cues.length - 1;
+  let candidate = -1;
+  while (left <= right) {
+    const mid = (left + right) >>> 1;
+    if (cues[mid].start <= timeMs) {
+      candidate = mid;
+      left = mid + 1;
+    } else {
+      right = mid - 1;
+    }
+  }
+
+  if (candidate === -1) return null;
+  const cue = cues[candidate];
+  return timeMs <= cue.end ? cue : null;
+}
+
+// hasOverlappingCue 往前多看幾句：字幕按開始時間排序，前面偶爾會有一句特別長、蓋到後面
+const OVERLAP_LOOKBACK = 8;
+
+/**
+ * 在按開始時間排好的字幕裡，有沒有任何一句與 [start, end] 這段時間重疊。
+ *
+ * @param {Array<object>} cues 按 start 由小到大排好的字幕條目。
+ * @param {number} start 區間開始時間，單位毫秒。
+ * @param {number} end 區間結束時間，單位毫秒。
+ * @returns {boolean}
+ */
+export function hasOverlappingCue(cues, start, end) {
+  if (!cues?.length) return false;
+
+  // 找出最後一句「開始時間早於 end」的字幕，重疊的句子只可能在它或它前面
+  let left = 0;
+  let right = cues.length - 1;
+  let last = -1;
+  while (left <= right) {
+    const mid = (left + right) >>> 1;
+    if (cues[mid].start < end) {
+      last = mid;
+      left = mid + 1;
+    } else {
+      right = mid - 1;
+    }
+  }
+
+  const first = Math.max(0, last - OVERLAP_LOOKBACK + 1);
+  for (let i = last; i >= first; i--) {
+    if (cues[i].end > start) return true;
+  }
+  return false;
+}
+
+/**
  * 基于启发式统计算法提取字幕分句。
  *
  * @param {Array<object>} events 清洗后的 YouTube json3 events。

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import SugCont from "./SugCont";
 import { useAsyncNow } from "../../hooks/Fetch";
 import { apiBaiduSuggest, apiYoudaoSuggest } from "../../apis";
+import { kissLog } from "../../libs/log";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,6 +23,10 @@ jest.mock("../../hooks/Fetch", () => ({
 
 jest.mock("../../hooks/I18n", () => ({
   useI18n: () => (key) => `i18n:${key}`,
+}));
+
+jest.mock("../../libs/log", () => ({
+  kissLog: jest.fn(),
 }));
 
 /**
@@ -79,4 +84,26 @@ describe("SugCont", () => {
     expect(useAsyncNow).not.toHaveBeenCalledWith(apiBaiduSuggest, "hello");
     expect(rendered.container.textContent).toContain("你好");
   });
+
+  // 翻譯框在網頁讀得到的 open shadow root 裡：原始錯誤（可能帶查詢網址）只寫進 kissLog
+  test.each(["Youdao", "Baidu"])(
+    "%s 查詢失敗時只顯示一句說明，不顯示原始錯誤",
+    (enSug) => {
+      useAsyncNow.mockReturnValue({
+        loading: false,
+        error: "Request failed: 500 https://dict.youdao.com/suggest?q=hello",
+        data: null,
+      });
+
+      rendered = renderSug({ enSug });
+
+      const alert = rendered.container.querySelector('[role="alert"]');
+      expect(alert.textContent).toBe("i18n:dict_lookup_failed");
+      expect(rendered.container.textContent).not.toContain("youdao.com");
+      expect(kissLog).toHaveBeenCalledWith(
+        "suggest lookup error: ",
+        expect.stringContaining("youdao.com")
+      );
+    }
+  );
 });

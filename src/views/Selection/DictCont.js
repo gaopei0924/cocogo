@@ -9,6 +9,7 @@ import CopyBtn from "./CopyBtn";
 import { useAsyncNow } from "../../hooks/Fetch";
 import { dictHandlers } from "./DictHandler";
 import { useI18n } from "../../hooks/I18n";
+import { kissLog } from "../../libs/log";
 
 /**
  * 词典释义主体渲染组件
@@ -20,8 +21,17 @@ import { useI18n } from "../../hooks/I18n";
  * @param {Object} props.dict - 当前选中的词典处理器配置项
  */
 function DictBody({ text, setCopyText, setRealWord, dict }) {
+  const i18n = useI18n();
   // 使用 useAsyncNow 发起即时的异步词典查询请求
+  // （useAsyncNow 只回傳這一次 text 的結果，換字時不會把上一個字的 data 套到新字上）
   const { loading, error, data } = useAsyncNow(dict.apiFn, text);
+
+  // 🔒 翻譯框在網頁讀得到的 open shadow root 裡：原始錯誤只寫進 kissLog，畫面只放一句說明
+  useEffect(() => {
+    if (error) {
+      kissLog("dict lookup error: ", error);
+    }
+  }, [error]);
 
   // 当词典查询数据返回后，触发对原形词及待复制内容的回调更新
   useEffect(() => {
@@ -29,7 +39,6 @@ function DictBody({ text, setCopyText, setRealWord, dict }) {
       return;
     }
 
-    // REVIEW: 潜在的异步竞态问题。若 text 或 dict 发生变化，在 useAsyncNow 还没有返回新 data 的加载期间 (loading 为 true，data 仍是旧值)，这个 useEffect 可能会由于 text / dict 依赖改变而提早触发，导致将旧的 data 数据应用在新的 text 上产生错误的合并。建议在此处增加对于 data 是否匹配当前查询 text 的安全校验。
     const realWord = dict.reWord(data) || text;
     const copyText = [realWord, dict.toText(data).join("\n")].join("\n");
     setRealWord(realWord);
@@ -45,11 +54,11 @@ function DictBody({ text, setCopyText, setRealWord, dict }) {
   }
 
   if (error) {
-    return <Alert severity="error">{error}</Alert>;
+    return <Alert severity="error">{i18n("dict_lookup_failed")}</Alert>;
   }
 
   if (!data) {
-    return <Typography>Not found!</Typography>;
+    return <Typography>{i18n("dict_not_found")}</Typography>;
   }
 
   return (
@@ -61,13 +70,13 @@ function DictBody({ text, setCopyText, setRealWord, dict }) {
 }
 
 /**
- * 词典整体外壳容器组件 (管理复制、收藏生词及词条顶栏)
+ * 一個字、一個字典的查詢結果 (管理复制、收藏生词及词条顶栏)
  *
  * @param {Object} props
  * @param {string} props.text - 输入查询的单词或文本
  * @param {string} props.enDict - 选用的词典服务标识 (例如 "bing", "youdao")
  */
-export default function DictCont({ text, enDict }) {
+function DictPanel({ text, enDict }) {
   const i18n = useI18n();
   const [copyText, setCopyText] = useState(text);
   const [realWord, setRealWord] = useState(text);
@@ -104,4 +113,18 @@ export default function DictCont({ text, enDict }) {
       )}
     </Stack>
   );
+}
+
+/**
+ * 词典整体外壳容器组件
+ *
+ * 每個字、每個字典各掛一份 DictPanel：翻譯框開著連查好幾個字時，標題、複製與收藏都從這一次查詢的字重新開始，
+ * 查不到的字顯示的是自己，不會留著上一個字（也就不會收藏、複製到上一個字）。設定頁的生詞本也用這個元件。
+ *
+ * @param {Object} props
+ * @param {string} props.text - 输入查询的单词或文本
+ * @param {string} props.enDict - 选用的词典服务标识 (例如 "bing", "youdao")
+ */
+export default function DictCont({ text, enDict }) {
+  return <DictPanel key={`${enDict}\n${text}`} text={text} enDict={enDict} />;
 }

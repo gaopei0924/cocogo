@@ -21,6 +21,7 @@ import { useCallback, useState } from "react";
 import TranForm from "./TranForm.js";
 import { MSG_OPEN_SEPARATE_WINDOW } from "../../config/msg.js";
 import { sendBgMsg } from "../../libs/msg.js";
+import { runDetached } from "../../libs/extContext";
 import { isExt } from "../../libs/client.js";
 import { useTheme, alpha } from "@mui/material/styles";
 import Logo from "../../components/Logo";
@@ -166,7 +167,8 @@ export function TranBoxHeader({
 
   // 请求在独立的无边框小窗口中打开翻译框
   const openSeparateWindow = useCallback(() => {
-    sendBgMsg(MSG_OPEN_SEPARATE_WINDOW);
+    // 擴充功能更新後舊分頁送不出去：不丟錯，改由頁面上方提示重新整理（見 libs/extContext.js 的 runDetached）
+    runDetached(() => sendBgMsg(MSG_OPEN_SEPARATE_WINDOW), { inUse: true });
     // REVIEW: 在独立小窗口中打开翻译后，并未同时调用 setShowBox(false) 来隐藏当前页面上的划词翻译框，这可能导致页面上残留已打开的翻译框，体验上可进一步优化。
   }, []);
 
@@ -324,6 +326,8 @@ export function TranBoxHeader({
  */
 function TranBoxContent({
   simpleStyle,
+  autoFocus,
+  textSize,
   text,
   setText,
   apiSlugs,
@@ -382,6 +386,8 @@ function TranBoxContent({
     >
       {/* 嵌入实际的翻译表单 */}
       <TranForm
+        autoFocus={autoFocus}
+        textSize={textSize}
         text={text}
         setText={setText}
         apiSlugs={apiSlugs}
@@ -486,6 +492,10 @@ export default function TranBox(props) {
           >
             <TranBoxContent
               simpleStyle={simpleStyle}
+              // 用滑鼠選字開的框不搶鍵盤焦點（見 hooks/useSelectionController.js 的 boxAutoFocus）
+              autoFocus={Boolean(props.autoFocus)}
+              // 譯文與字典的文字大小；Popup 與設定頁的試用區不放大（Popup 寬度固定，放大會被擠出去）
+              textSize={props.tranboxSetting.textSize}
               text={props.text}
               setText={props.setText}
               apiSlugs={realApiSlugs}

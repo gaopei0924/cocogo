@@ -35,7 +35,11 @@ import {
   DEFAULT_USER_AGENT,
   defaultNobatchPrompt,
   defaultNobatchUserPrompt,
+  defaultSystemPromptXml,
+  defaultSystemPromptLines,
+  defaultSubtitlePrompt,
   defaultDictUserPrompt,
+  promptStyleNoteZhTW,
   INPUT_PLACE_TONE,
   INPUT_PLACE_TITLE,
   INPUT_PLACE_DESCRIPTION,
@@ -67,6 +71,7 @@ import {
 } from "../libs/stream";
 import {
   collectRequestSecrets,
+  createMissingTranslationError,
   shouldSkipStreamFallback,
 } from "../libs/httpError";
 import { createSubtitleIndexAligner } from "../libs/subtitleIndexAlign";
@@ -98,6 +103,9 @@ import { parseBilingualVtt } from "../subtitle/vtt";
 import { getDocInfo } from "../libs/docInfo";
 import { toFriendlyApiError } from "./apiErrors";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "./textFormat";
+import { resolveDictPromptSetting } from "./dictPrompt";
+import { pickRelevantTerms } from "./glossaryFilter";
+import { isTransientTranslateError } from "../libs/pageErrorText";
 
 const keyMap = new Map();
 const urlMap = new Map();
@@ -133,6 +141,25 @@ const throwIfStreamFallbackPointless = async (err, apiSetting) => {
   }
   if (shouldSkipStreamFallback(err)) {
     throw err;
+  }
+};
+
+/**
+ * 串流逾時、而且連一個字的譯文都還沒收到：模型在時限內連開頭都回不出來，改用一般請求
+ * （同樣的時限，而且算的是整段回應）多半一樣等不到，卻會再計費一次，請求池還會再重試兩次。
+ * 這種情況直接把逾時丟出去，網頁顯示「翻譯服務太久沒有回應」。
+ * 已經收到部分內容才斷掉的不算，照舊改走一般請求。
+ *
+ * @param {Error} err 串流錯誤
+ * @param {{gotDelta: boolean}} progress 串流迴圈記下的進度
+ * @returns {boolean} true 表示不要改用非串流重送
+ */
+const isStreamTimeoutBeforeOutput = (err, progress) =>
+  err?.name === "TimeoutError" && !progress?.gotDelta;
+
+const throwIfAborted = (signal) => {
+  if (signal?.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
   }
 };
 
@@ -250,12 +277,16 @@ const genUserPrompt = ({
   fromLang,
   toLang,
   texts,
+  filterGlossary = false, // 只帶這批原文用得到的術語（整頁翻譯才開，見 handleTranslate）
   docInfo: { title = "", description = "", summary = "", context = "" } = {},
 }) => {
   // 合并规则与接口中的AI专业术语
   if (aiTerms) {
     const aiGlossary = parseAITerms(aiTerms);
     glossary = { ...glossary, ...aiGlossary };
+  }
+  if (filterGlossary) {
+    glossary = pickRelevantTerms(glossary, texts);
   }
 
   if (useBatchFetch) {
@@ -317,6 +348,43 @@ const genSubtitlePrompt = ({
     [INPUT_PLACE_FROM_LANG]: fromLang,
     [INPUT_PLACE_TO_LANG]: toLang,
   });
+};
+
+const LANG_ZH_TW = "zh-TW";
+
+// 沒有臺灣用語要求的內建批次提示詞（內建的 JSON 批次與非批次提示詞本來就有）
+const BATCH_PRESETS_WITHOUT_ZH_TW_STYLE = new Set([
+  defaultSystemPromptXml,
+  defaultSystemPromptLines,
+]);
+
+/**
+ * 這次請求要不要在系統提示詞後面補上臺灣用語的要求（promptStyleNoteZhTW）。
+ * 只有目標語言是 zh-TW、而且用的是內建的 XML／LINE 批次提示詞或內建字幕提示詞時才補：
+ * 自訂提示詞一律不動；AI 詞典與影片摘要走非批次路徑，不會被加到。
+ * 字幕請求只帶語言代碼（to），整頁翻譯的代碼在 toLang，兩個都看。
+ *
+ * @param {Object} args genTransReq 的參數
+ * @returns {boolean}
+ */
+const needsZhTWStyleNote = ({
+  events,
+  useBatchFetch,
+  systemPrompt,
+  subtitlePrompt,
+  to,
+  toLang,
+}) => {
+  if (toLang !== LANG_ZH_TW && to !== LANG_ZH_TW) {
+    return false;
+  }
+  if (events) {
+    return subtitlePrompt === defaultSubtitlePrompt;
+  }
+  return (
+    Boolean(useBatchFetch) &&
+    BATCH_PRESETS_WITHOUT_ZH_TW_STYLE.has(systemPrompt)
+  );
 };
 
 const normalizeSubtitleContext = (text) =>
@@ -542,6 +610,11 @@ const claudeText = (content) =>
         .map((block) => block.text)
         .join("")
     : "";
+
+// 回覆裡有沒有文字。沒有文字的回覆（只有思考內容、被長度上限截斷、content 是 null）不寫進上下文：
+// 空的回合之後每個請求都會帶著，有些服務會因此拒絕；失敗的請求又不會新增回合把它擠掉，
+// 這個頁框之後的每一批都會跟著失敗，要重新整理才會好。串流那邊同一條規則見 handleTranslateStream。
+const hasReplyText = (text) => typeof text === "string" && text.trim() !== "";
 
 const parseIndexSubtitleRes = (raw, events) => {
   // 对齐器只建一次词表：buildResult 在截断修复兜底时可能执行两次。
@@ -1363,6 +1436,11 @@ export const genTransReq = async ({ reqHook: _ignoredReqHook, ...args }) => {
           tone,
         });
 
+    // 預設提示詞的文字不動（它是譯文快取簽章的一部分），只在送出時補一句
+    if (needsZhTWStyleNote(args)) {
+      baseSystemPrompt = `${baseSystemPrompt}\n\n${promptStyleNoteZhTW}`;
+    }
+
     args.systemPrompt = baseSystemPrompt;
     args.userPrompt = events
       ? buildSubtitleUserPrompt({
@@ -1384,6 +1462,7 @@ export const genTransReq = async ({ reqHook: _ignoredReqHook, ...args }) => {
           tone,
           glossary,
           aiTerms,
+          filterGlossary: args.filterGlossary,
         });
   }
 
@@ -1493,11 +1572,15 @@ export const parseTransRes = async (
     case OPT_TRANS_GEMINI_2:
     case OPT_TRANS_OPENROUTER:
       modelMsg = res?.choices?.[0]?.message;
-      if (history && userMsg && modelMsg) {
-        history.add(userMsg, {
-          role: modelMsg.role,
-          content: modelMsg.content,
-        });
+      if (history && userMsg && hasReplyText(modelMsg?.content)) {
+        history.add(
+          userMsg,
+          {
+            role: modelMsg.role,
+            content: modelMsg.content,
+          },
+          texts
+        );
       }
       return parseAIResSegments(
         modelMsg?.content,
@@ -1507,8 +1590,8 @@ export const parseTransRes = async (
       );
     case OPT_TRANS_GEMINI:
       modelMsg = res?.candidates?.[0]?.content;
-      if (history && userMsg && modelMsg) {
-        history.add(userMsg, modelMsg);
+      if (history && userMsg && hasReplyText(geminiText(modelMsg?.parts))) {
+        history.add(userMsg, modelMsg, texts);
       }
       return parseAIResSegments(
         geminiText(modelMsg?.parts),
@@ -1518,11 +1601,15 @@ export const parseTransRes = async (
       );
     case OPT_TRANS_CLAUDE:
       modelMsg = { role: res?.role, content: claudeText(res?.content) };
-      if (history && userMsg && modelMsg) {
-        history.add(userMsg, {
-          role: modelMsg.role,
-          content: modelMsg.content,
-        });
+      if (history && userMsg && hasReplyText(modelMsg.content)) {
+        history.add(
+          userMsg,
+          {
+            role: modelMsg.role,
+            content: modelMsg.content,
+          },
+          texts
+        );
       }
       return parseAIResSegments(
         claudeText(res?.content),
@@ -1542,11 +1629,15 @@ export const parseTransRes = async (
       //   modelMsg?.content.replace(/<think>[\s\S]*<\/think>/i, "");
       // }
 
-      if (history && userMsg && modelMsg) {
-        history.add(userMsg, {
-          role: modelMsg.role,
-          content: modelMsg.content,
-        });
+      if (history && userMsg && hasReplyText(modelMsg?.content)) {
+        history.add(
+          userMsg,
+          {
+            role: modelMsg.role,
+            content: modelMsg.content,
+          },
+          texts
+        );
       }
       return parseAIResSegments(
         modelMsg?.content,
@@ -1638,6 +1729,8 @@ export const handleDict = async ({
     throw new DOMException("The operation was aborted.", "AbortError");
   }
 
+  // 目標語言是臺灣繁體中文、設定又還是內建的簡體詞典提示詞時，改用繁體版
+  apiSetting = resolveDictPromptSetting(apiSetting, toLang);
   const {
     apiType,
     fetchInterval,
@@ -1679,6 +1772,8 @@ export const handleDict = async ({
   });
 
   if (enableStream) {
+    // 串流有沒有收到過內容；逾時又一個字都沒收到時，不再改用一般請求重送
+    const progress = { gotDelta: false };
     try {
       let fullContent = "";
 
@@ -1705,6 +1800,7 @@ export const handleDict = async ({
           const delta = getStreamDelta(json, apiType);
           if (!delta) continue;
 
+          progress.gotDelta = true;
           fullContent += delta;
           // 流式模型可能先输出 Markdown 代码围栏，边流式展示边剥离可避免 UI 闪出 ```。
           fullContent = stripMarkdownCodeBlock(fullContent, true);
@@ -1725,6 +1821,9 @@ export const handleDict = async ({
         throw err;
       }
       await throwIfStreamFallbackPointless(err, apiSetting);
+      if (isStreamTimeoutBeforeOutput(err, progress)) {
+        throw err;
+      }
 
       kissLog("dictionary stream failed, fallback to non-stream", err);
     }
@@ -1751,6 +1850,7 @@ export const handleDict = async ({
         fetchInterval,
         fetchLimit,
         httpTimeout,
+        retryOnTimeout: false,
         signal,
       }),
       apiSetting
@@ -1780,6 +1880,7 @@ export const handleDict = async ({
       fetchInterval,
       fetchLimit,
       httpTimeout,
+      retryOnTimeout: false,
       signal,
     }),
     apiSetting
@@ -1819,6 +1920,7 @@ export async function* handleTranslate(
     docInfo,
     signal,
     textFormat = TEXT_FORMAT_TEXT,
+    refreshIds = [],
   }
 ) {
   if (signal?.aborted) return;
@@ -1837,27 +1939,74 @@ export async function* handleTranslate(
   } = apiSetting;
   if (useContext && API_SPE_TYPES.context.has(apiType)) {
     history = getMsgHistory(apiSlug, contextSize);
-    hisMsgs = history.getAll();
+    // 「重新翻譯畫面上的段落」重送的段落：上下文紀錄裡含有這幾段的回合不帶，
+    // 模型看到上次的譯文會原樣照抄。其他請求（refreshIds 是空的）帶的紀錄和以前一樣
+    const refreshTexts = (Array.isArray(refreshIds) ? refreshIds : [])
+      .map((id) => texts[id])
+      .filter((text) => typeof text === "string" && text);
+    hisMsgs = history.getAll(
+      refreshTexts.length ? { excludeTexts: refreshTexts } : undefined
+    );
   }
 
   const enableStream = useStream && API_SPE_TYPES.stream.has(apiType);
+  const isAiApi = API_SPE_TYPES.ai.has(apiType);
+  // 只補送缺的段落：限 AI 的批次請求（譯文依模型回的 id 對應）。
+  // Google、Microsoft、DeepL 這類引擎依位置對應，某一格沒有結果不代表漏翻，不能每次都多送一個請求；
+  // 自訂服務的回覆格式由使用者的伺服器決定，同樣不補
+  const canResendMissing =
+    isAiApi &&
+    apiType !== OPT_TRANS_CUSTOMIZE &&
+    Boolean(apiSetting.useBatchFetch) &&
+    texts.length > 1;
 
-  const getRequest = (requestUseStream) =>
+  // 已經拿到最終譯文的段落（這一批裡的 id）；串流的中間態不算
+  const doneIds = new Set();
+  const getMissingIds = () =>
+    texts.map((_, id) => id).filter((id) => !doneIds.has(id));
+
+  /**
+   * 轉交內層的結果，順便記下哪些段落已經有最終譯文。
+   * ids 有給時，內層請求只送了其中幾段（編號從 0 重排），把結果的 id 換回這一批原本的 id：
+   * 換錯的話譯文會出現在別的段落底下，還會被寫進快取。
+   */
+  const track = async function* (generator, ids = null) {
+    for await (const item of generator) {
+      const id = ids ? ids[item.id] : item.id;
+      if (!Number.isInteger(id)) {
+        continue;
+      }
+      if (item.isComplete !== false) {
+        doneIds.add(id);
+      }
+      yield ids ? { ...item, id } : item;
+    }
+  };
+
+  const getRequest = (requestUseStream, requestTexts = texts) =>
     genTransReq({
       ...apiSetting,
-      texts,
+      texts: requestTexts,
       from,
       to,
       fromLang,
       toLang,
       langMap,
       glossary,
+      // 每個請求只帶它的原文用得到的術語（補翻、只重送剩下段落時也是照那幾段挑）
+      filterGlossary: true,
       hisMsgs,
       useStream: requestUseStream,
       docInfo,
     });
 
-  const runNonStream = async function* (input, init, userMsg) {
+  // userMsg 傳 null 時這次問答不寫進上下文紀錄（補翻用）
+  const runNonStream = async function* (
+    input,
+    init,
+    userMsg,
+    requestTexts = texts
+  ) {
     const response = await withFriendlyApiError(
       fetchData(input, init, {
         useCache: false,
@@ -1865,16 +2014,17 @@ export async function* handleTranslate(
         fetchInterval,
         fetchLimit,
         httpTimeout,
+        // AI 服務逾時後不重試：模型在時限內回不完，再送一次多半一樣，卻照樣計費
+        retryOnTimeout: !isAiApi,
         signal,
       }),
       apiSetting
     );
     if (!response) {
-      throw new Error("translate got empty response");
+      throw createMissingTranslationError("translate got empty response");
     }
 
     const result = await parseTransRes(response, {
-      texts,
       from,
       to,
       fromLang,
@@ -1883,14 +2033,15 @@ export async function* handleTranslate(
       history,
       userMsg,
       ...apiSetting,
+      texts: requestTexts,
       textFormat,
     });
     // 依模型回的 id 交回段落；對不上的段落留給 batchQueue 標成失敗，讓使用者重試
-    const aligned = alignBatchTranslations(result, texts.length);
+    const aligned = alignBatchTranslations(result, requestTexts.length);
     if (!aligned.length) {
       // 回應內容是服務商的錯誤（例如額度用完）時，顯示服務商的說明而不是籠統的訊息
       await throwIfProviderErrorBody(response, input, init, apiSetting);
-      throw new Error("translate got an unexpected result");
+      throw createMissingTranslationError("translate got an unexpected result");
     }
 
     for (const item of aligned) {
@@ -1901,36 +2052,103 @@ export async function* handleTranslate(
   const [input, init, userMsg] = await getRequest(enableStream);
 
   if (enableStream) {
+    // 串流有沒有收到過內容；逾時又一個字都沒收到時，不再改用一般請求重送
+    const progress = { gotDelta: false };
+    let streamFailed = false;
     try {
-      yield* handleTranslateStreamInternal(texts, input, init, {
-        apiType,
-        history,
-        userMsg,
-        useBatchFetch: apiSetting.useBatchFetch,
-        usePool,
-        fetchInterval,
-        fetchLimit,
-        httpTimeout,
-        signal,
-        streamRenderMode: apiSetting.streamRenderMode || "disabled",
-        textFormat,
-      });
-      return;
+      yield* track(
+        handleTranslateStreamInternal(texts, input, init, {
+          apiType,
+          history,
+          userMsg,
+          useBatchFetch: apiSetting.useBatchFetch,
+          usePool,
+          fetchInterval,
+          fetchLimit,
+          httpTimeout,
+          signal,
+          streamRenderMode: apiSetting.streamRenderMode || "disabled",
+          textFormat,
+          progress,
+        })
+      );
     } catch (err) {
       if (err?.name === "AbortError") {
         throw err;
       }
       await throwIfStreamFallbackPointless(err, apiSetting);
+      if (isStreamTimeoutBeforeOutput(err, progress)) {
+        throw err;
+      }
       kissLog("translate stream failed, fallback to non-stream", err);
+      streamFailed = true;
     }
 
-    const [fallbackInput, fallbackInit, fallbackUserMsg] =
-      await getRequest(false);
-    yield* runNonStream(fallbackInput, fallbackInit, fallbackUserMsg);
-    return;
+    if (streamFailed) {
+      const missingIds = getMissingIds();
+      if (missingIds.length === 0) {
+        // 每一段都已經有譯文，串流只是收尾時斷掉，不必再送
+        return;
+      }
+      throwIfAborted(signal);
+      if (doneIds.size > 0 && canResendMissing) {
+        // 串流斷掉前已經翻好的段落不再重送（重送等於重新計費）：只把還沒有譯文的段落改用一般請求送出。
+        // 這已經是這一批的第二個請求，後面不再補翻
+        const missingTexts = missingIds.map((id) => texts[id]);
+        const [partInput, partInit, partUserMsg] = await getRequest(
+          false,
+          missingTexts
+        );
+        yield* track(
+          runNonStream(partInput, partInit, partUserMsg, missingTexts),
+          missingIds
+        );
+        return;
+      }
+
+      const [fallbackInput, fallbackInit, fallbackUserMsg] =
+        await getRequest(false);
+      yield* track(runNonStream(fallbackInput, fallbackInit, fallbackUserMsg));
+      // 改送的一般請求同樣是這一批的第二個請求，後面不再補翻（一批最多兩個請求）：
+      // 還是沒有譯文的段落交給 batchQueue 標成「沒有收到譯文」，讓讀者自己決定要不要重試
+      return;
+    }
+  } else {
+    yield* track(runNonStream(input, init, userMsg));
   }
 
-  yield* runNonStream(input, init, userMsg);
+  // 補翻：這一輪正常結束，但模型漏掉或合併了幾段、或輸出被截斷時，只把缺的段落再送一次。
+  // 只補一次；全部都沒有譯文時不補（多半是回覆格式整個不對，再送也一樣）。
+  if (!canResendMissing) {
+    return;
+  }
+  const missingIds = getMissingIds();
+  if (missingIds.length === 0 || missingIds.length === texts.length) {
+    return;
+  }
+  throwIfAborted(signal);
+  try {
+    const missingTexts = missingIds.map((id) => texts[id]);
+    const [topUpInput, topUpInit] = await getRequest(false, missingTexts);
+    // 不帶 userMsg：補翻的問答不寫進上下文紀錄，免得把前面完整的一回合擠掉
+    yield* track(
+      runNonStream(topUpInput, topUpInit, null, missingTexts),
+      missingIds
+    );
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw err;
+    }
+    kissLog("translate top-up failed", err);
+    // 補翻失敗不會讓整批變成這個錯誤：已經有譯文的段落在 batchQueue 裡已經完成，
+    // 這裡丟出的錯誤只落在還沒有譯文的段落上。
+    // 暫時性的失敗（逾時、連不上、5xx、一般的限流）照實丟出：那幾段顯示真正的原因，
+    // 整頁翻譯也照它的規則決定要不要自動補送一次（AI 的逾時不補，見 libs/translator.js）
+    if (isTransientTranslateError(err)) {
+      throw err;
+    }
+    // 其他失敗（4xx、回覆格式不對）：還是沒有的段落交給 batchQueue 標成「沒有收到譯文」，讓使用者按重試
+  }
 }
 
 /**
@@ -1952,6 +2170,7 @@ async function* handleTranslateStreamInternal(
     signal,
     streamRenderMode,
     textFormat,
+    progress,
   }
 ) {
   const results = new Array(texts.length).fill(null);
@@ -1999,6 +2218,9 @@ async function* handleTranslateStreamInternal(
         const delta = getStreamDelta(json, apiType);
 
         if (delta) {
+          if (progress) {
+            progress.gotDelta = true;
+          }
           fullContent += delta;
           fullContent = stripMarkdownCodeBlock(fullContent, true);
 
@@ -2082,17 +2304,26 @@ async function* handleTranslateStreamInternal(
     }
   }
 
-  if (history && userMsg) {
+  // 沒有任何內容的回覆不寫進上下文：空的回覆佔掉一個回合，有些服務還會因此拒絕之後的請求
+  if (history && userMsg && hasReplyText(fullContent)) {
     if (apiType === OPT_TRANS_GEMINI) {
-      history.add(userMsg, {
-        role: "model",
-        parts: [{ text: fullContent }],
-      });
+      history.add(
+        userMsg,
+        {
+          role: "model",
+          parts: [{ text: fullContent }],
+        },
+        texts
+      );
     } else {
-      history.add(userMsg, {
-        role: "assistant",
-        content: fullContent,
-      });
+      history.add(
+        userMsg,
+        {
+          role: "assistant",
+          content: fullContent,
+        },
+        texts
+      );
     }
   }
 }
@@ -2141,6 +2372,8 @@ export const handleSubtitle = async ({
   });
 
   if (enableStream) {
+    // 串流有沒有收到過內容；逾時又一個字都沒收到時，不再改用一般請求重送
+    const progress = { gotDelta: false };
     try {
       const subtitles = await handleSubtitleStreamInternal(input, init, {
         events,
@@ -2150,6 +2383,7 @@ export const handleSubtitle = async ({
         httpTimeout,
         onSubtitleChunk,
         signal,
+        progress,
       });
       if (subtitles?.length) {
         return subtitles;
@@ -2159,6 +2393,9 @@ export const handleSubtitle = async ({
         throw err;
       }
       await throwIfStreamFallbackPointless(err, apiSetting);
+      if (isStreamTimeoutBeforeOutput(err, progress)) {
+        throw err;
+      }
       kissLog("subtitle stream failed, fallback to non-stream", err);
     }
 
@@ -2181,6 +2418,7 @@ export const handleSubtitle = async ({
       fetchInterval,
       fetchLimit,
       httpTimeout,
+      retryOnTimeout: false,
       signal,
     }),
     apiSetting
@@ -2246,6 +2484,7 @@ export const handleSubtitle = async ({
           fetchInterval,
           fetchLimit,
           httpTimeout,
+          retryOnTimeout: false,
         });
         if (retryRes?.candidates?.[0]?.content?.parts) {
           return parseSTRes(
@@ -2281,6 +2520,7 @@ export const handleSubtitle = async ({
  * @param {number} options.httpTimeout 请求超时时间。
  * @param {Function} options.onSubtitleChunk 新句子完成时触发的回调。
  * @param {AbortSignal} options.signal 取消信号。
+ * @param {{gotDelta: boolean}} [options.progress] 收到第一段內容時把 gotDelta 設為 true，給呼叫端判斷逾時要不要重送。
  * @returns {Promise<Array<Object>>} 最终完整字幕数组。
  */
 async function handleSubtitleStreamInternal(
@@ -2294,6 +2534,7 @@ async function handleSubtitleStreamInternal(
     httpTimeout,
     onSubtitleChunk,
     signal,
+    progress,
   }
 ) {
   const parser = createStreamingSubtitleParser(events);
@@ -2344,6 +2585,9 @@ async function handleSubtitleStreamInternal(
       const delta = getStreamDelta(json, apiType);
       if (!delta) continue;
 
+      if (progress) {
+        progress.gotDelta = true;
+      }
       fullContent += delta;
       appendSubtitles(parser.write(delta), false);
     } catch (err) {
@@ -2413,6 +2657,7 @@ export const handleSummarize = async ({
     fetchInterval,
     fetchLimit,
     httpTimeout,
+    retryOnTimeout: false,
   });
 
   if (!res) return "";

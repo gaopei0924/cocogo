@@ -20,6 +20,10 @@ import { injectInlineJs } from "./libs/injector";
 import TranslatorManager from "./libs/translatorManager";
 import { applyTopFrameState, queryTopFrameState } from "./libs/frameState";
 import { resolveFrameHref } from "./libs/frameHref";
+import {
+  installContextLostFilter,
+  isContextInvalidatedError,
+} from "./libs/extContext";
 
 /**
  * 油猴脚本特权桥接设置。
@@ -241,6 +245,13 @@ export async function run(isUserscript = false) {
   try {
     const href = document?.location?.href || "";
 
+    // 擴充功能模式：之後這個分頁如果因為擴充功能更新或重新載入而失效，
+    // 舊腳本裡沒人接住的錯誤不要一筆一筆記到擴充功能的「錯誤」頁（見 libs/extContext.js）。
+    // 最先裝：連下面讀設定時剛好失效也接得住
+    if (!isUserscript) {
+      installContextLostFilter();
+    }
+
     if (isUserscript) {
       ensureUserscriptGM();
 
@@ -303,8 +314,21 @@ export async function run(isUserscript = false) {
     //    （Kobo 翻頁時新章節 iframe 要等這幾趟 storage／背景頁來回，才開始翻譯）。
     //    queryTopFrameState 自己會吞掉錯誤；浮動按鈕設定先掛一個空的 catch，
     //    避免還沒輪到 await 就被當成沒處理的拒絕，真正的錯誤在下面 await 時照樣丟出。
+    //    頂層的答案逾時後才到的話（背景程式剛被喚醒時常見）由 onLate 接手：管理器還沒建好就先記著，
+    //    建立前套進規則；已經啟動了就請管理器補上（見 TranslatorManager.applyLateTopFrameState）。
+    let translatorManager = null;
+    let lateTopState = null;
+    const onLateTopState = (state) => {
+      if (translatorManager) {
+        translatorManager.applyLateTopFrameState(state);
+      } else {
+        lateTopState = state;
+      }
+    };
     const topStatePromise =
-      isIframe && !isUserscript ? queryTopFrameState() : null;
+      isIframe && !isUserscript
+        ? queryTopFrameState(undefined, { onLate: onLateTopState })
+        : null;
     const fabPromise = getFabWithDefault();
     fabPromise.catch(() => {});
 
@@ -314,17 +338,23 @@ export async function run(isUserscript = false) {
     // 7.2. 擴充功能模式的 iframe 沿用分頁目前的翻譯開關（見 libs/frameState.js）：
     //      Kobo 等閱讀器翻頁時才建立的章節 iframe，才會跟頂層一起翻譯或不翻；
     //      頂層在翻譯時連「僅顯示譯文」也一起沿用，在建立 Translator 前就寫進規則。
+    //      讀者在頂層改過的規則欄位（翻譯服務、語言、譯文樣式等）也一起蓋上，
+    //      翻譯服務要這個 frame 的設定裡有才蓋。
     //      頂層 frame 與油猴模式（沒有背景頁）照舊只看自己的規則。
     if (topStatePromise) {
-      rule = applyTopFrameState(rule, await topStatePromise);
+      rule = applyTopFrameState(rule, await topStatePromise, setting);
     }
     const [favWords, fabConfig] = await Promise.all([
       getFavWords(rule),
       fabPromise,
     ]);
+    // 等上面這兩趟的期間晚到的頂層狀態：和準時收到時一樣，在建立 Translator 前寫進規則
+    if (lateTopState) {
+      rule = applyTopFrameState(rule, lateTopState, setting);
+    }
 
     // 8. 创建翻译调度器管理器并启动
-    const translatorManager = new TranslatorManager({
+    translatorManager = new TranslatorManager({
       setting,
       rule,
       fabConfig,
@@ -348,7 +378,18 @@ export async function run(isUserscript = false) {
       trySyncAllSubRules(setting);
     }
   } catch (err) {
+    // 啟動到一半擴充功能剛好被更新或重新載入：這個分頁重新整理就好，不是需要回報的錯誤，
+    // 不印 console.error（會記到擴充功能的「錯誤」頁），也不顯示寫著英文原文的紅色橫幅
+    if (!isUserscript && isContextInvalidatedError(err)) {
+      logger.info("Extension context lost during startup.");
+      return;
+    }
     console.error(`[${BRAND_NAME}]`, err);
-    showErr(err.message); // 向前台页面绘制报错 Banner，便于用户感知与排查问题
+    // 向前台页面绘制报错 Banner，便于用户感知与排查问题。
+    // 只在頂層頁面顯示：子 frame 啟動失敗時每個 iframe 各畫一條沒有意義，
+    // Kobo 等閱讀器的章節 iframe 多一個元素還可能讓量到的頁數多一頁
+    if (!isIframe) {
+      showErr(err.message);
+    }
   }
 }

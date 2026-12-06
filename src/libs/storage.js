@@ -7,6 +7,7 @@ import {
   STOKEY_WORDS,
   STOKEY_FAB,
   STOKEY_TRANBOX,
+  STOKEY_SUBTITLE_POS,
   STOKEY_SYNC,
   STOKEY_BDAUTH,
   STOKEY_RULESCACHE_PREFIX,
@@ -25,6 +26,7 @@ import { isExt, isGm } from "./client";
 import { browser } from "./browser";
 import { kissLog } from "./log";
 import { debounce } from "./utils";
+import { runDetached } from "./extContext";
 import { getGmMethod } from "./gm";
 
 /**
@@ -139,6 +141,41 @@ async function putObj(key, obj) {
   await setObj(key, { ...cur, ...obj });
 }
 
+// 同一個鍵的「先讀再寫」排隊執行：同一個 frame 裡很接近的兩次修改（連按兩下、兩個元件各改一項）
+// 才不會讀到同一份舊值、後寫的把先寫的蓋掉。不同分頁之間 storage 沒有交易可用，仍是後寫的贏
+const updateQueues = new Map();
+
+/**
+ * 先讀出儲存裡目前的值，交給 updater 算出新值再寫回（read-modify-write）。
+ * 給「手上的資料可能是很久以前讀的」的畫面用（開了很久的分頁裡的翻譯框、網頁上的面板）：
+ * 只改要改的欄位，不把整份舊資料寫回去蓋掉別處後來的修改。
+ * @param {string} key 键名
+ * @param {(current: any) => any} updater 收到目前存的值（沒有或解析失敗時是 null），回傳要存的新值；回傳 undefined 表示不寫入
+ * @returns {Promise<{value: any, changed: boolean}>} value 是寫入後（或原本）存的值；內容沒變時不寫入，changed 為 false
+ */
+function updateObj(key, updater) {
+  const run = async () => {
+    const cur = await getObj(key);
+    const next = updater(cur);
+    if (next === undefined || JSON.stringify(next) === JSON.stringify(cur)) {
+      return { value: cur, changed: false };
+    }
+    await setObj(key, next);
+    return { value: next, changed: true };
+  };
+
+  const task = (updateQueues.get(key) ?? Promise.resolve()).then(run, run);
+  updateQueues.set(key, task);
+  // 排在最後的那一筆跑完就清掉，不留著上一次的結果
+  const cleanup = () => {
+    if (updateQueues.get(key) === task) {
+      updateQueues.delete(key);
+    }
+  };
+  task.then(cleanup, cleanup);
+  return task;
+}
+
 /**
  * 对外暴露的底层通用 storage 接口封装
  */
@@ -150,6 +187,55 @@ export const storage = {
   trySetObj,
   getObj,
   putObj,
+  updateObj,
+};
+
+/**
+ * 訂閱某個儲存鍵的變動：別的分頁、設定頁、背景頁，或同一頁裡別的程式寫入這個鍵時都會通知。
+ * 只有擴充功能有這個事件；油猴腳本與網頁版不訂閱，回傳的取消函式什麼都不做。
+ * 擴充功能重新載入或更新後，舊分頁裡的內容腳本呼叫擴充功能 API 可能丟錯，這裡一律接住。
+ * @param {string} key 键名
+ * @param {(change: {newValue?: string, oldValue?: string}) => void} callback
+ *   收到儲存裡的原始值（setObj 寫入的是 JSON 字串）；鍵被刪除時 newValue 是 undefined
+ * @returns {() => void} 取消訂閱
+ */
+export const onStorageKeyChanged = (key, callback) => {
+  if (!isExt) {
+    return () => {};
+  }
+
+  const listener = (changes, areaName) => {
+    if (
+      areaName !== "local" ||
+      !changes ||
+      !Object.prototype.hasOwnProperty.call(changes, key)
+    ) {
+      return;
+    }
+    try {
+      callback({
+        newValue: changes[key]?.newValue,
+        oldValue: changes[key]?.oldValue,
+      });
+    } catch (err) {
+      kissLog(`storage change handler error for key: ${key}`, err);
+    }
+  };
+
+  try {
+    browser.storage.onChanged.addListener(listener);
+  } catch (err) {
+    kissLog(`storage change subscribe error for key: ${key}`, err);
+    return () => {};
+  }
+
+  return () => {
+    try {
+      browser.storage.onChanged.removeListener(listener);
+    } catch (err) {
+      // 執行環境已失效（擴充功能重新載入後的舊分頁）：沒有東西可以取消
+    }
+  };
 };
 
 // --- 应用设置 (Settings) 数据存取 ---
@@ -317,8 +403,19 @@ export const putFab = (obj) => putObj(STOKEY_FAB, obj);
 // --- 交互翻译框 (TranBox UI) 位置与大小存取 ---
 export const getTranBox = () => getObj(STOKEY_TRANBOX);
 export const putTranBox = (obj) => putObj(STOKEY_TRANBOX, obj);
-// 节流处理高频更新的 TranBox 位置写入
-export const debouncePutTranBox = debounce(putTranBox, 300);
+// 节流处理高频更新的 TranBox 位置写入。
+// 視窗大小一變就會寫一次，沒有人等結果：擴充功能更新後舊分頁寫不進去時安靜略過（見 runDetached）
+export const debouncePutTranBox = debounce(
+  (obj) => runDetached(() => putTranBox(obj)),
+  300
+);
+
+// --- 影片字幕框位置存取（{ bottomRatio }：距離播放器底部的高度比例）---
+export const getSubtitlePos = () => getObj(STOKEY_SUBTITLE_POS);
+// 舊分頁在擴充功能更新後寫不進去會丟錯；位置沒存到不影響使用，所以吞掉
+export const putSubtitlePos = (obj) =>
+  putObj(STOKEY_SUBTITLE_POS, obj).catch(() => {});
+export const debouncePutSubtitlePos = debounce(putSubtitlePos, 300);
 
 // --- 云同步元数据 (Sync Settings & Timestamps) 存取 ---
 export const getSync = () => getObj(STOKEY_SYNC);

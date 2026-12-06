@@ -8,6 +8,7 @@
 import { browser } from "./browser";
 import {
   normalizeBgError,
+  toBgMessageError,
   sendBgMsg,
   sendTabMsg,
   sendTopFrameMsg,
@@ -185,5 +186,117 @@ describe("normalizeBgError", () => {
   test("保留原本的錯誤當 cause", () => {
     const original = new Error("Uncaught Error: x");
     expect(normalizeBgError(original).cause).toBe(original);
+  });
+});
+
+// 背景頁這一端：Chrome 原生的訊息通道只帶得回「原生 Error」的訊息，
+// fetch 逾時、取消丟出的 DOMException 要先換成同名的 Error
+describe("toBgMessageError", () => {
+  test.each([
+    ["TimeoutError", "The operation timed out."],
+    ["AbortError", "The operation was aborted."],
+  ])("DOMException（%s）換成同名、同訊息的 Error", (name, message) => {
+    const original = new DOMException(message, name);
+
+    const error = toBgMessageError(original);
+
+    expect(Object.prototype.toString.call(error)).toBe("[object Error]");
+    expect(error.name).toBe(name);
+    expect(error.message).toBe(message);
+    expect(error.cause).toBe(original);
+  });
+
+  // Chrome 交回發送端的訊息是 "Uncaught <名稱>: <訊息>"；經 normalizeBgError 還原後名稱還在
+  test("換過的錯誤經訊息通道來回一趟，名稱與訊息都還原得回來", () => {
+    const sent = toBgMessageError(
+      new DOMException("The operation timed out.", "TimeoutError")
+    );
+    const received = normalizeBgError(new Error(`Uncaught ${String(sent)}`));
+
+    expect(received.name).toBe("TimeoutError");
+    expect(received.message).toBe("The operation timed out.");
+  });
+
+  // 較舊的 Chrome 沒有內建 browser 物件，訊息通道由 webextension-polyfill 包裝：
+  // 背景頁拒絕的錯誤只有 message 交回發送端（new Error(reply.message)），名稱要寫在訊息裡才過得去
+  describe("通道由 webextension-polyfill 包裝時", () => {
+    const original = { chrome: globalThis.chrome, browser: globalThis.browser };
+
+    beforeEach(() => {
+      globalThis.chrome = { runtime: { id: "cocogo" } };
+      delete globalThis.browser;
+    });
+
+    afterEach(() => {
+      Object.entries(original).forEach(([key, value]) => {
+        if (value === undefined) {
+          delete globalThis[key];
+        } else {
+          globalThis[key] = value;
+        }
+      });
+    });
+
+    test("名稱寫進訊息，發送端只拿到 message 也還原得回來", () => {
+      const sent = toBgMessageError(
+        new DOMException("signal timed out", "TimeoutError")
+      );
+      // polyfill 交回發送端的錯誤
+      const received = normalizeBgError(new Error(sent.message));
+
+      expect(sent.name).toBe("TimeoutError");
+      expect(received.name).toBe("TimeoutError");
+      expect(received.message).toBe("signal timed out");
+    });
+
+    test("本來就是 Error 的（HTTP 錯誤）訊息不動", () => {
+      const plain = new Error('{"status":429}');
+
+      expect(toBgMessageError(plain)).toBe(plain);
+      expect(plain.message).toBe('{"status":429}');
+    });
+
+    test("名稱不像錯誤型別的不寫進訊息", () => {
+      const error = toBgMessageError({ message: "boom", name: "weird name" });
+
+      expect(error.message).toBe("boom");
+    });
+
+    test("瀏覽器內建 browser 物件時（原生通道）訊息不加前綴", () => {
+      globalThis.browser = { runtime: { id: "cocogo" } };
+
+      const sent = toBgMessageError(
+        new DOMException("signal timed out", "TimeoutError")
+      );
+
+      expect(sent.name).toBe("TimeoutError");
+      expect(sent.message).toBe("signal timed out");
+    });
+  });
+
+  test("本來就是 Error 的原樣回傳", () => {
+    const plain = new Error('{"status":429}');
+    const typed = new TypeError("Failed to fetch");
+    class HttpError extends Error {}
+    const custom = new HttpError("boom");
+
+    expect(toBgMessageError(plain)).toBe(plain);
+    expect(toBgMessageError(typed)).toBe(typed);
+    expect(toBgMessageError(custom)).toBe(custom);
+  });
+
+  test.each([null, undefined, "text", 42, { code: 1 }])(
+    "沒有訊息可帶的值原樣回傳（%p）",
+    (value) => {
+      expect(toBgMessageError(value)).toBe(value);
+    }
+  );
+
+  test("像錯誤的一般物件也換成 Error，名稱不是字串時維持 Error", () => {
+    const error = toBgMessageError({ message: "boom", name: 7 });
+
+    expect(Object.prototype.toString.call(error)).toBe("[object Error]");
+    expect(error.name).toBe("Error");
+    expect(error.message).toBe("boom");
   });
 });

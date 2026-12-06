@@ -11,12 +11,18 @@ import { API_SPE_TYPES, isKeyFallbackEnabled } from "../config";
 import { newI18n } from "../config";
 import { DEFAULT_UI_LANG } from "../libs/uiLanguage.js";
 import { getDocInfo } from "../libs/docInfo.js";
+import { getSubtitlePos, debouncePutSubtitlePos } from "../libs/storage.js";
+import {
+  collectConfiguredKeys,
+  formatPageErrorText,
+} from "../libs/pageErrorText.js";
 import { isSubtitleModeEnabled } from "./modes.js";
 import { clearMsgHistory } from "../apis/history.js";
 import {
   buildTrackKey,
   findCaptionTrack,
   getCaptionTracks,
+  getInterceptedSourceUrl,
   getSubtitleEvents,
   isSameLang,
 } from "./youtubeCaptionTracks.js";
@@ -24,9 +30,11 @@ import { eventsToSubtitles } from "./youtubeAiSegmentation.js";
 import { parseTimedTextMessage } from "./youtubeMessages.js";
 import {
   builtinSegment,
+  findCueAtTime,
   formatSubtitles,
   genFlatEvents,
   getFromLang,
+  hasOverlappingCue,
   normalizeTimedTextEvents,
 } from "./youtubeSubtitleProcessing.js";
 import {
@@ -37,6 +45,13 @@ import {
   YouTubePlayerUi,
   waitForElement,
 } from "./youtubePlayerUi.js";
+
+// 錯誤說明在播放器上停留的時間：比一般通知（2 秒）久，才來得及讀完原因
+const ERROR_NOTICE_DURATION_MS = 8000;
+// 同一段錯誤說明最快多久再顯示一次，避免每一句失敗都跳通知
+const ERROR_NOTICE_INTERVAL_MS = 60000;
+// 「雙語字幕載入失敗」停留的時間：一般通知的 2 秒常常還沒看到就消失了
+const LOAD_FAILED_NOTICE_DURATION_MS = 6000;
 
 /**
  * YouTube 字幕翻译与双语渲染入口。
@@ -84,6 +99,23 @@ class YouTubeCaptionProvider {
 
   // 挂载在视频右侧/下方的双语字幕列表面板管理器实例
   #subtitleListManager = null;
+  // 使用者在這個分頁對字幕清單的選擇：null 表示還沒動過，照設定頁的「顯示字幕清單」；
+  // 按了清單的「×」或選單上的開關後記在這裡（不寫進設定），換影片、重開字幕時照用
+  #listVisible = null;
+  // 已經顯示過的錯誤說明：key → { time, once }，換影片或換字幕軌時清空
+  #errorNotices = new Map();
+  // 「雙語字幕載入失敗」說明會在畫面上留到這個時間（0 表示沒有）。下一次載入開始時要把它收掉：
+  // 錯誤說明顯示期間進度通知會被擋住，不收的話重試成功了，畫面上還掛著「載入失敗」
+  #loadFailedNoticeUntil = 0;
+  // AI 斷句進行中：第一塊還在處理，或後面還有沒處理到的區塊
+  #aiSegmenting = false;
+  // AI 斷句還沒處理到的區段先顯示用的內建斷句結果；用到時才算，換影片、換字幕軌、重新處理時清掉
+  #provisionalCues = null;
+  // 使用者拖好的字幕框位置（離播放器底部的距離佔播放器高度的比例）；null 表示用預設位置。
+  // 記在 provider，換影片、重開字幕時新的管理器直接沿用，不必再讀一次儲存空間
+  #captionBottomRatio = null;
+  // 這個分頁拖過字幕框之後，晚一步才讀到的儲存位置就不再套用
+  #captionDragged = false;
 
   /**
    * 创建 YouTube 字幕处理器实例，并初始化用户配置、国际化和播放器 UI 管理器。
@@ -97,6 +129,7 @@ class YouTubeCaptionProvider {
       getSetting: () => this.#setting,
       getMenuProps: () => this.#getMenuProps(),
       getVideoEl: () => this.#videoEl,
+      i18n: this.#i18n,
     });
   }
 
@@ -146,6 +179,9 @@ class YouTubeCaptionProvider {
    * @returns {void}
    */
   initialize() {
+    // 讀出上次拖好的字幕位置。讀取是非同步的：讀到之前建立的管理器先用預設位置，讀到後再補上
+    this.#loadCaptionPosition();
+
     // 🔒 只收同一個視窗、格式正確的攔截資料；網頁仍能偽造同視窗訊息，
     //    殘留風險與影響範圍見 youtubeMessages.js
     window.addEventListener("message", (event) => {
@@ -173,6 +209,9 @@ class YouTubeCaptionProvider {
       this.#processingVersion += 1;
       this.#activeTrackKey = null;
       this.#aiChunkScheduler = null;
+      this.#aiSegmenting = false;
+      this.#provisionalCues = null;
+      this.#errorNotices.clear();
       this.#subtitleAbortController?.abort();
       this.#subtitleAbortController = null;
       this.#playerUi.updateMenuProps();
@@ -192,6 +231,39 @@ class YouTubeCaptionProvider {
     waitForElement(YT_AD_SELECTOR, (adContainer) => {
       this.#moAds(adContainer);
     });
+  }
+
+  /**
+   * 讀出存下來的字幕框位置，交給現在的管理器（如果已經建立）與之後建立的管理器。
+   * 沒存過、存的不是數字或讀取失敗都不處理，字幕框留在預設位置。
+   *
+   * @private
+   * @returns {Promise<void>}
+   */
+  async #loadCaptionPosition() {
+    try {
+      const ratio = (await getSubtitlePos())?.bottomRatio;
+      // 讀到之前使用者已經拖過：以他剛拖的位置為準
+      if (this.#captionDragged || typeof ratio !== "number") return;
+      this.#captionBottomRatio = ratio;
+      this.#managerInstance?.setCaptionBottomRatio(ratio);
+    } catch (error) {
+      logger.debug("Youtube Provider: load caption position", error);
+    }
+  }
+
+  /**
+   * 使用者拖完字幕框：記住位置給這個分頁之後的管理器用，並存起來給之後的影片與分頁用。
+   * 只存在這台裝置的擴充功能儲存空間，不放進同步的設定。
+   *
+   * @private
+   * @param {number} ratio 字幕框離播放器底部的距離佔播放器高度的比例。
+   * @returns {void}
+   */
+  #saveCaptionPosition(ratio) {
+    this.#captionDragged = true;
+    this.#captionBottomRatio = ratio;
+    debouncePutSubtitlePos({ bottomRatio: ratio });
   }
 
   /**
@@ -317,6 +389,12 @@ class YouTubeCaptionProvider {
    * @returns {void}
    */
   updateSetting({ name, value }) {
+    if (name === "listVisible") {
+      // 字幕清單的開關不是設定值（showList 是開／關／手機關閉三種模式），另外處理
+      this.#setListVisible(value === true);
+      return;
+    }
+
     if (this.#setting[name] === value) return;
 
     logger.debug("Youtube Provider: update setting", name, value);
@@ -364,6 +442,287 @@ class YouTubeCaptionProvider {
   }
 
   /**
+   * 字幕清單現在該不該顯示：使用者在這個分頁動過就照他的選擇，否則照設定頁的「顯示字幕清單」。
+   *
+   * @private
+   * @returns {boolean}
+   */
+  #isListVisible() {
+    return (
+      this.#listVisible ??
+      isSubtitleModeEnabled(this.#setting.showList, this.#setting.enhanceMode)
+    );
+  }
+
+  /**
+   * 選單上的「顯示字幕清單」開關：打開時顯示（還沒有清單就建立），關掉時只是收起來。
+   * 設定頁關掉清單的人也可以用它在這個分頁臨時打開。
+   *
+   * @private
+   * @param {boolean} visible 要不要顯示清單。
+   * @returns {void}
+   */
+  #setListVisible(visible) {
+    if (this.#isListVisible() === visible) return;
+
+    this.#listVisible = visible;
+    this.#playerUi.updateMenuProps();
+
+    if (!visible) {
+      this.#subtitleListManager?.hide();
+    } else if (this.#subtitleListManager) {
+      this.#subtitleListManager.show();
+    } else if (this.#managerInstance) {
+      this.#createSubtitleList(this.#videoEl);
+    }
+  }
+
+  /**
+   * 建立字幕清單。使用者把清單收起來時照樣建立、只是先不顯示：生詞照常記錄，再打開時馬上有內容。
+   *
+   * @private
+   * @param {HTMLVideoElement|null} videoEl 目前的 video 節點。
+   * @returns {void}
+   */
+  #createSubtitleList(videoEl) {
+    if (!videoEl || this.#subtitleListManager) return;
+
+    this.#subtitleListManager = new YouTubeSubtitleList(videoEl, this.#i18n, {
+      uiLang: this.#setting.uiLang || DEFAULT_UI_LANG,
+      // 字幕清單的查字一樣送到 Bing 字典：使用者同意使用第三方服務才開
+      enableHoverLookup:
+        this.#setting.allowThirdPartyLookups === true &&
+        isSubtitleModeEnabled(
+          this.#setting.hoverLookupMode,
+          this.#setting.enhanceMode
+        ),
+      hidden: !this.#isListVisible(),
+      // 按了清單的「×」：記住這個分頁先不顯示，選單上的開關跟著關掉
+      onClose: () => {
+        this.#listVisible = false;
+        this.#playerUi.updateMenuProps();
+      },
+    });
+    this.#subtitleListManager.initialize(
+      this.#subtitles,
+      this.#rawSubtitleEvents,
+      this.#progressed
+    );
+    this.#subtitleListManager.turnOnAutoSub();
+  }
+
+  /**
+   * 把錯誤整理成可以放上播放器的幾行說明（標題、原因提示、服務商訊息）。
+   * 🔒 通知掛在 YouTube 的 DOM 上，網頁腳本讀得到：一律走 formatPageErrorText，
+   *    網址換成 [URL]、設定過的金鑰全部遮掉，不放原始回應。
+   *
+   * @private
+   * @param {*} error 翻譯、斷句或上下文分析丟出的錯誤。
+   * @returns {string[]} 一行一句的說明。
+   */
+  #errorLines(error) {
+    const secrets = collectConfiguredKeys([
+      this.#setting.apiSetting,
+      ...(this.#setting.transApis || []),
+    ]);
+    return formatPageErrorText(error, { i18n: this.#i18n, secrets })
+      .split("\n")
+      .filter(Boolean);
+  }
+
+  /**
+   * 在播放器上顯示錯誤說明。同一個 key 一分鐘內只顯示一次；once 的（金鑰、額度、AI 斷句失敗）
+   * 整部影片只說一次。使用者關掉「字幕載入通知」時錯誤照樣顯示，否則字幕翻不出來卻沒有任何說明。
+   *
+   * @private
+   * @param {string} key 用來判斷是不是同一則說明。
+   * @param {string} text 要顯示的文字。
+   * @param {boolean} [once=false] 這部影片是不是只顯示一次。
+   * @returns {void}
+   */
+  #showErrorNotice(key, text, once = false) {
+    if (!text) return;
+
+    const now = Date.now();
+    const shown = this.#errorNotices.get(key);
+    if (shown && (shown.once || now - shown.time < ERROR_NOTICE_INTERVAL_MS)) {
+      return;
+    }
+
+    this.#errorNotices.set(key, { time: now, once });
+    this.#playerUi.showNotification(text, ERROR_NOTICE_DURATION_MS, {
+      isError: true,
+    });
+    // 畫面上換成了翻譯錯誤說明：下一次載入開始時不能把它收掉
+    this.#loadFailedNoticeUntil = 0;
+  }
+
+  /**
+   * 字幕逐句翻譯失敗：告訴使用者原因（標題加一句提示）。
+   *
+   * @private
+   * @param {*} error 翻譯流程丟出的錯誤。
+   * @param {object} [info]
+   * @param {boolean} [info.permanent=false] 金鑰、額度這類再送也不會成功的錯誤。
+   * @returns {void}
+   */
+  #notifyTranslateError(error, { permanent = false } = {}) {
+    const lines = this.#errorLines(error).slice(0, 2);
+    // 停止送出之後每一句都會顯示翻譯失敗：說清楚已經停了，以及修好之後要怎麼恢復
+    if (permanent && lines.length) {
+      lines.push(this.#i18n("subtitle_translate_stopped"));
+    }
+    const text = lines.join("\n");
+    this.#showErrorNotice(text, text, permanent);
+  }
+
+  /**
+   * AI 斷句或影片內容分析失敗：先說哪個功能失敗、會怎麼處理，再附上原因。整部影片只說一次。
+   *
+   * @private
+   * @param {string} headKey 第一行說明的 i18n key。
+   * @param {*} error 丟出的錯誤。
+   * @returns {void}
+   */
+  #notifyFeatureError(headKey, error) {
+    const lines = this.#errorLines(error);
+    // 有提示就用提示（第二行）；只有一行時，「翻譯失敗」這種沒有資訊的標題不放
+    const reason =
+      lines.length > 1
+        ? lines[1]
+        : lines[0] !== this.#i18n("page_error_generic")
+          ? lines[0]
+          : "";
+    const text = [this.#i18n(headKey), reason].filter(Boolean).join("\n");
+    this.#showErrorNotice(headKey, text, true);
+  }
+
+  /**
+   * 字幕資料拿不到或是空的：說「雙語字幕載入失敗」，下一行接一句原因。
+   * 以前這幾種情況只閃過「開始處理字幕資料...」就沒有下文，使用者只能猜是不是壞了。
+   * 這是載入通知：使用者關掉「字幕載入通知」就不顯示（跟其他載入通知一樣）。
+   * 顯示時用錯誤說明的樣式（停 8 秒、期間不被「載入成功」這類進度通知蓋掉），
+   * 但每次失敗都說：每一次都是 YouTube 重新送來的字幕，不說的話又回到沒有下文。
+   *
+   * @private
+   * @param {string} reasonKey 原因的 i18n key。
+   * @returns {void}
+   */
+  #notifyLoadFailed(reasonKey) {
+    if (this.#setting.showLoadNotification === false) return;
+
+    const text = [
+      this.#i18n("subtitle_load_failed"),
+      this.#i18n(reasonKey),
+    ].join("\n");
+    this.#playerUi.showNotification(text, ERROR_NOTICE_DURATION_MS, {
+      isError: true,
+    });
+    this.#loadFailedNoticeUntil = Date.now() + ERROR_NOTICE_DURATION_MS;
+  }
+
+  /**
+   * 新的一次載入開始了：上一次的「雙語字幕載入失敗」說明還在畫面上就收掉，
+   * 讓「開始處理字幕資料...」「雙語字幕載入成功！」照常顯示。只收載入失敗這一種，
+   * 翻譯錯誤說明（金鑰、額度等）不動。
+   *
+   * @private
+   * @returns {void}
+   */
+  #clearLoadFailedNotice() {
+    if (!this.#loadFailedNoticeUntil) return;
+    const stillShown = Date.now() < this.#loadFailedNoticeUntil;
+    this.#loadFailedNoticeUntil = 0;
+    if (stillShown) this.#playerUi.hideNotification();
+  }
+
+  /**
+   * AI 斷句還沒處理到目前播放位置時，先給一句內建斷句的原文讓字幕不要空白。
+   * 只在這一塊還沒處理完、而且這個時間範圍完全沒有正式字幕時才給：
+   * 已經有正式字幕的地方，句子之間的空檔不能閃出沒翻譯的原文。
+   * 這些句子只拿來顯示，不放進字幕陣列與清單，也不會送去翻譯。
+   *
+   * @private
+   * @param {number} timeMs 播放器目前時間，單位毫秒。
+   * @returns {object|null} 內建斷句的字幕條目；不需要時回傳 null。
+   */
+  #getProvisionalCue(timeMs) {
+    if (!this.#aiSegmenting || !this.#flatEvents.length) return null;
+    // 這一塊已經處理完：AI 沒給字幕的地方（例如它略過的片段）維持空白，
+    // 補上原文的話會一直停在「...」等不到翻譯
+    if (this.#aiChunkScheduler?.isSettledAt?.(timeMs)) return null;
+
+    if (!this.#provisionalCues) {
+      this.#provisionalCues = formatSubtitles(
+        this.#flatEvents,
+        this.#fromLang,
+        { longSentenceThreshold: this.#setting.longSentenceThreshold }
+      );
+    }
+
+    const cue = findCueAtTime(this.#provisionalCues, timeMs);
+    if (!cue || hasOverlappingCue(this.#subtitles, cue.start, cue.end)) {
+      return null;
+    }
+    return cue;
+  }
+
+  /**
+   * 兩個時間點之間的字幕是不是都已經處理好，句子快速鍵才能照句子跳。
+   * AI 斷句先處理播放位置那一段，前後還沒處理的地方沒有正式字幕；
+   * 不擋的話在那裡按「下一句」會直接跳到幾十分鐘後第一句處理好的字幕。
+   *
+   * @private
+   * @param {number} fromMs 較早的時間，單位毫秒。
+   * @param {number} toMs 較晚的時間，單位毫秒。
+   * @returns {boolean}
+   */
+  #isLineSpanReady(fromMs, toMs) {
+    if (!this.#aiSegmenting || !this.#aiChunkScheduler?.isSettledBetween) {
+      return true;
+    }
+    return this.#aiChunkScheduler.isSettledBetween(fromMs, toMs);
+  }
+
+  /**
+   * 這次處理會不會用 AI 斷句（與 eventsToSubtitles 的判斷相同：選了斷句服務，而且服務還在清單裡）。
+   *
+   * @private
+   * @returns {boolean}
+   */
+  #usesAiSegmentation() {
+    const { segSlug, transApis } = this.#setting;
+    return Boolean(
+      segSlug &&
+        segSlug !== "-" &&
+        transApis?.some((api) => api.apiSlug === segSlug)
+    );
+  }
+
+  /**
+   * 影片目前播到哪裡（毫秒），給 AI 斷句決定先處理哪一塊。
+   * 廣告和影片共用同一個 video 節點，廣告播放時讀到的是廣告自己的時間，這時回傳 0（從開頭處理，跟以前一樣）。
+   *
+   * @private
+   * @returns {number} 播放時間，單位毫秒；讀不到時為 0。
+   */
+  #getPlaybackTimeMs() {
+    const videoEl = this.#videoEl;
+    if (!videoEl) return 0;
+
+    const player = videoEl.closest(".html5-video-player");
+    if (
+      player?.classList.contains("ad-showing") ||
+      document.querySelector(`${YT_AD_SELECTOR} .ytp-ad-player-overlay-layout`)
+    ) {
+      return 0;
+    }
+
+    const timeMs = videoEl.currentTime * 1000;
+    return Number.isFinite(timeMs) && timeMs > 0 ? timeMs : 0;
+  }
+
+  /**
    * 获取字幕菜单 React 组件的 props。
    *
    * @private
@@ -404,6 +763,7 @@ class YouTubeCaptionProvider {
         blurTranslation,
         showOrigin,
         aiContextSlug,
+        listVisible: this.#isListVisible(),
       },
     };
   }
@@ -477,9 +837,13 @@ class YouTubeCaptionProvider {
       this.#progressed = 0;
       this.#activeTrackKey = null;
       this.#aiChunkScheduler = null;
+      this.#aiSegmenting = false;
+      this.#provisionalCues = null;
+      this.#errorNotices.clear();
     }
 
     try {
+      this.#clearLoadFailedNotice();
       this.#playerUi.showNotification(
         this.#i18n("starting_to_process_subtitle")
       );
@@ -495,19 +859,28 @@ class YouTubeCaptionProvider {
         lang,
         interceptedKind
       );
-      if (!captionTrack) {
+      let capUrl;
+      if (captionTrack?.baseUrl) {
+        if (!captionTrack.baseUrl.startsWith("https")) {
+          captionTrack.baseUrl = window.location.origin + captionTrack.baseUrl;
+        }
+        capUrl = new URL(captionTrack.baseUrl);
+      } else {
+        // 讀不到影片頁的字幕軌清單（例如頁面格式變了、另外抓影片頁失敗）：
+        // 攔截到的請求已經帶著原文字幕的 lang、kind，直接拿它當原文字幕軌。
+        // 沒有 tlang 時就用手上這份回應；有 tlang（YouTube 自動翻譯）時照原本的做法向同一個
+        // timedtext 網址重新要一次原文。影片說明拿不到，只影響「增強智慧上下文」的參考資料
         logger.debug("Youtube Provider: CaptionTrack not found:", videoId);
-        return;
+        capUrl = getInterceptedSourceUrl(potUrl);
       }
-      if (!captionTrack.baseUrl.startsWith("https")) {
-        captionTrack.baseUrl = window.location.origin + captionTrack.baseUrl;
-      }
-      const capUrl = new URL(captionTrack.baseUrl);
       const events = await getSubtitleEvents(capUrl, potUrl, responseText);
       if (this.#isStaleProcessing(processingVersion)) return;
 
       if (!events?.length) {
         logger.debug("Youtube Provider: events not got:", videoId);
+        this.#notifyLoadFailed(
+          events ? "subtitle_load_failed_empty" : "subtitle_load_failed_no_data"
+        );
         return;
       }
       this.#rawSubtitleEvents = events;
@@ -525,6 +898,7 @@ class YouTubeCaptionProvider {
       const flatEvents = genFlatEvents(subtitleEvents);
       if (!flatEvents?.length) {
         logger.debug("Youtube Provider: flatEvents not got:", videoId);
+        this.#notifyLoadFailed("subtitle_load_failed_empty");
         return;
       }
       if (this.#isStaleProcessing(processingVersion)) return;
@@ -546,7 +920,10 @@ class YouTubeCaptionProvider {
       });
     } catch (error) {
       logger.warn("Youtube Provider: handle subtitle", error);
-      this.#playerUi.showNotification(this.#i18n("subtitle_load_failed"));
+      this.#playerUi.showNotification(
+        this.#i18n("subtitle_load_failed"),
+        LOAD_FAILED_NOTICE_DURATION_MS
+      );
     } finally {
       if (
         !this.#isStaleProcessing(processingVersion) &&
@@ -576,6 +953,8 @@ class YouTubeCaptionProvider {
     processingVersion,
     signal,
   }) {
+    // 第一塊 AI 斷句還在處理時，字幕管理器就可能已經啟動（流式回來的第一句），這時就要能補上暫時的原文
+    this.#aiSegmenting = this.#usesAiSegmentation();
     try {
       const [subtitles, progressed, aiChunkScheduler] = await eventsToSubtitles(
         {
@@ -599,12 +978,21 @@ class YouTubeCaptionProvider {
           onAppendSubtitles: ({ subtitles, progressed }) => {
             this.#appendProcessedSubtitles(subtitles, progressed);
           },
+          // AI 斷句失敗時會自動改用內建斷句，但要讓使用者知道（例如斷句服務的金鑰不對）
+          onSegmentError: (error) => {
+            if (this.#isStaleProcessing(processingVersion)) return;
+            this.#notifyFeatureError("subtitle_ai_segment_failed", error);
+          },
           getCurrentVideoId: () => this.#videoId,
+          // AI 斷句從使用者正在看的那一塊開始，不是固定從影片開頭
+          getCurrentTimeMs: () => this.#getPlaybackTimeMs(),
           signal,
         }
       );
       if (this.#isStaleProcessing(processingVersion)) return;
       this.#aiChunkScheduler = aiChunkScheduler || null;
+      // 沒有後續區塊（只有一塊，或整部改用內建斷句）：字幕已經齊了，不需要暫時的原文
+      this.#aiSegmenting = Boolean(aiChunkScheduler);
       if (this.#aiChunkScheduler && this.#videoEl) {
         // 首块完整返回后立即按当前播放点补一次调度，避免暂停或低频 timeupdate 时后续 chunk 不启动。
         this.#scheduleAiChunks(
@@ -639,7 +1027,13 @@ class YouTubeCaptionProvider {
     } catch (error) {
       if (error?.name === "AbortError") return;
       logger.info("Youtube Provider: process events", error);
-      this.#playerUi.showNotification(this.#i18n("subtitle_load_failed"));
+      if (!this.#isStaleProcessing(processingVersion)) {
+        this.#aiSegmenting = false;
+      }
+      this.#playerUi.showNotification(
+        this.#i18n("subtitle_load_failed"),
+        LOAD_FAILED_NOTICE_DURATION_MS
+      );
     }
   }
 
@@ -667,7 +1061,9 @@ class YouTubeCaptionProvider {
       const index = existed.get(key);
       if (index !== undefined) {
         // 完整 chunk 回来时用最终结果覆盖同一时间轴句子，保留数组引用给 manager/list 使用。
-        this.#subtitles[index] = { ...this.#subtitles[index], ...subtitle };
+        // 就地更新、不換成新物件：這一句可能正在翻譯，換掉的話譯文會寫到沒人用的舊物件上，
+        // 新物件又帶著「翻譯中」的標記，之後永遠停在「...」
+        Object.assign(this.#subtitles[index], subtitle);
         changed.push(this.#subtitles[index]);
       } else {
         existed.set(key, this.#subtitles.length);
@@ -717,6 +1113,10 @@ class YouTubeCaptionProvider {
   #reProcessEvents() {
     this.#progressed = 0;
     this.#subtitles = [];
+    this.#aiSegmenting = false;
+    this.#provisionalCues = null;
+    // 使用者可能是看到說明後換了斷句服務：新的服務也失敗時要再說一次
+    this.#errorNotices.delete("subtitle_ai_segment_failed");
 
     const videoId = this.#videoId;
     const flatEvents = this.#flatEvents;
@@ -795,6 +1195,13 @@ class YouTubeCaptionProvider {
       }
     } catch (err) {
       logger.info("Youtube Provider: AI context enrichment failed", err);
+      // 分析失敗不影響字幕翻譯，但要讓使用者知道這部影片沒有用到（例如金鑰不對）
+      if (
+        videoId === this.#videoId &&
+        !this.#isStaleProcessing(processingVersion)
+      ) {
+        this.#notifyFeatureError("subtitle_ai_context_failed", err);
+      }
     }
   }
 
@@ -807,6 +1214,11 @@ class YouTubeCaptionProvider {
   async #reProcessEventsWithContext() {
     this.#progressed = 0;
     this.#subtitles = [];
+    this.#aiSegmenting = false;
+    this.#provisionalCues = null;
+    // 換了分析服務後會重新分析、重新斷句：新的服務也失敗時要再說一次
+    this.#errorNotices.delete("subtitle_ai_context_failed");
+    this.#errorNotices.delete("subtitle_ai_segment_failed");
 
     const videoId = this.#videoId;
     const flatEvents = this.#flatEvents;
@@ -884,6 +1296,16 @@ class YouTubeCaptionProvider {
         // 由渲染管理器按 timeupdate/seeked 上报播放窗口，provider 再决定是否触发后续 AI chunk。
         onSubtitleTimeWindow: ({ currentTimeMs, preTrans }) =>
           this.#scheduleAiChunks(currentTimeMs, preTrans),
+        // 逐句翻譯失敗時，由 provider 在播放器上說明原因
+        onTranslateError: (error, info) =>
+          this.#notifyTranslateError(error, info),
+        // AI 斷句還沒處理到播放位置時，先顯示內建斷句的原文
+        getProvisionalCue: (timeMs) => this.#getProvisionalCue(timeMs),
+        // 句子快速鍵：中間夾著 AI 斷句還沒處理的地方就不跳
+        isLineSpanReady: (fromMs, toMs) => this.#isLineSpanReady(fromMs, toMs),
+        // 字幕框的位置：沿用拖好的位置，拖完再交回來記住
+        captionBottomRatio: this.#captionBottomRatio,
+        onCaptionPositionChange: (ratio) => this.#saveCaptionPosition(ratio),
       },
     });
 
@@ -892,29 +1314,15 @@ class YouTubeCaptionProvider {
       this.#setting.enhanceMode
     );
 
-    if (showList && !this.#subtitleListManager) {
-      this.#subtitleListManager = new YouTubeSubtitleList(videoEl, this.#i18n, {
-        uiLang: this.#setting.uiLang || DEFAULT_UI_LANG,
-        // 字幕清單的查字一樣送到 Bing 字典：使用者同意使用第三方服務才開
-        enableHoverLookup:
-          this.#setting.allowThirdPartyLookups === true &&
-          isSubtitleModeEnabled(
-            this.#setting.hoverLookupMode,
-            this.#setting.enhanceMode
-          ),
-      });
-      this.#subtitleListManager.initialize(
-        this.#subtitles,
-        this.#rawSubtitleEvents,
-        this.#progressed
-      );
-
-      this.#managerInstance.onSubtitleUpdate = (subtitleUpdate) => {
-        this.#subtitleListManager.updateSingleSubtitle(subtitleUpdate);
-      };
-
-      this.#subtitleListManager.turnOnAutoSub();
+    // 設定頁開著清單，或使用者在這個分頁用選單打開過，才建立清單
+    if (showList || this.#listVisible === true) {
+      this.#createSubtitleList(videoEl);
     }
+
+    // 清單可能之後才從選單打開，所以不管現在有沒有清單都接上
+    this.#managerInstance.onSubtitleUpdate = (subtitleUpdate) => {
+      this.#subtitleListManager?.updateSingleSubtitle(subtitleUpdate);
+    };
 
     this.#managerInstance.start();
     this.#playerUi.showNotification(this.#i18n("subtitle_load_succeed"));

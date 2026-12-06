@@ -1,0 +1,1759 @@
+/**
+ * YouTube 字幕 provider 的整段流程：攔截到字幕 → 斷句 → 啟動字幕管理器與字幕清單。
+ * 字幕管理器（BilingualSubtitleManager）與斷句流程用真的；播放器 UI、字幕清單與對外的 API 換成替身。
+ * YouTube 會擋自動化瀏覽器，字幕沒有 E2E，這裡是 provider 這一層唯一的自動檢查。
+ */
+import { DEFAULT_API_LIST, OPT_TRANS_OPENAI, newI18n } from "../config";
+import { MSG_XHR_DATA_YOUTUBE } from "../config";
+import { formatPageErrorText } from "../libs/pageErrorText";
+
+// CRA 的 resetMocks 會清掉 jest.fn 的實作，所以替身工廠裡用普通函式與類別，
+// 對外 API 的行為由每個測試設定下面這幾個變數
+let mockUi;
+let mockLists;
+let mockApiTranslate;
+let mockApiSubtitle;
+let mockApiSummarizeContext;
+let mockProvisionalBuilds;
+let mockReadSubtitlePos;
+let mockSavedSubtitlePos;
+let mockCaptionTracksError;
+// 影片頁的字幕軌清單；undefined 時用預設的一條英文字幕軌
+let mockCaptionTracksResult;
+
+jest.mock("../apis/index.js", () => ({
+  apiTranslate: (params) => mockApiTranslate(params),
+  apiSubtitle: (params) => mockApiSubtitle(params),
+  apiSummarizeContext: (params) => mockApiSummarizeContext(params),
+  apiMicrosoftDict: () => Promise.resolve(null),
+}));
+jest.mock("../apis/history.js", () => ({ clearMsgHistory: () => {} }));
+// jsdom 無法把事件設成 isTrusted：帶 mockTrusted 標記的按鍵視為使用者真的按的（句子快速鍵用）
+jest.mock("../libs/trustedEvent.js", () => {
+  const actual = jest.requireActual("../libs/trustedEvent.js");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
+// 字幕框位置的儲存（真的模組會載入擴充功能 API）：讀到什麼、存了什麼由下面兩個變數控制與記錄
+jest.mock("../libs/storage.js", () => ({
+  getSubtitlePos: () => mockReadSubtitlePos(),
+  debouncePutSubtitlePos: (pos) => mockSavedSubtitlePos.push(pos),
+}));
+jest.mock("../libs/docInfo.js", () => ({
+  getDocInfo: () => ({ title: "title", description: "description" }),
+}));
+jest.mock("./YouTubeSubtitleList.js", () => ({
+  YouTubeSubtitleList: class {
+    constructor(videoEl, i18n, options) {
+      this.options = options;
+      this.hidden = options.hidden === true;
+      this.calls = [];
+      this.updates = [];
+      mockLists.push(this);
+    }
+
+    initialize(subtitles) {
+      this.subtitles = subtitles;
+      this.calls.push("initialize");
+    }
+
+    setBilingualSubtitles(subtitles) {
+      this.subtitles = subtitles;
+    }
+
+    updateSingleSubtitle(update) {
+      this.updates.push(update);
+    }
+
+    turnOnAutoSub() {}
+
+    hide() {
+      this.hidden = true;
+      this.calls.push("hide");
+    }
+
+    show() {
+      this.hidden = false;
+      this.calls.push("show");
+    }
+
+    destroy() {
+      this.calls.push("destroy");
+    }
+  },
+}));
+jest.mock("./youtubePlayerUi.js", () => ({
+  CONTROLS_SELECTOR: ".ytp-right-controls",
+  VIDEO_SELECTOR: "#container video",
+  YT_AD_SELECTOR: ".video-ads",
+  YT_SUBTITLE_BUTTON_SELECTOR: "button.ytp-subtitles-button",
+  // 元素已經在頁面上就直接回呼（測試裡的 CC 按鈕），否則不等
+  waitForElement: (selector, callback) => {
+    const element = global.document.querySelector(selector);
+    if (element) callback(element);
+  },
+  YouTubePlayerUi: class {
+    constructor({ getMenuProps, i18n }) {
+      this.getMenuProps = getMenuProps;
+      this.i18n = i18n;
+      this.notifications = [];
+      this.hiddenAt = [];
+      this.menuUpdates = 0;
+      mockUi = this;
+    }
+
+    showNotification(message, duration, options) {
+      this.notifications.push({ message, duration, options });
+    }
+
+    // 記下收起通知時已經顯示過幾則，測試才看得出收的是哪一則
+    hideNotification() {
+      this.hiddenAt.push(this.notifications.length);
+    }
+
+    updateMenuProps() {
+      this.menuUpdates += 1;
+    }
+
+    injectToggleButton() {}
+
+    hideYtCaption() {}
+
+    showYtCaption() {}
+  },
+}));
+jest.mock("./youtubeCaptionTracks.js", () => ({
+  ...jest.requireActual("./youtubeCaptionTracks.js"),
+  getCaptionTracks: () =>
+    mockCaptionTracksError
+      ? Promise.reject(mockCaptionTracksError)
+      : Promise.resolve(
+          mockCaptionTracksResult ?? {
+            captionTracks: [
+              {
+                languageCode: "en",
+                baseUrl:
+                  "https://www.youtube.com/api/timedtext?v=abc123&lang=en",
+              },
+            ],
+            fullDescription: "",
+          }
+        ),
+}));
+// 只包住 provider 直接呼叫的 formatSubtitles（暫時顯示用的內建斷句、AI 失敗時的降級），
+// 記下它被拿整份字幕去算了幾次；模組內部自己的呼叫不經過這裡
+jest.mock("./youtubeSubtitleProcessing.js", () => {
+  const actual = jest.requireActual("./youtubeSubtitleProcessing.js");
+  return {
+    ...actual,
+    formatSubtitles: (events, ...rest) => {
+      mockProvisionalBuilds.push(events.length);
+      return actual.formatSubtitles(events, ...rest);
+    },
+  };
+});
+
+const VIDEO_ID = "abc123";
+const API_KEY = "sk-test-SECRET-123456";
+const i18n = newI18n("zh_TW");
+
+const openai = {
+  ...DEFAULT_API_LIST.find((api) => api.apiType === OPT_TRANS_OPENAI),
+  apiSlug: "openai",
+  apiName: "OpenAI",
+  key: API_KEY,
+};
+
+const baseSetting = {
+  uiLang: "zh_TW",
+  toLang: "zh-TW",
+  apiSlug: "openai",
+  apiSetting: openai,
+  transApis: [openai],
+  segSlug: "-",
+  aiContextSlug: "-",
+  chunkLength: 20,
+  preTrans: 90,
+  throttleTrans: 30,
+  isBilingual: true,
+  showList: "on",
+  hoverLookupMode: "off",
+  fallbackOnMissingKey: false,
+  windowStyle: "",
+  originStyle: "",
+  translationStyle: "",
+};
+
+// 兩句相連、後面隔很遠還有兩句：chunkLength 20 時 AI 斷句會切成兩塊
+const LINES = [
+  [0, 2000, "Hello world."],
+  [2000, 2000, "Second line."],
+  [100000, 2000, "Far away line here."],
+  [102000, 2000, "Another one."],
+];
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+// 請求層丟出的 HTTP 錯誤：message 是 JSON（見 libs/httpError.js 的 createHttpError）
+function httpError(status, response = {}) {
+  return new Error(
+    JSON.stringify({
+      url: "https://api.example.com/v1/chat/completions",
+      status,
+      statusText: "",
+      response,
+    })
+  );
+}
+
+const flush = async () => {
+  for (let i = 0; i < 3; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+};
+
+// 跳轉後要在同一個位置停一下才會送翻譯（BilingualSubtitleManager 的 SEEK_SETTLE_MS = 500），這裡等到超過
+const waitForSeekSettle = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 560));
+  await flush();
+};
+
+function setupPlayerDom({ withCcButton = false } = {}) {
+  document.body.innerHTML = `
+    <div id="container">
+      <div class="html5-video-player">
+        <div class="html5-video-container"><video></video></div>
+        ${
+          withCcButton
+            ? '<div class="ytp-right-controls"><button class="ytp-subtitles-button" aria-pressed="true"></button></div>'
+            : ""
+        }
+      </div>
+    </div>`;
+  const video = document.querySelector("video");
+  Object.defineProperty(video, "currentTime", {
+    value: 0,
+    writable: true,
+    configurable: true,
+  });
+  return video;
+}
+
+/**
+ * 建立一個新的 provider（YouTubeInitializer 每個模組只會初始化一次，所以每次用隔離的模組）。
+ *
+ * @param {Object} [setting] 覆寫 subtitle.js 傳給 provider 的設定
+ * @returns {Promise<{ui: Object, formData: Function, updateSetting: Function}>}
+ */
+async function startProvider(setting = {}) {
+  let initialize;
+  jest.isolateModules(() => {
+    ({ YouTubeInitializer: initialize } = require("./YouTubeCaptionProvider"));
+  });
+  await initialize({ ...baseSetting, ...setting });
+  const ui = mockUi;
+  return {
+    ui,
+    formData: () => ui.getMenuProps().formData,
+    updateSetting: (name, value) =>
+      ui.getMenuProps().updateSetting({ name, value }),
+  };
+}
+
+function postTimedText(lines = LINES) {
+  const response = JSON.stringify({
+    events: lines.map(([tStartMs, dDurationMs, utf8]) => ({
+      tStartMs,
+      dDurationMs,
+      segs: [{ utf8 }],
+    })),
+  });
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      data: {
+        type: MSG_XHR_DATA_YOUTUBE,
+        url: `https://www.youtube.com/api/timedtext?v=${VIDEO_ID}&lang=en&fmt=json3`,
+        response,
+      },
+      source: window,
+    })
+  );
+}
+
+function seek(video, seconds) {
+  video.currentTime = seconds;
+  video.dispatchEvent(new Event("timeupdate"));
+}
+
+const getCaptionLines = () =>
+  Array.from(document.querySelectorAll(".kiss-caption-window p")).map(
+    (node) => node.textContent
+  );
+const getPaperDisplay = () =>
+  document.querySelector(".kiss-caption-paper")?.style.display;
+const errorNotices = (ui) =>
+  ui.notifications.filter((item) => item.options?.isError);
+const translatedTexts = () =>
+  mockApiTranslate.mock.calls.map(([params]) => params.text);
+
+let windowListeners;
+
+beforeEach(() => {
+  window.history.replaceState({}, "", `/watch?v=${VIDEO_ID}`);
+  mockUi = null;
+  mockLists = [];
+  mockProvisionalBuilds = [];
+  mockReadSubtitlePos = () => Promise.resolve(null);
+  mockSavedSubtitlePos = [];
+  mockCaptionTracksError = null;
+  mockCaptionTracksResult = undefined;
+  mockApiTranslate = jest.fn(() => createDeferred().promise);
+  mockApiSubtitle = jest.fn(() => Promise.resolve([]));
+  mockApiSummarizeContext = jest.fn(() => Promise.resolve(""));
+
+  // provider 註冊在 window 上的監聽不會自己移除，記下來在測試結束時拆掉，
+  // 否則前一個測試的 provider 也會處理後面測試的字幕訊息
+  windowListeners = [];
+  const addEventListener = window.addEventListener.bind(window);
+  jest
+    .spyOn(window, "addEventListener")
+    .mockImplementation((type, listener, options) => {
+      windowListeners.push([type, listener, options]);
+      addEventListener(type, listener, options);
+    });
+  jest.spyOn(console, "info").mockImplementation(() => {});
+  jest.spyOn(console, "debug").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  windowListeners.forEach(([type, listener, options]) =>
+    window.removeEventListener(type, listener, options)
+  );
+  document.body.innerHTML = "";
+});
+
+describe("a line that is being translated", () => {
+  // AI 斷句先一句一句流回來，整塊完成時同樣的句子會再來一次
+  test("stays the same object when the finished AI chunk repeats it, so its translation still shows up", async () => {
+    const chunkDone = createDeferred();
+    const translation = createDeferred();
+    const sentence = { start: 0, end: 2000, text: "Hello world.", _ei: 0 };
+    mockApiSubtitle = jest.fn(({ onSubtitleChunk }) => {
+      onSubtitleChunk({ subtitles: [{ ...sentence }] });
+      return chunkDone.promise;
+    });
+    mockApiTranslate = jest.fn(() => translation.promise);
+    setupPlayerDom();
+    await startProvider({ segSlug: "openai" });
+
+    postTimedText([[0, 2000, "Hello world."]]);
+    await flush();
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+    expect(mockApiTranslate).toHaveBeenCalledTimes(1);
+    const [listed] = mockLists[0].subtitles;
+
+    // 整塊完成：同一個時間軸的句子再來一次
+    chunkDone.resolve([{ ...sentence }]);
+    await flush();
+    expect(mockLists[0].subtitles).toHaveLength(1);
+    expect(mockLists[0].subtitles[0]).toBe(listed);
+
+    translation.resolve({ trText: "你好，世界。" });
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Hello world.", "你好，世界。"]);
+    expect(listed.translation).toBe("你好，世界。");
+    expect(listed.isTranslating).toBe(false);
+    expect(mockApiTranslate).toHaveBeenCalledTimes(1);
+  });
+
+  test("is translated again after switching 'show original subtitles' on and off", async () => {
+    setupPlayerDom();
+    const { updateSetting } = await startProvider();
+    postTimedText();
+    await flush();
+    // 前兩句在預翻譯範圍內，已送出、還沒回來
+    expect(translatedTexts()).toEqual(["Hello world.", "Second line."]);
+
+    updateSetting("showOrigin", true);
+    expect(document.querySelector(".kiss-caption-window")).toBeNull();
+
+    mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+    updateSetting("showOrigin", false);
+    await flush();
+
+    expect(translatedTexts()).toEqual(["Hello world.", "Second line."]);
+    expect(getCaptionLines()).toEqual(["Hello world.", "譯文"]);
+  });
+
+  test("is translated again after turning YouTube's CC button off and on", async () => {
+    setupPlayerDom({ withCcButton: true });
+    await startProvider();
+    postTimedText();
+    await flush();
+    expect(translatedTexts()).toEqual(["Hello world.", "Second line."]);
+    const ccButton = document.querySelector("button.ytp-subtitles-button");
+
+    ccButton.setAttribute("aria-pressed", "false");
+    await flush();
+    expect(document.querySelector(".kiss-caption-window")).toBeNull();
+
+    mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+    ccButton.setAttribute("aria-pressed", "true");
+    await flush();
+
+    expect(translatedTexts()).toEqual(["Hello world.", "Second line."]);
+    expect(getCaptionLines()).toEqual(["Hello world.", "譯文"]);
+  });
+});
+
+describe("subtitle list switch", () => {
+  test("the list starts visible when the options enable it, and the menu shows that", async () => {
+    setupPlayerDom();
+    const { formData } = await startProvider();
+    postTimedText();
+    await flush();
+
+    expect(mockLists).toHaveLength(1);
+    expect(mockLists[0].options.hidden).toBe(false);
+    expect(mockLists[0].calls).toEqual(["initialize"]);
+    expect(formData().listVisible).toBe(true);
+  });
+
+  test("the menu switch hides and shows the list without destroying it", async () => {
+    setupPlayerDom();
+    const { formData, updateSetting, ui } = await startProvider();
+    postTimedText();
+    await flush();
+    const menuUpdates = ui.menuUpdates;
+
+    updateSetting("listVisible", false);
+    expect(mockLists[0].calls).toEqual(["initialize", "hide"]);
+    expect(formData().listVisible).toBe(false);
+    expect(ui.menuUpdates).toBeGreaterThan(menuUpdates);
+
+    updateSetting("listVisible", true);
+    expect(mockLists[0].calls).toEqual(["initialize", "hide", "show"]);
+    expect(formData().listVisible).toBe(true);
+    expect(mockLists).toHaveLength(1);
+  });
+
+  test("closing the list with its × button turns the menu switch off", async () => {
+    setupPlayerDom();
+    const { formData, updateSetting, ui } = await startProvider();
+    postTimedText();
+    await flush();
+    const menuUpdates = ui.menuUpdates;
+
+    // 清單自己已經收起來，再通知 provider
+    mockLists[0].hide();
+    mockLists[0].options.onClose();
+
+    expect(formData().listVisible).toBe(false);
+    expect(ui.menuUpdates).toBeGreaterThan(menuUpdates);
+
+    updateSetting("listVisible", true);
+    expect(mockLists[0].calls).toEqual(["initialize", "hide", "show"]);
+  });
+
+  test("a closed list stays closed when the subtitles restart or the video changes", async () => {
+    setupPlayerDom();
+    const { formData, updateSetting } = await startProvider();
+    postTimedText();
+    await flush();
+    mockLists[0].options.onClose();
+
+    // 切換「顯示原字幕」會銷毀管理器與清單，再建新的
+    updateSetting("showOrigin", true);
+    updateSetting("showOrigin", false);
+
+    expect(mockLists).toHaveLength(2);
+    expect(mockLists[0].calls).toContain("destroy");
+    expect(mockLists[1].options.hidden).toBe(true);
+
+    // 站內換頁（換影片）後也一樣
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+    postTimedText();
+    await flush();
+
+    expect(mockLists).toHaveLength(3);
+    expect(mockLists[2].options.hidden).toBe(true);
+    expect(formData().listVisible).toBe(false);
+  });
+
+  test("with the list disabled in the options, the switch creates it on demand", async () => {
+    const translation = createDeferred();
+    mockApiTranslate = jest.fn(() => translation.promise);
+    setupPlayerDom();
+    const { formData, updateSetting } = await startProvider({
+      showList: "off",
+    });
+    postTimedText([[0, 2000, "Hello world."]]);
+    await flush();
+    expect(mockLists).toHaveLength(0);
+    expect(formData().listVisible).toBe(false);
+
+    updateSetting("listVisible", true);
+
+    expect(mockLists).toHaveLength(1);
+    expect(mockLists[0].options.hidden).toBe(false);
+    expect(mockLists[0].subtitles.map((sub) => sub.text)).toEqual([
+      "Hello world.",
+    ]);
+    expect(formData().listVisible).toBe(true);
+
+    // 後來才建立的清單也收得到譯文更新
+    translation.resolve({ trText: "你好，世界。" });
+    await flush();
+    expect(mockLists[0].updates).toContainEqual(
+      expect.objectContaining({ start: 0, translation: "你好，世界。" })
+    );
+  });
+
+  test("switching it on before any subtitles exist takes effect once they start", async () => {
+    setupPlayerDom();
+    const { updateSetting } = await startProvider({ showList: "off" });
+
+    updateSetting("listVisible", true);
+    expect(mockLists).toHaveLength(0);
+
+    postTimedText();
+    await flush();
+
+    expect(mockLists).toHaveLength(1);
+    expect(mockLists[0].options.hidden).toBe(false);
+  });
+
+  test("the switch is not stored as a subtitle setting", async () => {
+    setupPlayerDom();
+    const { updateSetting, formData } = await startProvider();
+
+    updateSetting("listVisible", false);
+    updateSetting("listVisible", false);
+
+    expect(formData().listVisible).toBe(false);
+    expect(formData()).not.toHaveProperty("showList");
+  });
+});
+
+describe("failure notices on the player", () => {
+  test("a wrong key is explained once, in plain language, without leaking the key", async () => {
+    const error = httpError(401, {
+      error: {
+        message: `Incorrect API key provided: ${API_KEY}. See https://example.com/keys?token=abc`,
+      },
+    });
+    mockApiTranslate = jest.fn(() => Promise.reject(error));
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postTimedText();
+    await flush();
+
+    // 兩句都失敗，只說一次
+    expect(mockApiTranslate).toHaveBeenCalledTimes(2);
+    const notices = errorNotices(ui);
+    expect(notices).toHaveLength(1);
+    expect(notices[0].duration).toBe(8000);
+    // 標題、一句提示，最後說明字幕翻譯已經停了、之後要怎麼恢復
+    expect(notices[0].message).toBe(
+      [
+        i18n("page_error_http").replace("{status}", "401"),
+        i18n("page_error_hint_auth"),
+        "已停止翻譯這部影片的字幕。問題解決後請重新整理頁面。",
+      ].join("\n")
+    );
+    // 前兩行就是共用的錯誤說明的前兩行
+    expect(notices[0].message.split("\n").slice(0, 2)).toEqual(
+      formatPageErrorText(error, { i18n, secrets: [API_KEY] })
+        .split("\n")
+        .slice(0, 2)
+    );
+    expect(notices[0].message).not.toContain(API_KEY);
+    expect(notices[0].message).not.toContain("example.com");
+    expect(getCaptionLines()).toEqual(["Hello world.", "（這一句翻譯失敗）"]);
+  });
+
+  test("one dead key out of two does not stop the rest of the video", async () => {
+    // 兩把金鑰輪流用，第一個請求輪到壞的那一把
+    let calls = 0;
+    mockApiTranslate = jest.fn(({ text }) => {
+      calls += 1;
+      return calls === 1
+        ? Promise.reject(httpError(401))
+        : Promise.resolve({ trText: `譯:${text}` });
+    });
+    const video = setupPlayerDom();
+    const twoKeys = { ...openai, key: `${API_KEY},sk-test-OTHER-654321` };
+    const { ui } = await startProvider({
+      apiSetting: twoKeys,
+      transApis: [twoKeys],
+    });
+
+    postTimedText();
+    await flush();
+    expect(getCaptionLines()).toEqual(["Hello world.", "（這一句翻譯失敗）"]);
+
+    // 原因照樣說明，但不說「已停止」，兩把金鑰都看不到
+    const notices = errorNotices(ui);
+    expect(notices).toHaveLength(1);
+    expect(notices[0].message).toBe(
+      `${i18n("page_error_http").replace("{status}", "401")}\n${i18n(
+        "page_error_hint_auth"
+      )}`
+    );
+    expect(notices[0].message).not.toContain("sk-test");
+
+    // 拖到後面（停下來一會兒就會觸發預翻譯）：還沒送過的句子照常送出並翻好
+    video.currentTime = 100.5;
+    video.dispatchEvent(new Event("seeked"));
+    await waitForSeekSettle();
+    expect(getCaptionLines()).toEqual([
+      "Far away line here.",
+      "譯:Far away line here.",
+    ]);
+  });
+
+  test("a provider message shown for lack of a hint has the key and URLs removed", async () => {
+    mockApiTranslate = jest.fn(() =>
+      Promise.reject(
+        httpError(400, {
+          error: {
+            message: `Bad request for ${API_KEY} at https://example.com/v1?x=1`,
+          },
+        })
+      )
+    );
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postTimedText();
+    await flush();
+
+    const [notice] = errorNotices(ui);
+    expect(notice.message).toContain("HTTP 400");
+    expect(notice.message).toContain("[REDACTED]");
+    expect(notice.message).not.toContain(API_KEY);
+    expect(notice.message).not.toContain("x=1");
+  });
+
+  test("a missing key is explained once per video, also after the subtitles restart", async () => {
+    setupPlayerDom();
+    mockApiTranslate = jest.fn(() =>
+      Promise.reject(
+        Object.assign(new Error('"OpenAI" has no API key'), {
+          name: "MissingApiKeyError",
+          apiName: "OpenAI",
+          canFallback: true,
+        })
+      )
+    );
+    const { ui, updateSetting } = await startProvider();
+
+    postTimedText();
+    await flush();
+
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([
+      `${i18n("page_error_missing_key").replace("{name}", "OpenAI")}\n${i18n(
+        "subtitle_translate_stopped"
+      )}`,
+    ]);
+
+    // 新的管理器會再失敗一次，但同一部影片不再重複通知
+    updateSetting("showOrigin", true);
+    updateSetting("showOrigin", false);
+    await flush();
+    expect(mockApiTranslate.mock.calls.length).toBeGreaterThan(2);
+    expect(errorNotices(ui)).toHaveLength(1);
+
+    // 換了影片就再說一次
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+    postTimedText();
+    await flush();
+    expect(errorNotices(ui)).toHaveLength(2);
+  });
+
+  test("a temporary failure is explained at most once a minute", async () => {
+    let now = 1700000000000;
+    jest.spyOn(Date, "now").mockImplementation(() => now);
+    mockApiTranslate = jest.fn(() => Promise.reject(httpError(503)));
+    const video = setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postTimedText();
+    await flush();
+    expect(mockApiTranslate).toHaveBeenCalledTimes(2);
+    expect(errorNotices(ui)).toHaveLength(1);
+    expect(errorNotices(ui)[0].message).toBe(
+      `${i18n("page_error_http").replace("{status}", "503")}\n${i18n(
+        "page_error_hint_server"
+      )}`
+    );
+
+    // 30 秒後重試又失敗：離上次通知不到一分鐘，不再跳
+    now += 31000;
+    seek(video, 0.5);
+    await flush();
+    expect(mockApiTranslate).toHaveBeenCalledTimes(4);
+    expect(errorNotices(ui)).toHaveLength(1);
+  });
+
+  test("the same temporary failure is explained again after a minute", async () => {
+    let now = 1700000000000;
+    jest.spyOn(Date, "now").mockImplementation(() => now);
+    mockApiTranslate = jest.fn(() => Promise.reject(httpError(503)));
+    const video = setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postTimedText();
+    await flush();
+    expect(errorNotices(ui)).toHaveLength(1);
+
+    now += 61000;
+    seek(video, 0.5);
+    await flush();
+    expect(errorNotices(ui)).toHaveLength(2);
+  });
+
+  test("a failed AI segmentation says so, gives the reason, and still shows built-in subtitles", async () => {
+    mockApiSubtitle = jest.fn(() => Promise.reject(httpError(401)));
+    mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+    setupPlayerDom();
+    const { ui } = await startProvider({ segSlug: "openai" });
+
+    postTimedText();
+    await flush();
+
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([
+      `${i18n("subtitle_ai_segment_failed")}\n${i18n("page_error_hint_auth")}`,
+    ]);
+    expect(errorNotices(ui)[0].message).toContain(
+      "AI 斷句失敗，這一段改用內建斷句。"
+    );
+    expect(getCaptionLines()).toEqual(["Hello world.", "譯文"]);
+  });
+
+  test("a segmentation service without a key is named in the notice", async () => {
+    mockApiSubtitle = jest.fn(() =>
+      Promise.reject(
+        Object.assign(new Error('"OpenAI" has no API key'), {
+          name: "MissingApiKeyError",
+          apiName: "OpenAI",
+          canFallback: false,
+        })
+      )
+    );
+    setupPlayerDom();
+    const { ui } = await startProvider({ segSlug: "openai" });
+
+    postTimedText();
+    await flush();
+
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([
+      `${i18n("subtitle_ai_segment_failed")}\n${i18n(
+        "page_error_missing_key_only"
+      ).replace("{name}", "OpenAI")}`,
+    ]);
+  });
+
+  test("a segmentation failure with nothing useful to add shows only the first line", async () => {
+    mockApiSubtitle = jest.fn(() => Promise.reject(new Error("")));
+    setupPlayerDom();
+    const { ui } = await startProvider({ segSlug: "openai" });
+
+    postTimedText();
+    await flush();
+
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([
+      i18n("subtitle_ai_segment_failed"),
+    ]);
+  });
+
+  test("a failed video-context analysis is reported and the subtitles still load", async () => {
+    mockApiSummarizeContext = jest.fn(() => Promise.reject(httpError(402)));
+    mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+    setupPlayerDom();
+    const { ui } = await startProvider({ aiContextSlug: "openai" });
+
+    // 內容分析至少要 200 個字的逐字稿才會啟動
+    postTimedText([
+      [0, 2000, "Hello world."],
+      [2000, 2000, `${"word ".repeat(60)}end.`],
+    ]);
+    await flush();
+
+    expect(mockApiSummarizeContext).toHaveBeenCalledTimes(1);
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([
+      `${i18n("subtitle_ai_context_failed")}\n${i18n(
+        "page_error_hint_billing"
+      )}`,
+    ]);
+    expect(getCaptionLines()).toEqual(["Hello world.", "譯文"]);
+  });
+
+  test("switching to another segmentation service that also fails is explained again", async () => {
+    mockApiSubtitle = jest.fn(() => Promise.reject(httpError(401)));
+    mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+    setupPlayerDom();
+    const other = { ...openai, apiSlug: "other", apiName: "Other" };
+    const { ui, updateSetting } = await startProvider({
+      segSlug: "openai",
+      transApis: [openai, other],
+    });
+
+    postTimedText();
+    await flush();
+    expect(errorNotices(ui)).toHaveLength(1);
+
+    updateSetting("segSlug", "other");
+    await flush();
+
+    expect(mockApiSubtitle).toHaveBeenCalledTimes(2);
+    expect(errorNotices(ui).map((item) => item.message)).toEqual(
+      Array(2).fill(
+        `${i18n("subtitle_ai_segment_failed")}\n${i18n("page_error_hint_auth")}`
+      )
+    );
+  });
+
+  test("switching to another context service that also fails is explained again", async () => {
+    mockApiSummarizeContext = jest.fn(() => Promise.reject(httpError(402)));
+    mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+    setupPlayerDom();
+    const other = { ...openai, apiSlug: "other", apiName: "Other" };
+    const { ui, updateSetting } = await startProvider({
+      aiContextSlug: "openai",
+      transApis: [openai, other],
+    });
+
+    postTimedText([
+      [0, 2000, "Hello world."],
+      [2000, 2000, `${"word ".repeat(60)}end.`],
+    ]);
+    await flush();
+    expect(errorNotices(ui)).toHaveLength(1);
+
+    updateSetting("aiContextSlug", "other");
+    await flush();
+
+    expect(mockApiSummarizeContext).toHaveBeenCalledTimes(2);
+    expect(errorNotices(ui).map((item) => item.message)).toEqual(
+      Array(2).fill(
+        `${i18n("subtitle_ai_context_failed")}\n${i18n(
+          "page_error_hint_billing"
+        )}`
+      )
+    );
+  });
+
+  test("nothing is reported when everything works", async () => {
+    mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postTimedText();
+    await flush();
+
+    expect(errorNotices(ui)).toEqual([]);
+    expect(getCaptionLines()).toEqual(["Hello world.", "譯文"]);
+  });
+});
+
+// 「雙語字幕載入失敗」原本只停 2 秒，常常還沒看到就不見了
+describe("the 'subtitles failed to load' notice", () => {
+  const loadFailedNotices = (ui) =>
+    ui.notifications.filter(
+      (item) => item.message === i18n("subtitle_load_failed")
+    );
+
+  test("stays for six seconds when the caption tracks cannot be read", async () => {
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+    mockCaptionTracksError = new Error("network down");
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postTimedText();
+    await flush();
+
+    expect(loadFailedNotices(ui)).toHaveLength(1);
+    expect(loadFailedNotices(ui)[0].duration).toBe(6000);
+  });
+
+  test("stays for six seconds when starting the captions fails", async () => {
+    setupPlayerDom();
+    const { ui } = await startProvider();
+    // 字幕都處理好了，最後接上播放器時出錯
+    ui.hideYtCaption = () => {
+      throw new Error("player changed");
+    };
+
+    postTimedText();
+    await flush();
+
+    expect(loadFailedNotices(ui)).toHaveLength(1);
+    expect(loadFailedNotices(ui)[0].duration).toBe(6000);
+  });
+
+  test("the player button gets the wording for its screen-reader name", async () => {
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    expect(ui.i18n("subtitle_menu_button")).toBe(i18n("subtitle_menu_button"));
+    expect(i18n("subtitle_menu_button")).toBe("字幕設定");
+  });
+});
+
+// 以前讀不到字幕軌清單、字幕是空的或拿不到時，只閃過「開始處理字幕資料...」就沒有下文。
+// 現在能用手上的字幕就直接用；真的不行時在播放器上說「載入失敗」並接一句原因
+describe("when the watch page's track list or the subtitle data is missing", () => {
+  const TIMEDTEXT = `https://www.youtube.com/api/timedtext?v=${VIDEO_ID}`;
+  const eventsJson = (lines = LINES) =>
+    JSON.stringify({
+      events: lines.map(([tStartMs, dDurationMs, utf8]) => ({
+        tStartMs,
+        dDurationMs,
+        segs: [{ utf8 }],
+      })),
+    });
+  const noDataNotice = [
+    i18n("subtitle_load_failed"),
+    i18n("subtitle_load_failed_no_data"),
+  ].join("\n");
+  const emptyNotice = [
+    i18n("subtitle_load_failed"),
+    i18n("subtitle_load_failed_empty"),
+  ].join("\n");
+
+  const postRaw = (query, response) =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          type: MSG_XHR_DATA_YOUTUBE,
+          url: `${TIMEDTEXT}&${query}`,
+          response,
+        },
+        source: window,
+      })
+    );
+
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    global.fetch = jest.fn(() => Promise.resolve({ ok: false, status: 403 }));
+  });
+
+  afterEach(() => {
+    if (originalFetch) {
+      global.fetch = originalFetch;
+    } else {
+      delete global.fetch;
+    }
+  });
+
+  test("the wording of the two reasons", () => {
+    expect(noDataNotice).toBe("雙語字幕載入失敗！\n無法取得這條字幕的內容。");
+    expect(emptyNotice).toBe("雙語字幕載入失敗！\n這條字幕沒有任何文字。");
+  });
+
+  test("without the track list, the subtitles already received are used and nothing is fetched", async () => {
+    mockCaptionTracksResult = {};
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postRaw("lang=en&fmt=json3", eventsJson());
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+    expect(translatedTexts()).toEqual(["Hello world.", "Second line."]);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(errorNotices(ui)).toEqual([]);
+  });
+
+  test("a track without a usable address in the list counts as no list", async () => {
+    mockCaptionTracksResult = {
+      captionTracks: [{ languageCode: "en" }],
+      fullDescription: "",
+    };
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postRaw("lang=en&fmt=json3", eventsJson());
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(ui.notifications.map((item) => item.message)).not.toContain(
+      i18n("subtitle_load_failed")
+    );
+  });
+
+  test("for YouTube's auto-translated captions, the original is asked from the same timedtext address", async () => {
+    mockCaptionTracksResult = {};
+    global.fetch = jest.fn(() =>
+      Promise.resolve({ ok: true, json: () => JSON.parse(eventsJson()) })
+    );
+    setupPlayerDom();
+    await startProvider();
+
+    postRaw(
+      "lang=en&kind=asr&name=English&tlang=zh-Hant&fmt=json3&pot=TOKEN",
+      eventsJson([[0, 2000, "（YouTube 自動翻譯的字）"]])
+    );
+    await flush();
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const fetched = new URL(global.fetch.mock.calls[0][0]);
+    expect(fetched.origin + fetched.pathname).toBe(
+      "https://www.youtube.com/api/timedtext"
+    );
+    expect(Object.fromEntries(fetched.searchParams)).toEqual({
+      v: VIDEO_ID,
+      lang: "en",
+      kind: "asr",
+      fmt: "json3",
+      pot: "TOKEN",
+    });
+    // 用的是要回來的原文，不是 YouTube 翻好的那一份
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+  });
+
+  test("if that request fails, the player says so, and the next attempt says it again", async () => {
+    mockCaptionTracksResult = {};
+    setupPlayerDom();
+    const { ui } = await startProvider();
+    const query = "lang=en&kind=asr&tlang=zh-Hant&fmt=json3";
+
+    postRaw(query, eventsJson());
+    await flush();
+
+    expect(errorNotices(ui)).toEqual([
+      { message: noDataNotice, duration: 8000, options: { isError: true } },
+    ]);
+    expect(document.querySelector(".kiss-caption-window")).toBeNull();
+
+    // 同一條字幕再送來一次（例如使用者重開字幕）：會再試一次，失敗也會再說一次
+    postRaw(query, eventsJson());
+    await flush();
+
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(errorNotices(ui)).toHaveLength(2);
+  });
+
+  test("data that cannot be read is explained", async () => {
+    mockCaptionTracksResult = {};
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postRaw("lang=en&fmt=srv3", "<timedtext><body></body></timedtext>");
+    await flush();
+
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([
+      noDataNotice,
+    ]);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  test("with the track list, a failed request for the chosen track is explained too", async () => {
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    // 清單只有英文字幕：法文的請求會改抓英文那一條
+    postRaw("lang=fr&fmt=json3", eventsJson());
+    await flush();
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([
+      noDataNotice,
+    ]);
+  });
+
+  test("a track with no lines is explained as empty", async () => {
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postRaw("lang=en&fmt=json3", '{"events":[]}');
+    await flush();
+
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([emptyNotice]);
+  });
+
+  test("a track whose lines have no visible text is explained as empty", async () => {
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postRaw(
+      "lang=en&fmt=json3",
+      JSON.stringify({
+        events: [
+          { tStartMs: 0, dDurationMs: 1000 },
+          { tStartMs: 1000, dDurationMs: 1000, segs: [{ utf8: "\u200B " }] },
+        ],
+      })
+    );
+    await flush();
+
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([emptyNotice]);
+    expect(document.querySelector(".kiss-caption-window")).toBeNull();
+  });
+
+  test("nothing is shown when the viewer turned off subtitle load notifications", async () => {
+    mockCaptionTracksResult = {};
+    setupPlayerDom();
+    const { ui } = await startProvider({ showLoadNotification: false });
+
+    // 分兩次送：同時送的話，前一則還沒讀完字幕軌清單就被後一則取代，根本走不到通知
+    postRaw("lang=en&fmt=json3", "not json");
+    await flush();
+    postRaw("lang=de&fmt=json3", '{"events":[]}');
+    await flush();
+
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(errorNotices(ui)).toEqual([]);
+  });
+
+  test("a retry that works takes the failure notice down, so the success notice shows", async () => {
+    mockCaptionTracksResult = {};
+    setupPlayerDom();
+    const { ui } = await startProvider();
+    const query = "lang=en&kind=asr&tlang=zh-Hant&fmt=json3";
+
+    postRaw(query, eventsJson());
+    await flush();
+    expect(errorNotices(ui).map((item) => item.message)).toEqual([
+      noDataNotice,
+    ]);
+    expect(ui.hiddenAt).toEqual([]);
+    const shownBeforeRetry = ui.notifications.length;
+
+    // 失敗說明還在畫面上（8 秒內）時，同一條字幕又送來，這次拿得到
+    global.fetch = jest.fn(() =>
+      Promise.resolve({ ok: true, json: () => JSON.parse(eventsJson()) })
+    );
+    postRaw(query, eventsJson());
+    await flush();
+
+    // 先收掉失敗說明，再顯示「開始處理字幕資料...」，最後是「載入成功」
+    expect(ui.hiddenAt).toEqual([shownBeforeRetry]);
+    const after = ui.notifications
+      .slice(shownBeforeRetry)
+      .map((item) => item.message);
+    expect(after[0]).toBe(i18n("starting_to_process_subtitle"));
+    expect(after).toContain(i18n("subtitle_load_succeed"));
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+  });
+
+  test("once the failure notice has gone by itself, a new load does not hide anything", async () => {
+    const realNow = Date.now();
+    const now = jest.spyOn(Date, "now").mockReturnValue(realNow);
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postRaw("lang=en&fmt=json3", '{"events":[]}');
+    await flush();
+    expect(errorNotices(ui)).toHaveLength(1);
+
+    // 8 秒過了，說明已經自己消失：這時畫面上可能是別的通知，不能亂收
+    now.mockReturnValue(realNow + 8001);
+    postRaw("lang=de&fmt=json3", '{"events":[]}');
+    await flush();
+
+    expect(ui.hiddenAt).toEqual([]);
+    expect(errorNotices(ui)).toHaveLength(2);
+  });
+
+  test("a failure that comes back after the viewer moved to another video is not shown", async () => {
+    mockCaptionTracksResult = {};
+    const response = createDeferred();
+    global.fetch = jest.fn(() => response.promise);
+    setupPlayerDom();
+    const { ui } = await startProvider();
+
+    postRaw("lang=en&tlang=zh-Hant&fmt=json3", eventsJson());
+    await flush();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+
+    window.history.replaceState({}, "", "/watch?v=other");
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+    response.resolve({ ok: false, status: 403 });
+    await flush();
+
+    expect(errorNotices(ui)).toEqual([]);
+  });
+});
+
+describe("parts AI segmentation has not reached yet", () => {
+  // 第一塊（前兩句）AI 已經斷好，第二塊（100 秒之後）要等播放位置靠近才處理
+  const firstChunk = [
+    {
+      start: 0,
+      end: 1500,
+      text: "Hello world.",
+      translation: "你好，世界。",
+      _ei: 0,
+    },
+    {
+      start: 2000,
+      end: 4000,
+      text: "Second line.",
+      translation: "第二句。",
+      _ei: 1,
+    },
+  ];
+  const secondChunk = [
+    {
+      start: 100000,
+      end: 104000,
+      text: "Far away line here. Another one.",
+      translation: "遠方的句子。",
+      _ei: 1,
+    },
+  ];
+
+  async function startWithAiSegmentation(setting = {}) {
+    const second = createDeferred();
+    mockApiSubtitle = jest
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve(firstChunk))
+      .mockImplementationOnce(() => second.promise);
+    const video = setupPlayerDom();
+    const provider = await startProvider({ segSlug: "openai", ...setting });
+    postTimedText();
+    await flush();
+    return { video, second, ...provider };
+  }
+
+  test("show the built-in original instead of a blank box, and never send it for translation", async () => {
+    const { video } = await startWithAiSegmentation();
+    expect(getCaptionLines()).toEqual(["Hello world.", "你好，世界。"]);
+    expect(mockApiSubtitle).toHaveBeenCalledTimes(1);
+
+    seek(video, 101);
+
+    expect(getPaperDisplay()).toBe("block");
+    expect(getCaptionLines()).toEqual(["Far away line here.", "..."]);
+    // 第二塊這時才送去 AI 斷句；暫時顯示的原文不進清單、不送翻譯
+    expect(mockApiSubtitle).toHaveBeenCalledTimes(2);
+    expect(mockLists[0].subtitles.map((sub) => sub.text)).toEqual([
+      "Hello world.",
+      "Second line.",
+    ]);
+    expect(mockApiTranslate).not.toHaveBeenCalled();
+
+    seek(video, 103);
+    expect(getCaptionLines()).toEqual(["Another one.", "..."]);
+  });
+
+  test("the AI result replaces the provisional line when it arrives", async () => {
+    const { video, second } = await startWithAiSegmentation();
+    seek(video, 101);
+    expect(getCaptionLines()).toEqual(["Far away line here.", "..."]);
+
+    second.resolve(secondChunk);
+    await flush();
+
+    expect(getCaptionLines()).toEqual([
+      "Far away line here. Another one.",
+      "遠方的句子。",
+    ]);
+    seek(video, 103);
+    expect(getCaptionLines()).toEqual([
+      "Far away line here. Another one.",
+      "遠方的句子。",
+    ]);
+  });
+
+  test("gaps between sentences in a finished part stay empty", async () => {
+    const { video } = await startWithAiSegmentation();
+
+    // 1.5～2 秒之間 AI 的句子已經結束，內建斷句的那一句還沒：不能閃出沒翻譯的原文
+    seek(video, 1.7);
+
+    expect(getPaperDisplay()).toBe("none");
+  });
+
+  test("translation-only mode shows the provisional original too", async () => {
+    const { video } = await startWithAiSegmentation({ isBilingual: false });
+    expect(getCaptionLines()).toEqual(["你好，世界。"]);
+
+    seek(video, 101);
+
+    expect(getCaptionLines()).toEqual(["Far away line here."]);
+  });
+
+  test("the built-in lines are computed once per track, only when needed", async () => {
+    const { video } = await startWithAiSegmentation();
+    expect(mockProvisionalBuilds).toEqual([]);
+
+    seek(video, 101);
+    seek(video, 103);
+    seek(video, 50);
+    seek(video, 101.5);
+
+    // 整份字幕（4 個片段）只算一次
+    expect(mockProvisionalBuilds).toEqual([4]);
+  });
+
+  test("a new video starts without the previous video's provisional lines", async () => {
+    const { video } = await startWithAiSegmentation();
+    seek(video, 101);
+    expect(getCaptionLines()).toEqual(["Far away line here.", "..."]);
+
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+    // 換影片時 YouTube 會從頭播放；AI 斷句從播放位置所在的那一塊開始，所以這裡也要回到開頭
+    video.currentTime = 0;
+    mockApiSubtitle = jest
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          {
+            start: 0,
+            end: 2000,
+            text: "New video line one.",
+            translation: "新影片第一句。",
+            _ei: 0,
+          },
+          {
+            start: 2000,
+            end: 4000,
+            text: "And line number two.",
+            translation: "第二句。",
+            _ei: 1,
+          },
+        ])
+      )
+      .mockImplementation(() => createDeferred().promise);
+    postTimedText([
+      [0, 2000, "New video line one."],
+      [2000, 2000, "And line number two."],
+      [200000, 2000, "Much later in the new video."],
+    ]);
+    await flush();
+
+    // 回到上一部影片顯示過暫時原文的 101 秒：新影片在這裡沒有字幕，不能冒出上一部的句子
+    seek(video, 101);
+    expect(getPaperDisplay()).toBe("none");
+
+    seek(video, 201);
+    expect(getCaptionLines()).toEqual(["Much later in the new video.", "..."]);
+    // 上一部（4 個片段）與這一部（3 個片段）各算一次
+    expect(mockProvisionalBuilds).toEqual([4, 3]);
+  });
+
+  test("built-in segmentation never computes provisional lines", async () => {
+    mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+    const video = setupPlayerDom();
+    await startProvider();
+    postTimedText();
+    await flush();
+    expect(getCaptionLines()).toEqual(["Hello world.", "譯文"]);
+
+    seek(video, 50);
+
+    expect(getPaperDisplay()).toBe("none");
+    expect(mockProvisionalBuilds).toEqual([]);
+  });
+
+  test("a single-chunk video needs no provisional lines once the chunk is done", async () => {
+    mockApiSubtitle = jest.fn(() =>
+      Promise.resolve([
+        {
+          start: 0,
+          end: 1000,
+          text: "Hello world.",
+          translation: "你好，世界。",
+          _ei: 1,
+        },
+      ])
+    );
+    const video = setupPlayerDom();
+    await startProvider({ segSlug: "openai", chunkLength: 2000 });
+    postTimedText([
+      [0, 2000, "Hello world."],
+      [5000, 2000, "Dropped by the AI."],
+    ]);
+    await flush();
+
+    seek(video, 6);
+
+    expect(getPaperDisplay()).toBe("none");
+    expect(mockProvisionalBuilds).toEqual([]);
+  });
+
+  test("while the first chunk is still streaming, lines it has not reached show the built-in original", async () => {
+    // 第一塊只流回第一句，整塊還沒完成
+    mockApiSubtitle = jest.fn(({ onSubtitleChunk }) => {
+      onSubtitleChunk({
+        subtitles: [
+          {
+            start: 0,
+            end: 1500,
+            text: "Hello world.",
+            translation: "你好，世界。",
+            _ei: 0,
+          },
+        ],
+      });
+      return createDeferred().promise;
+    });
+    const video = setupPlayerDom();
+    await startProvider({ segSlug: "openai" });
+    postTimedText();
+    await flush();
+    expect(getCaptionLines()).toEqual(["Hello world.", "你好，世界。"]);
+
+    // 第一句已經有正式字幕，它後面的空檔不補原文
+    seek(video, 1.7);
+    expect(getPaperDisplay()).toBe("none");
+
+    // 第二句 AI 還沒斷到：先顯示內建斷句的原文
+    seek(video, 2.5);
+    expect(getCaptionLines()).toEqual(["Second line.", "..."]);
+    expect(mockApiTranslate).not.toHaveBeenCalled();
+  });
+
+  test("a line the AI left out of a finished part does not come back as a stuck original", async () => {
+    // 第一塊有兩個片段，AI 只回了涵蓋第一個片段時間的一句；第二塊（100 秒之後）還沒處理
+    mockApiSubtitle = jest
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          {
+            start: 0,
+            end: 1000,
+            text: "Hello world.",
+            translation: "你好，世界。",
+            _ei: 1,
+          },
+        ])
+      )
+      .mockImplementation(() => createDeferred().promise);
+    const video = setupPlayerDom();
+    await startProvider({ segSlug: "openai" });
+    postTimedText([
+      [0, 2000, "Hello world, this"],
+      [5000, 2000, "is left out by the AI."],
+      [100000, 2000, "Far away line here."],
+    ]);
+    await flush();
+    expect(getCaptionLines()).toEqual(["Hello world.", "你好，世界。"]);
+    expect(mockApiSubtitle).toHaveBeenCalledTimes(1);
+
+    // 這一塊已經處理完：AI 沒給字幕的地方維持空白，不顯示永遠等不到翻譯的原文
+    seek(video, 6);
+    expect(getPaperDisplay()).toBe("none");
+
+    // 還沒處理的那一塊照樣先顯示原文
+    seek(video, 101);
+    expect(getCaptionLines()).toEqual(["Far away line here.", "..."]);
+  });
+});
+
+// 從影片中段開始看（續看、分享連結帶時間、先拖進度再開字幕）：先處理正在看的那一塊
+describe("AI segmentation starts where the viewer is", () => {
+  const firstEventStarts = () =>
+    mockApiSubtitle.mock.calls.map(([params]) => params.events[0].start);
+
+  test("the part being watched is sent first, not the opening of the video", async () => {
+    mockApiSubtitle = jest.fn(() => createDeferred().promise);
+    const video = setupPlayerDom();
+    await startProvider({ segSlug: "openai" });
+
+    video.currentTime = 101;
+    postTimedText();
+    await flush();
+
+    expect(firstEventStarts()).toEqual([100000]);
+    expect(mockApiSubtitle.mock.calls[0][0].chunkSign).toBe(
+      "100000 --> 104000"
+    );
+  });
+
+  test("at the start of the video the opening part is sent first, as before", async () => {
+    mockApiSubtitle = jest.fn(() => createDeferred().promise);
+    setupPlayerDom();
+    await startProvider({ segSlug: "openai" });
+
+    postTimedText();
+    await flush();
+
+    expect(firstEventStarts()).toEqual([0]);
+  });
+
+  // 廣告和影片共用同一個 video 節點：片頭廣告播到 101 秒不代表影片要從 101 秒開始處理
+  test("while an ad is playing, the ad's own time is not used", async () => {
+    mockApiSubtitle = jest.fn(() => createDeferred().promise);
+    const video = setupPlayerDom();
+    document.querySelector(".html5-video-player").classList.add("ad-showing");
+    await startProvider({ segSlug: "openai" });
+
+    video.currentTime = 101;
+    postTimedText();
+    await flush();
+
+    expect(firstEventStarts()).toEqual([0]);
+  });
+
+  test("the lines of that part show up and the opening part is fetched when playback goes back", async () => {
+    mockApiSubtitle = jest.fn(({ events }) =>
+      events[0].start === 100000
+        ? Promise.resolve([
+            {
+              start: 100000,
+              end: 104000,
+              text: "Far away line here. Another one.",
+              translation: "遠方的句子。",
+              _ei: 1,
+            },
+          ])
+        : createDeferred().promise
+    );
+    const video = setupPlayerDom();
+    await startProvider({ segSlug: "openai" });
+
+    video.currentTime = 101;
+    postTimedText();
+    await flush();
+
+    expect(getCaptionLines()).toEqual([
+      "Far away line here. Another one.",
+      "遠方的句子。",
+    ]);
+    expect(firstEventStarts()).toEqual([100000]);
+
+    // 倒回開頭：這時才處理開頭那一塊
+    seek(video, 1);
+    expect(firstEventStarts()).toEqual([100000, 0]);
+  });
+
+  // 開頭還沒處理好時按「下一句」：下一句正式字幕在 100 秒，中間夾著還沒處理的地方，不能直接跳過去
+  test("the next-line key does not jump over a part that is not processed yet", async () => {
+    mockApiSubtitle = jest.fn(({ events }) =>
+      events[0].start === 100000
+        ? Promise.resolve([
+            {
+              start: 100000,
+              end: 104000,
+              text: "Far away line here. Another one.",
+              translation: "遠方的句子。",
+              _ei: 1,
+            },
+          ])
+        : createDeferred().promise
+    );
+    const video = setupPlayerDom();
+    await startProvider({
+      segSlug: "openai",
+      nextLineShortcut: ["KeyD"],
+    });
+    video.currentTime = 101;
+    postTimedText();
+    await flush();
+    seek(video, 1);
+
+    const pressNext = () => {
+      const down = new KeyboardEvent("keydown", {
+        code: "KeyD",
+        bubbles: true,
+        cancelable: true,
+      });
+      down.mockTrusted = true;
+      document.body.dispatchEvent(down);
+      const up = new KeyboardEvent("keyup", { code: "KeyD", bubbles: true });
+      up.mockTrusted = true;
+      document.body.dispatchEvent(up);
+      return down;
+    };
+    const event = pressNext();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(video.currentTime).toBe(1);
+  });
+});
+
+// 字幕框拖好的位置：這個分頁裡換影片照用，也存起來給之後的影片用
+describe("remembered caption position", () => {
+  const PLAYER_HEIGHT = 400;
+  const getCaptionBottom = () =>
+    parseFloat(document.querySelector(".kiss-caption-paper").style.bottom);
+
+  function setupSizedPlayer() {
+    const video = setupPlayerDom();
+    Object.defineProperty(
+      document.querySelector(".html5-video-player"),
+      "clientHeight",
+      { value: PLAYER_HEIGHT, configurable: true }
+    );
+    return video;
+  }
+
+  // 把字幕框從現在的位置拖到離底部 bottomPx 的地方
+  function dragCaptionTo(bottomPx) {
+    const paper = document.querySelector(".kiss-caption-paper");
+    const container = document.querySelector(".kiss-caption-container");
+    const handle = document.querySelector(".kiss-caption-window");
+    Object.defineProperty(container, "clientHeight", {
+      value: PLAYER_HEIGHT,
+      configurable: true,
+    });
+    container.getBoundingClientRect = () => ({ bottom: PLAYER_HEIGHT });
+    paper.getBoundingClientRect = () => ({
+      bottom: PLAYER_HEIGHT - getCaptionBottom(),
+    });
+    const from = getCaptionBottom();
+
+    handle.dispatchEvent(
+      new MouseEvent("mousedown", { button: 0, clientY: 1000 })
+    );
+    document.dispatchEvent(
+      new MouseEvent("mousemove", { clientY: 1000 - (bottomPx - from) })
+    );
+    document.dispatchEvent(new MouseEvent("mouseup", {}));
+  }
+
+  test("without a saved position the box starts at the default place and nothing is written", async () => {
+    setupSizedPlayer();
+    await startProvider();
+
+    postTimedText();
+    await flush();
+
+    expect(getCaptionBottom()).toBe(20);
+    expect(mockSavedSubtitlePos).toEqual([]);
+  });
+
+  test("the saved position is read once and used for the caption box", async () => {
+    const read = jest.fn(() => Promise.resolve({ bottomRatio: 0.25 }));
+    mockReadSubtitlePos = read;
+    setupSizedPlayer();
+    await startProvider();
+    await flush();
+
+    postTimedText();
+    await flush();
+
+    expect(getCaptionBottom()).toBe(100);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(mockSavedSubtitlePos).toEqual([]);
+  });
+
+  test("a saved position that arrives after the captions started is applied then", async () => {
+    const pending = createDeferred();
+    mockReadSubtitlePos = () => pending.promise;
+    setupSizedPlayer();
+    await startProvider();
+    postTimedText();
+    await flush();
+    expect(getCaptionBottom()).toBe(20);
+
+    pending.resolve({ bottomRatio: 0.25 });
+    await flush();
+
+    expect(getCaptionBottom()).toBe(100);
+  });
+
+  test("a late saved position does not move a box the viewer already dragged", async () => {
+    const pending = createDeferred();
+    mockReadSubtitlePos = () => pending.promise;
+    setupSizedPlayer();
+    await startProvider();
+    postTimedText();
+    await flush();
+    dragCaptionTo(200);
+
+    pending.resolve({ bottomRatio: 0.25 });
+    await flush();
+
+    expect(getCaptionBottom()).toBe(200);
+    // 之後重開字幕也是用拖出來的位置
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+    postTimedText();
+    await flush();
+    expect(getCaptionBottom()).toBe(200);
+  });
+
+  test.each([
+    ["text instead of a number", { bottomRatio: "0.25" }],
+    ["a number outside the player", { bottomRatio: 7 }],
+    ["an unrelated object", { top: 10 }],
+    ["not an object", "0.25"],
+  ])("a saved value that is %s is ignored", async (_, saved) => {
+    mockReadSubtitlePos = () => Promise.resolve(saved);
+    setupSizedPlayer();
+    await startProvider();
+    await flush();
+
+    postTimedText();
+    await flush();
+
+    expect(getCaptionBottom()).toBe(20);
+  });
+
+  test("a failed read leaves the default place and the captions still work", async () => {
+    mockReadSubtitlePos = () =>
+      Promise.reject(new Error("Extension context invalidated."));
+    mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+    setupSizedPlayer();
+    await startProvider();
+    await flush();
+
+    postTimedText();
+    await flush();
+
+    expect(getCaptionBottom()).toBe(20);
+    expect(getCaptionLines()).toEqual(["Hello world.", "譯文"]);
+  });
+
+  test("dragging saves the position, and the next video starts there", async () => {
+    const read = jest.fn(() => Promise.resolve(null));
+    mockReadSubtitlePos = read;
+    setupSizedPlayer();
+    await startProvider();
+    postTimedText();
+    await flush();
+
+    dragCaptionTo(100);
+
+    expect(mockSavedSubtitlePos).toEqual([{ bottomRatio: 0.25 }]);
+
+    // 換下一部影片：新的字幕框直接在同一個位置，不必再讀儲存空間
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+    postTimedText();
+    await flush();
+    expect(getCaptionBottom()).toBe(100);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test("turning YouTube's CC button off and on keeps the dragged position", async () => {
+    setupPlayerDom({ withCcButton: true });
+    Object.defineProperty(
+      document.querySelector(".html5-video-player"),
+      "clientHeight",
+      { value: PLAYER_HEIGHT, configurable: true }
+    );
+    await startProvider();
+    postTimedText();
+    await flush();
+    dragCaptionTo(100);
+
+    const ccButton = document.querySelector("button.ytp-subtitles-button");
+    ccButton.setAttribute("aria-pressed", "false");
+    await flush();
+    expect(document.querySelector(".kiss-caption-paper")).toBeNull();
+    ccButton.setAttribute("aria-pressed", "true");
+    await flush();
+
+    expect(getCaptionBottom()).toBe(100);
+  });
+});
