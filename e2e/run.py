@@ -741,6 +741,50 @@ async def scenario_kobo_reader(playwright, opts):
         sixth_auth == {f"Bearer {SECOND_API_KEY}"},
         sixth_auth,
     )
+
+    # 標題中間夾著一個空的 <a aria-hidden="true">（Kobo 規則忽略 aria-hidden）：
+    # 整個標題一次送出，不會只把開頭的「Th」單獨送去翻；「隱藏原文」時標題的原文整個收起來
+    await page.evaluate(
+        "([n, kind, markup]) => window.addChapter(n, kind, markup)",
+        [7, pages.XHTML, pages.heading_chapter(7)],
+    )
+    heading_js = """() => {
+      const heading = document.getElementById("heading");
+      if (!heading) return null;
+      return {
+        wrappers: heading.querySelectorAll("cocogo-t").length,
+        busy: heading.querySelectorAll("cocogo-t [aria-busy]").length,
+        original: Array.from(heading.childNodes)
+          .filter((node) => !(node.nodeType === 1 && node.localName === "cocogo-t"))
+          .map((node) => node.textContent).join("").trim(),
+        translation: Array.from(heading.querySelectorAll(".cocogo-inner"))
+          .map((node) => node.textContent).join(" | "),
+      };
+    }"""
+
+    async def heading_settled():
+        frames = chapter_frames()
+        if len(frames) != 7:
+            return None
+        try:
+            state = await frames[6].evaluate(heading_js)
+        except Exception:  # noqa: BLE001  換頁中 frame 的執行環境會被換掉
+            return None
+        return state if state and state["wrappers"] and not state["busy"] else None
+
+    heading = await until(heading_settled, timeout=15) or {}
+    sent = [text for entry in mock("/__log") for text in (entry.get("texts") or [])]
+    heading_sent = [text for text in sent if "Harbor" in text or text.strip() == "Th"]
+    check(
+        "標題中間夾著空的 aria-hidden 錨點：整個標題一次送出，不會只送開頭的「Th」",
+        heading_sent == ["The Quiet Harbor"],
+        heading_sent,
+    )
+    check(
+        "這個標題只有一份譯文，隱藏原文時沒有殘留的原文",
+        heading.get("wrappers") == 1 and heading.get("original") == "",
+        heading,
+    )
     check("閱讀器頁面沒有 JS 錯誤", not env["errors"], env["errors"])
     await env["context"].close()
 
