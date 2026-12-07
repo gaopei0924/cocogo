@@ -9,6 +9,7 @@ import {
 import { logger } from "../libs/log.js";
 import { showMissingServiceNotice } from "./missingServiceNotice.js";
 import { injectJs, INJECTOR } from "../injectors/index.js";
+import { hasSubtitleService } from "./youtubeCaptionHook.js";
 
 // 各视频平台对应的字幕初始化拦截器配置
 // 目前仅配置了 YouTube 的匹配规则 (pattern) 及其对应的初始化引导器 (YouTubeInitializer)
@@ -41,13 +42,9 @@ export function runSubtitle({ href, setting }) {
     if (provider) {
       // 🔒 字幕選的翻譯服務已經不在清單裡（被刪除）：下面會退回預設的 Google 2，而且不經過
       //    「沒有金鑰」的判斷。使用者允許改用 Google 才照舊；否則不啟動字幕翻譯（字幕文字不會送出），
-      //    也不注入攔截腳本，只在使用者打開 YouTube 字幕時在播放器上說明原因
-      if (
-        !(setting.transApis || []).some(
-          (api) => api.apiSlug === subtitleSetting.apiSlug
-        ) &&
-        !isKeyFallbackActive(setting)
-      ) {
+      //    也不注入攔截腳本，只在使用者打開 YouTube 字幕時在播放器上說明原因。
+      //    背景頁提早登記攔截器時用的是同一個判斷（見 youtubeCaptionHook.js），兩邊要一致
+      if (!hasSubtitleService(setting) && !isKeyFallbackActive(setting)) {
         showMissingServiceNotice(setting.uiLang);
         return;
       }
@@ -55,6 +52,8 @@ export function runSubtitle({ href, setting }) {
       // 1. 注入底层的劫持脚本 (INJECTOR.subtitle)
       // 该操作会在原生页面环境中动态注入一段 JS 脚本，用以劫持底层的 XHR (XMLHttpRequest) 请求。
       // 这对于拦截 YouTube 的 timedtext 异步字幕请求并将其回传给当前扩展至关重要。
+      // Chrome／Edge 版的背景頁照同樣的條件，已經讓同一個攔截器在網頁一開始（document_start）就裝好
+      // （見 youtubeCaptionHook.js），這裡注入的會直接結束；留著給 Firefox、油猴版，以及登記不成的時候
       const id = "kiss-translator-inject-subtitle-js";
       injectJs(INJECTOR.subtitle, id);
 

@@ -7,7 +7,11 @@ import {
 } from "../apis/keyFallback.js";
 import { BilingualSubtitleManager } from "./BilingualSubtitleManager.js";
 import { YouTubeSubtitleList } from "./YouTubeSubtitleList.js";
-import { API_SPE_TYPES, isKeyFallbackEnabled } from "../config";
+import {
+  API_SPE_TYPES,
+  MSG_XHR_REPLAY_YOUTUBE,
+  isKeyFallbackEnabled,
+} from "../config";
 import { newI18n } from "../config";
 import { DEFAULT_UI_LANG } from "../libs/uiLanguage.js";
 import { getDocInfo } from "../libs/docInfo.js";
@@ -191,6 +195,10 @@ class YouTubeCaptionProvider {
       }
     });
 
+    // 打開影片時 CC 已經開著：播放器的第一個字幕請求常常比 Cocogo 啟動早，回應來的時候還沒人在聽。
+    // 上面開始聽之後，請頁面裡的攔截器把已經收到的那份再送一次（不會多送網路請求）
+    this.#requestReplay();
+
     window.addEventListener("yt-navigate-finish", () => {
       logger.debug("Youtube Provider: yt-navigate-finish", this.#videoId);
 
@@ -215,6 +223,10 @@ class YouTubeCaptionProvider {
       this.#subtitleAbortController?.abort();
       this.#subtitleAbortController = null;
       this.#playerUi.updateMenuProps();
+
+      // 新影片的字幕可能在這個事件之前就回來了：當時網址還是上一部影片、或處理到一半被上面清掉，
+      // 播放器不會再要一次，不補的話一樣停在「等待字幕中 [0%]」
+      this.#requestReplay();
     });
 
     waitForElement(CONTROLS_SELECTOR, (ytControls) => {
@@ -231,6 +243,27 @@ class YouTubeCaptionProvider {
     waitForElement(YT_AD_SELECTOR, (adContainer) => {
       this.#moAds(adContainer);
     });
+  }
+
+  /**
+   * 請頁面裡的字幕攔截器（injectors/xmlhttp.js）把目前這部影片已經收到的字幕再送一次。
+   * 攔截器只重送頁面裡已經拿到的回應，不會多送網路請求；沒收過、或收到的是別部影片的就不回。
+   * 回來的資料照一般攔截到的字幕處理：同一條字幕軌已經處理好或正在處理時會略過。
+   *
+   * @private
+   * @returns {void}
+   */
+  #requestReplay() {
+    const videoId = this.#videoId;
+    if (!videoId) return;
+    try {
+      window.postMessage(
+        { type: MSG_XHR_REPLAY_YOUTUBE, videoId },
+        window.location.origin
+      );
+    } catch (error) {
+      logger.debug("Youtube Provider: request timedtext replay", error);
+    }
   }
 
   /**

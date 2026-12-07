@@ -84,6 +84,25 @@ describe("序列化進頁面的注入器", () => {
     expect(pageErrors).toEqual([]);
   });
 
+  test("油猴路徑注入字幕攔截器：序列化後照樣能執行，XMLHttpRequest.open 換成攔截的版本", () => {
+    const id = "cocogo-test-inject-subtitle";
+    const installedKey = Symbol.for("cocogo.youtube.timedtext");
+    try {
+      injectJs(INJECTOR.subtitle, id);
+
+      expect(document.getElementById(id)?.textContent).toBe(
+        `(${XMLHttpRequestInjector})()`
+      );
+      // 用到模組範圍的變數的話，序列化後在頁面裡會 ReferenceError
+      expect(pageErrors).toEqual([]);
+      expect(XMLHttpRequest.prototype.open).not.toBe(originalXhrOpen);
+      expect(window[installedKey]).toBe(true);
+    } finally {
+      document.getElementById(id)?.remove();
+      delete window[installedKey];
+    }
+  });
+
   test("同一個 id 不會重複注入", () => {
     injectJs(INJECTOR.shadowroot, INJECT_ID);
     const patched = Element.prototype.attachShadow;

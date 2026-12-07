@@ -4382,6 +4382,226 @@ async def scenario_trans_only_peek(playwright, opts):
     await env["context"].close()
 
 
+YOUTUBE_ORIGIN = "https://www.youtube.com"
+
+# 仿 YouTube 影片頁的狀態：播放器送出的字幕請求、攔截器送出的字幕訊息、Cocogo 的雙語字幕
+YOUTUBE_STATE = """() => {
+  const caption = document.querySelector(".kiss-caption-window");
+  return {
+    requests: window.__cc.requests,
+    data: window.__cc.data,
+    captions: caption ? caption.innerText.replace(/\\s+/g, " ").trim() : "",
+    injected: !!document.getElementById("kiss-translator-inject-subtitle-js"),
+    // 網頁裡有沒有 Cocogo 的字幕攔截器（不論是提早裝的還是內容腳本注入的）
+    hooked: !!window[Symbol.for("cocogo.youtube.timedtext")],
+    openPatched: String(XMLHttpRequest.prototype.open).indexOf("[native code]") < 0,
+  };
+}"""
+
+# 背景頁照設定登記、讓字幕攔截器在 YouTube 網頁一開始就裝上（src/subtitle/youtubeCaptionHook.js）
+YOUTUBE_HOOK_ID = "cocogo-youtube-captions"
+
+
+async def youtube_hook_registered(options):
+    """從設定頁問瀏覽器：提早裝上的字幕攔截器現在有沒有登記。"""
+    return await options.evaluate(
+        "(id) => chrome.scripting.getRegisteredContentScripts({ ids: [id] }).then((found) => found.length > 0)",
+        YOUTUBE_HOOK_ID,
+    )
+
+
+async def wait_youtube_hook(options, expected, timeout=8):
+    """等到登記狀態變成 expected（背景頁收到設定改動後才重新登記）；回傳是否等到。"""
+
+    async def probe():
+        return (await youtube_hook_registered(options)) == expected
+
+    return bool(await until(probe, timeout=timeout))
+
+# 打開 Cocogo 的字幕選單讀最下面那行進度（例如「字幕已就緒 [100%]」），再關上
+YOUTUBE_MENU_STATUS = """async () => {
+  const button = document.querySelector(".kiss-subtitle-button");
+  if (!button) return null;
+  button.click();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const status = document.querySelector("#kiss-subtitle-menus [role=status]")?.textContent || null;
+  button.click();
+  return status;
+}"""
+
+
+async def scenario_youtube_cc_on_at_load(playwright, opts):
+    """第 21 組：打開 YouTube 影片時 CC 已經開著，播放器的第一個字幕請求比內容腳本早。
+
+    2.3.0 以前偶爾停在「等待字幕中 [0%]」，要把 CC 關掉再打開。仿 YouTube 的頁面由 context.route 回應，
+    不會連到 YouTube（真的 YouTube 會擋自動化瀏覽器，見 README）。
+    """
+    print(
+        "21. YouTube 打開時 CC 已經開著：第一個字幕請求比內容腳本早，不用關掉再打開 CC；站內換影片也一樣；"
+        "關掉字幕翻譯或黑名單擋到 YouTube 時不提早裝攔截器"
+    )
+    env = await start(playwright, opts, "ok", True)
+    page, context = env["page"], env["context"]
+    options = find_options_page(context)
+    counts = {"timedtext": 0, "watch_fetch": 0}
+
+    def video_of(url):
+        match = re.search(r"[?&]v=([^&]+)", url)
+        return match.group(1) if match else ""
+
+    async def serve(route):
+        request = route.request
+        if "/api/timedtext" in request.url:
+            counts["timedtext"] += 1
+            body, kind = pages.youtube_timedtext(video_of(request.url)), "application/json"
+        elif "/watch" in request.url:
+            # 打開網頁本身不算；Cocogo 為了找原文字幕軌會讀一次影片頁（原本就有的請求）
+            if request.resource_type != "document":
+                counts["watch_fetch"] += 1
+            body, kind = pages.youtube_watch(video_of(request.url)), "text/html"
+        else:
+            body, kind = "", "text/plain"
+        await route.fulfill(status=200, content_type=f"{kind}; charset=utf-8", body=body)
+
+    # 不會真的連到 YouTube：這個網域的請求全部由測試回應
+    await context.route(YOUTUBE_ORIGIN + "/**", serve)
+
+    first_line = pages.YOUTUBE_LINES[pages.YOUTUBE_VIDEO][0]
+    next_line = pages.YOUTUBE_LINES[pages.YOUTUBE_NEXT_VIDEO][0]
+
+    async def captions_with(line, extra=None):
+        async def probe():
+            state = await page.evaluate(YOUTUBE_STATE)
+            shown = line in state["captions"] and "譯：" in state["captions"]
+            return state if shown and (extra is None or extra(state)) else None
+
+        return (await until(probe, timeout=12)) or await page.evaluate(YOUTUBE_STATE)
+
+    check(
+        "全新安裝：背景頁照預設設定登記了提早裝上的字幕攔截器",
+        await wait_youtube_hook(options, True),
+        "沒有登記",
+    )
+
+    await page.goto(f"{YOUTUBE_ORIGIN}/watch?v={pages.YOUTUBE_VIDEO}")
+    state = await captions_with(first_line)
+    initial = next((item for item in state["requests"] if item["tag"] == "initial"), {})
+    check(
+        "頁面一載入就送出的字幕請求：送出時 Cocogo 的攔截器已經裝好（背景頁登記、網頁一開始就執行）",
+        initial.get("hookedWhenSent") is True,
+        state["requests"],
+    )
+    check(
+        "沒有關掉再打開 CC，雙語字幕就出現（原文與譯文）",
+        first_line in state["captions"] and "譯：" in state["captions"],
+        state,
+    )
+    status = await page.evaluate(YOUTUBE_MENU_STATUS)
+    check("字幕選單的進度是 100%，不是「等待字幕中 [0%]」", bool(status) and "[100%]" in status, status)
+    check(
+        "沒有多送請求：字幕只有播放器自己的 1 次，影片頁 Cocogo 讀 1 次（原本就有）",
+        counts == {"timedtext": 1, "watch_fetch": 1},
+        counts,
+    )
+
+    # 使用者把 CC 關掉再打開：播放器再要一次。內容腳本後來注入的那份攔截器直接結束，同一份字幕只送一次
+    await page.evaluate("window.__toggleCC()")
+
+    async def toggled():
+        current = await page.evaluate(YOUTUBE_STATE)
+        return current if any(item["tag"] == "toggle" for item in current["requests"]) else None
+
+    await until(toggled, timeout=6)
+    state = await captions_with(first_line, lambda current: current["data"].get("toggle"))
+    check(
+        "關掉再打開 CC：雙語字幕照常，這次的字幕攔截器只送出一次（沒有被包兩層）",
+        state["data"].get("toggle") == 1 and first_line in state["captions"],
+        state,
+    )
+    check("內容腳本照舊注入攔截器（給 Firefox、油猴的那條路）", state["injected"], state)
+
+    # 站內換到下一部影片：新影片的字幕在網址與 yt-navigate-finish 換過來之前就回來了
+    await page.evaluate(f"window.__navigateTo({json.dumps(pages.YOUTUBE_NEXT_VIDEO)})")
+    state = await captions_with(next_line)
+    check(
+        "站內換影片、新影片的字幕比換頁完成早回來：雙語字幕照樣換成新影片的",
+        next_line in state["captions"] and "譯：" in state["captions"],
+        state,
+    )
+    status = await page.evaluate(YOUTUBE_MENU_STATUS)
+    check("換影片後字幕選單的進度也是 100%", bool(status) and "[100%]" in status, status)
+    check(
+        "換影片也沒有多送請求：字幕都是播放器自己的（共 3 次），影片頁每部 Cocogo 各讀 1 次",
+        counts == {"timedtext": 3, "watch_fetch": 2},
+        counts,
+    )
+
+    # 內容腳本不會在這一頁注入攔截器的時候，也不提早裝（隱私權政策寫「不會攔截」）：
+    # 重新整理後網頁裡完全沒有 Cocogo 的攔截器，播放器自己的字幕請求照常
+    async def reload_without_hook(label):
+        before = dict(counts)
+        await page.goto(f"{YOUTUBE_ORIGIN}/watch?v={pages.YOUTUBE_VIDEO}")
+        await asyncio.sleep(2.5)  # 等內容腳本跑完（這時什麼都不做）
+        state = await page.evaluate(YOUTUBE_STATE)
+        initial = next((item for item in state["requests"] if item["tag"] == "initial"), {})
+        check(
+            f"{label}：網頁裡沒有 Cocogo 的字幕攔截器（送出字幕請求時沒有、之後也沒有注入），字幕沒有交給 Cocogo",
+            initial.get("hookedWhenSent") is False
+            and initial.get("status") == 200
+            and not state["hooked"]
+            and not state["openPatched"]
+            and not state["injected"]
+            and not state["data"]
+            and not state["captions"],
+            state,
+        )
+        check(
+            f"{label}：只有播放器自己的字幕請求，Cocogo 沒有讀影片頁",
+            counts == {"timedtext": before["timedtext"] + 1, "watch_fetch": before["watch_fetch"]},
+            counts,
+        )
+
+    setting = await get_setting(options)
+    original_blacklist = setting.get("blacklist", "")
+    setting["blacklist"] = original_blacklist + ",\nyoutube.com/watch"
+    await put_setting(options, setting)
+    check(
+        "網址黑名單加上 youtube.com/watch：背景頁取消登記",
+        await wait_youtube_hook(options, False),
+        "還在登記",
+    )
+    await reload_without_hook("黑名單擋到影片頁")
+
+    setting["blacklist"] = original_blacklist
+    await put_setting(options, setting)
+    check("拿掉黑名單那一項：重新登記", await wait_youtube_hook(options, True), "沒有登記")
+
+    setting["subtitleSetting"]["enabled"] = False
+    await put_setting(options, setting)
+    check(
+        "關掉「啟用字幕翻譯」：背景頁取消登記",
+        await wait_youtube_hook(options, False),
+        "還在登記",
+    )
+    await reload_without_hook("關掉字幕翻譯")
+
+    setting["subtitleSetting"]["enabled"] = True
+    await put_setting(options, setting)
+    check("再打開字幕翻譯：重新登記", await wait_youtube_hook(options, True), "沒有登記")
+    await page.goto(f"{YOUTUBE_ORIGIN}/watch?v={pages.YOUTUBE_VIDEO}")
+    state = await captions_with(first_line)
+    initial = next((item for item in state["requests"] if item["tag"] == "initial"), {})
+    check(
+        "再打開後重新整理：攔截器又在網頁一開始就裝好，不用關掉再打開 CC 就有雙語字幕",
+        initial.get("hookedWhenSent") is True
+        and first_line in state["captions"]
+        and "譯：" in state["captions"],
+        state,
+    )
+    check("頁面沒有 JS 錯誤", not env["errors"], env["errors"])
+    await env["context"].close()
+
+
 SCENARIOS = {
     "1": scenario_page_translation,
     "2": scenario_skipped_segment,
@@ -4403,6 +4623,7 @@ SCENARIOS = {
     "18": scenario_on_screen_first,
     "19": scenario_live_api_settings,
     "20": scenario_trans_only_peek,
+    "21": scenario_youtube_cc_on_at_load,
 }
 
 

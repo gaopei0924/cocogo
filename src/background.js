@@ -24,6 +24,9 @@ import {
   CMD_TOGGLE_TRANBOX,
   CMD_OPEN_SEPARATE_WINDOW,
   CLIENT_THUNDERBIRD,
+  CLIENT_CHROME,
+  CLIENT_EDGE,
+  STOKEY_SETTING,
   MSG_SET_LOGLEVEL,
   MSG_CLEAR_CACHES,
   MSG_CACHE_USAGE,
@@ -79,6 +82,7 @@ import { relayToFrames } from "./libs/frameRelay";
 import { pickFrameInheritPatch } from "./libs/ruleSecurity";
 import { OPTIONS_API_PATH, buildApiSettingPath } from "./libs/optionsLink";
 import { getDomainOptions } from "./libs/url";
+import { createYouTubeCaptionHookSync } from "./subtitle/youtubeCaptionHook";
 
 globalThis.__KISS_CONTEXT__ = "background";
 
@@ -503,6 +507,26 @@ async function registerMsgDisplayScript() {
 }
 
 /**
+ * YouTube 字幕攔截器照設定在網頁一開始就裝上（見 subtitle/youtubeCaptionHook.js）。
+ * 只有 Chrome／Edge 版：Firefox、Thunderbird 照舊由內容腳本注入。
+ */
+const syncYouTubeCaptionHook = createYouTubeCaptionHookSync({
+  scripting: [CLIENT_CHROME, CLIENT_EDGE].includes(process.env.REACT_APP_CLIENT)
+    ? browser.scripting
+    : null,
+  getSetting: getSettingWithDefault,
+  onError: (err) => kissLog("sync youtube caption hook", err),
+});
+
+// 設定一改（設定頁、Popup、同步或匯入設定）就重新對一次：關掉字幕翻譯、刪掉字幕用的服務、
+// 把 YouTube 加進黑名單之後，下一次打開 YouTube 就不再提早裝上攔截器
+browser.storage?.onChanged?.addListener((changes, areaName) => {
+  if (areaName === "local" && changes?.[STOKEY_SETTING]) {
+    syncYouTubeCaptionHook();
+  }
+});
+
+/**
  * 适配并转换当前浏览器的 UI 显示语言，映射为本项目支持的语言键名。
  * 对应规则（含港澳与 zh-Hant 归入繁体）见 libs/uiLanguage.js。
  * @returns {Promise<string>} 本项目识别的语言简写 (zh_TW / zh / ja / ko / en)
@@ -562,6 +586,8 @@ browser.runtime.onInstalled.addListener(async (details) => {
   addContextMenus(contextMenuType);
   updateCspRules({ orilist });
   trySyncAllSubRules({ subrulesList });
+  // 新安裝的預設設定、舊版升級搬過的設定都寫好了：照設定重新登記（換掉舊版留下的登記）
+  syncYouTubeCaptionHook({ reset: true });
 });
 
 /**
@@ -596,6 +622,7 @@ browser.runtime.onStartup.addListener(async () => {
   updateCspRules({ orilist });
   trySyncSettingAndRules();
   trySyncAllSubRules({ subrulesList });
+  syncYouTubeCaptionHook();
 });
 
 /**
