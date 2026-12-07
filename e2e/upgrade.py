@@ -366,6 +366,13 @@ async def main():
             after.get("minLength") == 3 and after.get("uiLang") == "zh_TW",
             {key: after.get(key) for key in ("minLength", "uiLang")},
         )
+        # 既有使用者升級後不用改設定：更新時背景頁照原本的設定登記 YouTube 字幕攔截器
+        # （打開影片時 CC 已經開著也不會停在「等待字幕中 [0%]」；全新安裝見 run.py 第 21 組）
+        check(
+            "升級後不用改設定：背景頁照原本的設定登記了提早裝上的 YouTube 字幕攔截器",
+            await run.wait_youtube_hook(options, True),
+            "沒有登記",
+        )
         # 等過了延後的檢查（啟動後約 5 秒）：時間還是 onInstalled 寫的那一個（沒有又整理一次），
         # 這段期間背景頁對訂閱規則網址最多只送一次請求
         remaining = reloaded_at + HOUSEKEEPING_DELAY + 1.5 - time.time()

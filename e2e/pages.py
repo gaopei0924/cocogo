@@ -510,6 +510,121 @@ VERBATIM = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title
 </body></html>"""
 
 
+# 仿 YouTube 影片頁（第 21 組，網址由 context.route 回應）：只有 Cocogo 字幕功能用得到的部分——
+# 播放器的 video、右下角控制列與 CC 按鈕、廣告容器、ytInitialPlayerResponse 裡的字幕軌清單。
+# CC 開著：<head> 裡的腳本一開始就送出字幕請求，跟打開影片時 CC 已經開著的 YouTube 播放器一樣，
+# 比擴充功能的內容腳本（document_idle）早。它不是真的 YouTube：沒有影片，也不驗證 pot 權杖。
+YOUTUBE_VIDEO = "e2eVideo001"
+YOUTUBE_NEXT_VIDEO = "e2eVideo002"
+YOUTUBE_LINES = {
+    YOUTUBE_VIDEO: [
+        "Hello there and welcome to the harbor tour.",
+        "Today we follow the boats out to sea.",
+        "The tide is turning faster than usual.",
+    ],
+    YOUTUBE_NEXT_VIDEO: [
+        "The next video starts at the lighthouse.",
+        "Its keeper has lived there for forty years.",
+    ],
+}
+
+
+def youtube_timedtext(video_id):
+    """json3 格式的字幕：每句 3 秒，從 0 秒開始。"""
+    lines = YOUTUBE_LINES.get(video_id, ["No captions."])
+    events = [
+        {"tStartMs": index * 3000, "dDurationMs": 3000, "segs": [{"utf8": text}]}
+        for index, text in enumerate(lines)
+    ]
+    return json.dumps({"events": events})
+
+
+def youtube_watch(video_id):
+    player_response = json.dumps(
+        {
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": [
+                        {
+                            "baseUrl": f"https://www.youtube.com/api/timedtext?v={video_id}&lang=en",
+                            "languageCode": "en",
+                            "name": {"simpleText": "English"},
+                        }
+                    ]
+                }
+            },
+            "videoDetails": {"shortDescription": "A harbor tour."},
+        }
+    )
+    return """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Harbor Tour - YouTube</title>
+<script>
+  window.__cc = { requests: [], data: {} };
+  // 播放器要字幕（XMLHttpRequest，跟 YouTube 一樣）；記下送出時攔截器裝好了沒有
+  window.__requestCaptions = function (videoId, tag) {
+    var hooked = String(XMLHttpRequest.prototype.open).indexOf("[native code]") < 0;
+    return new Promise(function (resolve) {
+      var xhr = new XMLHttpRequest();
+      xhr.open("GET", "/api/timedtext?v=" + videoId + "&lang=en&fmt=json3&pot=E2EPOT&c=WEB&tag=" + tag);
+      xhr.addEventListener("load", function () {
+        window.__cc.requests.push({ tag: tag, video: videoId, hookedWhenSent: hooked, status: xhr.status });
+        resolve();
+      });
+      xhr.send();
+    });
+  };
+  // 數 Cocogo 的攔截器把每個請求的字幕送出幾次
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (data && data.type === "COCOGO_XHR_DATA_YOUTUBE") {
+      var tag = new URL(data.url).searchParams.get("tag");
+      window.__cc.data[tag] = (window.__cc.data[tag] || 0) + 1;
+    }
+  });
+  // CC 已經開著：一載入就要字幕
+  window.__requestCaptions(new URLSearchParams(location.search).get("v"), "initial");
+  // 使用者把 CC 關掉再打開：播放器再要一次字幕
+  window.__toggleCC = function () {
+    var button = document.querySelector("button.ytp-subtitles-button");
+    button.setAttribute("aria-pressed", "false");
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        button.setAttribute("aria-pressed", "true");
+        window.__requestCaptions(new URLSearchParams(location.search).get("v"), "toggle").then(resolve);
+      }, 300);
+    });
+  };
+  // 站內換到另一部影片：新影片的字幕先回來，網址與 yt-navigate-finish 之後才換。
+  // 攔截器的訊息是非同步送到的：等它送出、內容腳本也收到了（那時網址還是上一部影片）再換網址，
+  // 最多等 3 秒（攔截器沒裝上時照樣換，測試會在後面的檢查失敗）
+  window.__navigateTo = function (videoId) {
+    return window.__requestCaptions(videoId, "next").then(function () {
+      return new Promise(function (resolve) {
+        var started = Date.now();
+        (function wait() {
+          if (window.__cc.data.next) setTimeout(resolve, 300);
+          else if (Date.now() - started > 3000) resolve();
+          else setTimeout(wait, 50);
+        })();
+      });
+    }).then(function () {
+      history.pushState({}, "", "/watch?v=" + videoId);
+      window.dispatchEvent(new Event("yt-navigate-finish"));
+    });
+  };
+</script>
+</head><body>
+<div id="container"><div class="html5-video-player">
+  <div class="html5-video-container"><video muted></video></div>
+  <div id="ytp-caption-window-container"></div>
+  <div class="ytp-chrome-bottom"><div class="ytp-right-controls">
+    <button class="ytp-subtitles-button" aria-pressed="true">CC</button>
+  </div></div>
+  <div class="video-ads"></div>
+</div></div>
+<script>var ytInitialPlayerResponse = PLAYER_RESPONSE;</script>
+</body></html>""".replace("PLAYER_RESPONSE", player_response)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass

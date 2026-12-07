@@ -82,3 +82,41 @@ describe("Chrome / Edge manifest 權限", () => {
     );
   });
 });
+
+// YouTube 打開影片時 CC 已經開著，播放器在網頁載入初期就要字幕；內容腳本（網頁載入完、讀完設定才啟動）
+// 常常來不及攔到，選單停在「等待字幕中 [0%]」。所以 Chrome 版讓字幕攔截器在網頁一開始就裝上，
+// 但不寫成 manifest 的靜態腳本：那樣每個 YouTube 網頁都會裝，關掉字幕翻譯、字幕用的服務被刪除、
+// YouTube 在黑名單裡也一樣，和隱私權政策寫的「不會攔截」不符。改由背景頁照設定登記
+// （見 subtitle/youtubeCaptionHook.js），用的是原本就有的 scripting 權限
+describe("YouTube 字幕攔截器照設定提早裝上，不寫成靜態腳本", () => {
+  test("manifest 沒有在網頁環境（MAIN world）執行的靜態腳本，也沒有靜態執行 injector-subtitle.js", () => {
+    expect(
+      chromeManifest.content_scripts.filter((entry) => entry.world === "MAIN")
+    ).toEqual([]);
+    expect(
+      chromeManifest.content_scripts.flatMap((entry) => entry.js || [])
+    ).not.toContain("injector-subtitle.js");
+  });
+
+  test("內容腳本照舊能用 <script> 注入同一個檔案（只給 YouTube 讀、網址每次啟動都不同）", () => {
+    const entry = chromeManifest.web_accessible_resources.find((item) =>
+      item.resources.includes("injector-subtitle.js")
+    );
+    expect(entry).toEqual({
+      resources: ["injector-subtitle.js"],
+      matches: ["https://www.youtube.com/*"],
+      use_dynamic_url: true,
+    });
+  });
+
+  test("權限沒有變（背景頁登記用的 scripting 原本就有）", () => {
+    expect(chromeManifest.permissions).toEqual([
+      "storage",
+      "tts",
+      "contextMenus",
+      "scripting",
+      "declarativeNetRequestWithHostAccess",
+    ]);
+    expect(chromeManifest.host_permissions).toEqual(["<all_urls>"]);
+  });
+});

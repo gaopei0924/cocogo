@@ -1,11 +1,13 @@
 /**
  * YouTube 字幕 provider 的整段流程：攔截到字幕 → 斷句 → 啟動字幕管理器與字幕清單。
  * 字幕管理器（BilingualSubtitleManager）與斷句流程用真的；播放器 UI、字幕清單與對外的 API 換成替身。
- * YouTube 會擋自動化瀏覽器，字幕沒有 E2E，這裡是 provider 這一層唯一的自動檢查。
+ * 真的 YouTube 會擋自動化瀏覽器；E2E 第 21 組用仿 YouTube 的頁面測字幕請求的時機（CC 一開頁就開著、
+ * 站內換影片），provider 其餘的流程只有這裡檢查。
  */
 import { DEFAULT_API_LIST, OPT_TRANS_OPENAI, newI18n } from "../config";
-import { MSG_XHR_DATA_YOUTUBE } from "../config";
+import { MSG_XHR_DATA_YOUTUBE, MSG_XHR_REPLAY_YOUTUBE } from "../config";
 import { formatPageErrorText } from "../libs/pageErrorText";
+import { XMLHttpRequestInjector } from "../injectors/xmlhttp";
 
 // CRA 的 resetMocks 會清掉 jest.fn 的實作，所以替身工廠裡用普通函式與類別，
 // 對外 API 的行為由每個測試設定下面這幾個變數
@@ -1755,5 +1757,151 @@ describe("remembered caption position", () => {
     await flush();
 
     expect(getCaptionBottom()).toBe(100);
+  });
+});
+
+// 打開影片時 CC 已經開著：播放器的第一個字幕請求比 Cocogo 開始聽還早（2026-12-07 在使用者的 Chrome 看到，
+// 選單一直停在「等待字幕中 [0%]」，要把 CC 關掉再打開才好）。這裡用真的攔截器（injectors/xmlhttp.js），
+// 在 provider 啟動前就裝好，跟 Chrome 版背景頁登記它在 document_start 執行一樣
+describe("captions the player asked for before Cocogo started listening", () => {
+  const INSTALLED_KEY = Symbol.for("cocogo.youtube.timedtext");
+  const OTHER_VIDEO_ID = "xyz789";
+  let originalXhr;
+  let originalPostMessage;
+  let originalFetch;
+  let requests;
+
+  // 不連網路的 XMLHttpRequest 替身。每個測試用新的類別，攔截器包在上面的 open 不會留到下一個測試
+  const makeFakeXhr = () =>
+    class FakeXhr {
+      constructor() {
+        this.listeners = [];
+        requests.push(this);
+      }
+
+      open(method, url) {
+        this.url = url;
+      }
+
+      addEventListener(type, listener) {
+        if (type === "load") this.listeners.push(listener);
+      }
+
+      send() {}
+
+      respond(text) {
+        this.responseURL = new URL(this.url, "https://www.youtube.com").href;
+        this.responseText = text;
+        this.listeners.forEach((listener) => listener.call(this, {}));
+      }
+    };
+
+  // 播放器要字幕，回應馬上回來
+  function playerLoadsCaptions(videoId, lines = LINES) {
+    const xhr = new window.XMLHttpRequest();
+    xhr.open(
+      "GET",
+      `/api/timedtext?v=${videoId}&lang=en&fmt=json3&pot=POT&c=WEB`
+    );
+    xhr.send();
+    xhr.respond(
+      JSON.stringify({
+        events: lines.map(([tStartMs, dDurationMs, utf8]) => ({
+          tStartMs,
+          dDurationMs,
+          segs: [{ utf8 }],
+        })),
+      })
+    );
+  }
+
+  const startNotices = (ui) =>
+    ui.notifications.filter(
+      (item) => item.message === i18n("starting_to_process_subtitle")
+    );
+
+  beforeEach(() => {
+    requests = [];
+    originalXhr = window.XMLHttpRequest;
+    originalPostMessage = window.postMessage;
+    originalFetch = global.fetch;
+    window.XMLHttpRequest = makeFakeXhr();
+    // jsdom 的 postMessage 不帶 source；換成跟瀏覽器一樣的版本，攔截器與 provider 才收得到彼此的訊息
+    window.postMessage = (data) => {
+      setTimeout(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", { data, source: window })
+        );
+      }, 0);
+    };
+    // 這一組都不該有任何網路請求（影片頁的字幕軌清單由上面的替身回答）
+    global.fetch = jest.fn(() => Promise.reject(new Error("no network")));
+    // 頁面一開始就裝好攔截器
+    XMLHttpRequestInjector();
+  });
+
+  afterEach(() => {
+    window.XMLHttpRequest = originalXhr;
+    window.postMessage = originalPostMessage;
+    if (originalFetch) {
+      global.fetch = originalFetch;
+    } else {
+      delete global.fetch;
+    }
+    delete window[INSTALLED_KEY];
+  });
+
+  test("are shown without turning CC off and on, and YouTube is not asked again", async () => {
+    setupPlayerDom({ withCcButton: true });
+    playerLoadsCaptions(VIDEO_ID);
+    // 回應已經送出去了，可是 Cocogo 還沒開始聽
+    await flush();
+
+    const { ui } = await startProvider();
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+    expect(translatedTexts()).toEqual(["Hello world.", "Second line."]);
+    expect(ui.getMenuProps().progressed).toBe(100);
+    // 只有播放器自己的那一個請求
+    expect(requests).toHaveLength(1);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  test("after moving to another video inside YouTube, its captions that came before the switch finished are used", async () => {
+    setupPlayerDom({ withCcButton: true });
+    await startProvider();
+    playerLoadsCaptions(VIDEO_ID);
+    await flush();
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+
+    // 站內換到另一部影片：播放器先要了新影片的字幕，網址與 yt-navigate-finish 之後才換過來
+    playerLoadsCaptions(OTHER_VIDEO_ID, [[0, 2000, "Next video."]]);
+    await flush();
+    window.history.replaceState({}, "", `/watch?v=${OTHER_VIDEO_ID}`);
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Next video.", "..."]);
+    expect(requests).toHaveLength(2);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  test("captions that already reached Cocogo are not processed again when asked for once more", async () => {
+    setupPlayerDom({ withCcButton: true });
+    const { ui } = await startProvider();
+    playerLoadsCaptions(VIDEO_ID);
+    await flush();
+    expect(startNotices(ui)).toHaveLength(1);
+
+    window.postMessage(
+      { type: MSG_XHR_REPLAY_YOUTUBE, videoId: VIDEO_ID },
+      window.location.origin
+    );
+    await flush();
+
+    expect(startNotices(ui)).toHaveLength(1);
+    expect(translatedTexts()).toEqual(["Hello world.", "Second line."]);
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
   });
 });

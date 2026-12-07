@@ -56,3 +56,6 @@ export const MSG_TRANS_TOP_STATE = "trans_top_state"; // 子 frame 啟動時請�
 // ⚠️ 此值同时被硬编码在 src/injectors/xmlhttp.js 中（注入器以序列化方式送入页面环境，
 //    无法 import 常量）。两处必须同步修改，否则 YouTube 字幕拦截会「静默失效」。
 export const MSG_XHR_DATA_YOUTUBE = "COCOGO_XHR_DATA_YOUTUBE"; // 传递 YouTube 拦截到的字幕 XHR 数据
+// 內容腳本準備好之後，請頁面裡的攔截器把已經收到的那份字幕再送一次（帶 videoId，只重送同一部影片的）。
+// 同樣硬寫在 src/injectors/xmlhttp.js，兩處要一起改
+export const MSG_XHR_REPLAY_YOUTUBE = "COCOGO_XHR_REPLAY_YOUTUBE";
