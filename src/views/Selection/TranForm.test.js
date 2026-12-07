@@ -76,11 +76,7 @@ async function flushEffects() {
   });
 }
 
-function renderTranForm(props = {}) {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-
+function renderTranFormInto(root, props = {}) {
   act(() => {
     root.render(
       <TranForm
@@ -108,6 +104,14 @@ function renderTranForm(props = {}) {
       />
     );
   });
+}
+
+function renderTranForm(props = {}) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  renderTranFormInto(root, props);
 
   return { container, root };
 }
@@ -205,6 +209,77 @@ describe("TranForm AI dictionary tab", () => {
 
     act(() => {
       root.unmount();
+    });
+  });
+
+  // 分頁在渲染時就決定：2.3.0 要等 effect 才切回預設字典，整句話自動打開 AI 字典之後，
+  // 緊接著查的單字會先以 AI 字典分頁渲染一次，AiDictCont 一掛上就送出，畫面才切回預設字典
+  describe("a word right after a lookup that opened the AI dictionary by itself", () => {
+    const SENTENCE = "If you create a baseline at this point.";
+
+    test("shows the default dictionary and sends nothing to the AI dictionary", async () => {
+      const { root } = renderTranForm({
+        text: SENTENCE,
+        selectionContext: SENTENCE,
+      });
+      await flushEffects();
+
+      // 整句話沒有預設字典：AI 字典自己打開、送出
+      expect(document.querySelectorAll('[role="tab"]')).toHaveLength(1);
+      expect(apiDict).toHaveBeenCalledTimes(1);
+      expect(apiDict).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: SENTENCE })
+      );
+
+      renderTranFormInto(root, {
+        text: "baseline",
+        selectionContext: SENTENCE,
+      });
+      await flushEffects();
+
+      const tabs = document.querySelectorAll('[role="tab"]');
+      expect(tabs).toHaveLength(2);
+      expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+      expect(tabs[1].getAttribute("aria-selected")).toBe("false");
+      expect(
+        document.querySelector('[data-testid="default-dict"]')
+      ).not.toBeNull();
+      expect(apiDict).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        root.unmount();
+      });
+    });
+
+    test("still sends once the user switches to the AI dictionary tab", async () => {
+      const { root } = renderTranForm({
+        text: SENTENCE,
+        selectionContext: SENTENCE,
+      });
+      await flushEffects();
+      renderTranFormInto(root, {
+        text: "baseline",
+        selectionContext: SENTENCE,
+      });
+      await flushEffects();
+      expect(apiDict).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        document
+          .querySelectorAll('[role="tab"]')[1]
+          .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(apiDict).toHaveBeenCalledTimes(2);
+      expect(apiDict).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: "baseline", context: SENTENCE })
+      );
+
+      act(() => {
+        root.unmount();
+      });
     });
   });
 });

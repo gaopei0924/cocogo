@@ -92,8 +92,8 @@ export default function TranForm({
   );
   const [enDict, setEnDict] = useState(initEnDict);
   const [enSug, setEnSug] = useState(initEnSug);
-  const [dictTab, setDictTab] = useState("default");
-  const hasUserChangedDictTabRef = useRef(false);
+  // 使用者在這個翻譯框裡點選過的字典分頁；沒選過是 null（見下面 dictTab）
+  const [chosenDictTab, setChosenDictTab] = useState(null);
   // 打開過 AI 字典分頁的那一次查詢（見下面 AI 字典的渲染）
   const [aiDictShownKey, setAiDictShownKey] = useState(null);
   // 异步自动检测到的源文本语言代码 (例如 "en", "zh")
@@ -247,21 +247,11 @@ export default function TranForm({
   }, [aiDictApiSlug, aiDictPromptSlug, prompts, transApis]);
   const aiDictAvailable = Boolean(text?.trim() && aiDictApiSetting);
 
-  useEffect(() => {
-    if (hasUserChangedDictTabRef.current) {
-      return;
-    }
-
-    // 默认词典可用时优先展示更快、更稳定的本地/在线词典；否则自动切到 AI 词典。
-    if (defaultDictAvailable) {
-      setDictTab("default");
-      return;
-    }
-
-    if (aiDictAvailable) {
-      setDictTab("ai");
-    }
-  }, [text, defaultDictAvailable, aiDictAvailable]);
+  // 顯示哪個字典分頁，渲染時就決定，不等 effect：沒有預設字典時只有 AI 字典；
+  // 有的話，使用者在這個框裡選過哪個分頁就顯示哪個，沒選過先顯示預設字典（比較快、不花 AI 額度）。
+  // 以前是 effect 才切回預設字典：上一個查詢（例如整句話）自動打開 AI 字典之後，
+  // 緊接著查的單字會先以 AI 字典分頁渲染一次，AiDictCont 一掛上就送出請求，畫面才切回預設字典
+  const dictTab = defaultDictAvailable ? chosenDictTab || "default" : "ai";
 
   // 只在段落上下文确实包含当前文本时传入，避免手动输入内容复用旧划词上下文。
   const aiDictContext =
@@ -274,7 +264,7 @@ export default function TranForm({
     aiDictApiSetting,
     aiDictContext,
   ]);
-  const aiDictTabShown = !defaultDictAvailable || dictTab === "ai";
+  const aiDictTabShown = dictTab === "ai";
   useEffect(() => {
     if (aiDictAvailable && aiDictTabShown) {
       setAiDictShownKey(aiDictKey);
@@ -611,10 +601,9 @@ export default function TranForm({
           {aiDictAvailable ? (
             <>
               <Tabs
-                value={defaultDictAvailable ? dictTab : "ai"}
+                value={dictTab}
                 onChange={(_, value) => {
-                  hasUserChangedDictTabRef.current = true;
-                  setDictTab(value);
+                  setChosenDictTab(value);
                 }}
                 variant="scrollable"
                 allowScrollButtonsMobile
