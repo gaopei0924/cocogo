@@ -249,30 +249,39 @@ function getFollowBoxPosition(rect, boxOffsetX, boxOffsetY, boxSize, bounds) {
 // 上下文最多留這麼多字
 const CONTEXT_MAX_LENGTH = 1000;
 
-// 段落文字整理成上下文。雙語對照時 Cocogo 插在段落裡的譯文不算（見 libs/selectionText.js）；
-// 多讀幾倍的字再整理，連續空白併掉之後才夠 CONTEXT_MAX_LENGTH
-function toContext(container, fallback = "") {
-  return (readContextText(container, CONTEXT_MAX_LENGTH * 4) || fallback)
+/**
+ * 節點所在的那一段，畫面上看得到的文字整理成上下文：Cocogo 的譯文、藏起來的內容都不算
+ * （見 libs/selectionText.js）。找不到這樣的一段時是空字串：不送上下文，
+ * 不會退回元素或整個網頁的 textContent。
+ * 多讀幾倍的字再整理，連續空白併掉之後才夠 CONTEXT_MAX_LENGTH
+ */
+function readContextAround(node) {
+  return readContextText(findContextContainer(node), CONTEXT_MAX_LENGTH * 4)
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, CONTEXT_MAX_LENGTH);
 }
 
-function getTargetContext(target) {
-  const element =
-    target?.nodeType === Node.ELEMENT_NODE ? target : target?.parentElement;
-  return toContext(findContextContainer(element), element?.textContent || "");
+// 節點在網頁元件的 shadow root 裡面
+function isInShadowTree(node) {
+  const root = node?.getRootNode?.();
+  return Boolean(root && root !== node && root.host);
 }
 
-function getSelectionContext(selection) {
+/**
+ * AI 字典的上下文：選取文字所在的那一段。範圍正常時只看選取所在的地方，
+ * 那裡找不到一段就不送上下文，不改看放開滑鼠的地方。
+ * Chrome 在網頁的 shadow DOM 裡選字時，window.getSelection() 的文字是對的，
+ * 範圍卻收合在宿主外面（指向宿主的父元素），從範圍找不到選取的那一段；
+ * 只有這時才改用放開滑鼠處（事件真正的目標，在 shadow DOM 裡面）所在的那一段。
+ */
+function getSelectionContext(selection, target) {
   try {
-    if (!selection || selection.rangeCount === 0) return "";
-    const node = selection.getRangeAt(0).commonAncestorContainer;
-    const element =
-      node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-    const container = findContextContainer(element);
-    if (!container) return "";
-    return toContext(container, element?.textContent || "");
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    if (range && !range.collapsed) {
+      return readContextAround(range.commonAncestorContainer);
+    }
+    return isInShadowTree(target) ? readContextAround(target) : "";
   } catch {
     return "";
   }
@@ -416,7 +425,7 @@ export default function useSelectionController({
         text: currentSelectedText,
         // 瀏覽器看到的選取文字（可能夾著譯文），只用來和右鍵選單送來的文字比對
         rawText: selection.toString().trim(),
-        context: getSelectionContext(selection) || getTargetContext(target),
+        context: getSelectionContext(selection, target),
         pointerPosition,
         source,
         rect,

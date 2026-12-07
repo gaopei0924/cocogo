@@ -8,9 +8,11 @@
  * AI 字典拿段落當上下文時也夾著譯文，而上下文是字典快取鍵的一部分，
  * 同一個字會因為旁邊的譯文還在載入或已經寫完而各算一次。
  *
- * - 範圍裡沒有 Cocogo 的節點時，結果和原本的 selection.toString()／textContent 完全一樣。
- * - 「僅顯示譯文」時原文已經從網頁拿掉、畫面上只剩譯文，使用者選的就是譯文，
- *   這種譯文容器照樣算數；濾完什麼都不剩時也退回原本的選取文字。
+ * - 選取的文字：範圍裡沒有 Cocogo 的節點時，結果和原本的 selection.toString() 完全一樣。
+ * - AI 字典的上下文：段落裡有沒有 Cocogo 的譯文都走同一套過濾，只放畫面上看得到的文字
+ *   （見 readContextText）；找不到文字所在的一段時不送上下文，不會拿整個網頁的開頭充數。
+ * - 「隱藏原文」時原文已經從網頁拿掉、畫面上只剩譯文，使用者選的就是譯文，
+ *   這種譯文容器照樣算數；選取的文字濾完什麼都不剩時也退回原本的選取文字。
  * - 章節可能是 XHTML（XML 文件），標籤名稱一律轉小寫再比；這裡只讀不寫。
  */
 import { DOM_PREFIX } from "../config/brand";
@@ -73,6 +75,11 @@ const BLOCK_TAGS = new Set([
   "ul",
 ]);
 
+// 上面的清單都找不到時（例如電子書章節直接放在 <body> 裡的標題、用表格排版的網頁），
+// 改用文字所在最近的區塊元素（標題、表格的一格……）。<body>、<html> 不在裡面，
+// 所以再找不到就是沒有上下文，不會拿整個網頁當上下文
+const CONTEXT_FALLBACK_SELECTOR = Array.from(BLOCK_TAGS).join(", ");
+
 const tagOf = (node) => (node?.nodeName || "").toLowerCase();
 
 const toElement = (node) =>
@@ -94,6 +101,15 @@ const styleOf = (element) => {
 // 收起來的 <details>：畫面上只看得到它的 <summary>
 const isClosedDetails = (element, tag) =>
   tag === "details" && !element.hasAttribute("open");
+
+/**
+ * content-visibility: hidden（包括 hidden="until-found" 收起來、還沒展開的段落）：
+ * 元素本身還在版面上，裡面的內容不畫出來，使用者看不到也選不到。
+ * Chrome 算得出這個值；讀不到時（例如 jsdom 不支援這個屬性）當作看得到
+ */
+const hidesContents = (style) =>
+  (style?.contentVisibility ||
+    style?.getPropertyValue?.("content-visibility")) === "hidden";
 
 /**
  * 這個元素自己的文字，瀏覽器會不會算進選取的文字：
@@ -144,9 +160,10 @@ const hasContentBesideOriginal = (root, intersects = () => true) => {
  * 連續的空白併成一個（和畫面上看到的一樣，<pre> 裡除外），區塊之間與 <br> 換行。
  *
  * 瀏覽器的 selection.toString() 只給畫面上看得到、選得到的文字；這裡是自己走 DOM，
- * 所以藏起來的內容（display: none、visibility: hidden、收起來的 <details>）
- * 與不讓選取的文字（user-select: none）也要自己跳過，
- * 不然使用者沒看到、沒選到的網頁文字會被送去翻譯。
+ * 所以藏起來的內容（display: none、visibility: hidden、content-visibility: hidden、
+ * 收起來的 <details>）與不讓選取的文字（user-select: none）也要自己跳過，
+ * 不然使用者沒看到、沒選到的網頁文字會被送去翻譯或當成 AI 字典的上下文。
+ * 起點本身是 Cocogo 的譯文時（在譯文裡選字）照讀，只跳過起點底下的譯文與氣泡。
  *
  * @param {Node} root 起點
  * @param {(node: Node) => boolean} include 節點是否在範圍內
@@ -173,7 +190,8 @@ const collectText = (root, include, read, limit = Infinity) => {
   };
 
   // selectable：這個節點所在的元素，文字算不算數（見 isTextSelectable）
-  const visit = (node, preformatted, selectable) => {
+  // isRoot：起點本身（見上面：起點是譯文時照讀）
+  const visit = (node, preformatted, selectable, isRoot = false) => {
     if (output.length >= limit || !include(node)) return;
 
     if (node.nodeType === Node.TEXT_NODE) {
@@ -183,7 +201,8 @@ const collectText = (root, include, read, limit = Infinity) => {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
 
     const tag = tagOf(node);
-    if (UNRENDERED_TAGS.has(tag) || isBesideOriginal(node)) return;
+    if (UNRENDERED_TAGS.has(tag)) return;
+    if (!isRoot && isBesideOriginal(node)) return;
     const style = styleOf(node);
     if (style?.display === "none") return;
     if (tag === "br") {
@@ -195,15 +214,17 @@ const collectText = (root, include, read, limit = Infinity) => {
     const summaryOnly = isClosedDetails(node, tag);
     const childSelectable = isTextSelectable(style);
     if (isBlock) pendingBreak = true;
-    node.childNodes.forEach((child) => {
-      if (summaryOnly && tagOf(child) !== "summary") return;
-      visit(child, preformatted || tag === "pre", childSelectable);
-    });
+    if (!hidesContents(style)) {
+      node.childNodes.forEach((child) => {
+        if (summaryOnly && tagOf(child) !== "summary") return;
+        visit(child, preformatted || tag === "pre", childSelectable);
+      });
+    }
     if (isBlock) pendingBreak = true;
   };
 
   // 起點是文字節點時（選取範圍都在同一個文字節點裡），它所在的元素已經是使用者選得到的
-  visit(root, Boolean(toElement(root)?.closest?.("pre")), true);
+  visit(root, Boolean(toElement(root)?.closest?.("pre")), true, true);
   return output;
 };
 
@@ -246,22 +267,30 @@ export function readSelectionText(selection) {
 /**
  * 找出節點所在的「一段」，當成 AI 字典上下文的來源。
  * 在雙語對照的譯文裡選字時，這一段就是那段譯文本身，不是外面夾著原文的段落。
+ * 不在段落、清單、div 這類容器裡時，改用最近的區塊元素（例如標題、表格的一格）；
+ * 再找不到就回傳 null（不送上下文），<body>、<html> 不算一段。
  *
  * @param {Node|null|undefined} node 選取範圍的共同祖先，或事件目標
  * @returns {Element|null}
  */
 export function findContextContainer(node) {
   const element = toElement(node);
+  if (typeof element?.closest !== "function") return null;
   return (
-    element?.closest?.(`.${INJECTED_WRAPPER_CLASS}`) ||
-    element?.closest?.(CONTEXT_CONTAINER_SELECTOR) ||
-    null
+    element.closest(`.${INJECTED_WRAPPER_CLASS}`) ||
+    element.closest(CONTEXT_CONTAINER_SELECTOR) ||
+    element.closest(CONTEXT_FALLBACK_SELECTOR)
   );
 }
 
 /**
- * 讀一段的文字，當成 AI 字典的上下文。裡面有雙語對照的譯文時只留原文；
- * 沒有的話就是原本的 textContent。呼叫端自己整理空白與長度。
+ * 讀一段裡畫面上看得到的文字，當成 AI 字典的上下文。段落裡有沒有 Cocogo 的譯文都一樣：
+ * Cocogo 加在原文旁邊的譯文與氣泡、藏起來的內容（display: none、visibility: hidden、
+ * content-visibility: hidden、收起來的 <details>）、不讓選取的文字、
+ * 不會顯示的標籤（<script>、<style> 這類）都不算（見 collectText）。
+ * container 本身就是譯文（在譯文裡選字）時讀那段譯文。
+ * 讀不出來或什麼都不剩時回傳空字串（不送上下文），不會退回 textContent。
+ * 呼叫端自己整理空白與長度。
  *
  * @param {Element|null|undefined} container
  * @param {number} [limit] 最多收集多少字
@@ -269,18 +298,15 @@ export function findContextContainer(node) {
  */
 export function readContextText(container, limit = Infinity) {
   if (!container) return "";
-  const raw = container.textContent || "";
 
   try {
-    if (!hasContentBesideOriginal(container)) return raw;
-    const cleaned = collectText(
+    return collectText(
       container,
       () => true,
       (textNode) => textNode.data,
       limit
     );
-    return cleaned.trim() ? cleaned : raw;
   } catch {
-    return raw;
+    return "";
   }
 }

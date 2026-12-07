@@ -359,10 +359,10 @@ describe("readContextText", () => {
     expect(readContextText(paragraph)).toBe("The library is open.");
   });
 
-  test("沒有 Cocogo 的譯文：就是原本的 textContent", () => {
+  test("沒有 Cocogo 的譯文：一樣照畫面整理空白，文字和段落裡看到的相同", () => {
     const paragraph = createParagraph("The  library\n is open.");
 
-    expect(readContextText(paragraph)).toBe(paragraph.textContent);
+    expect(readContextText(paragraph)).toBe("The library is open.");
   });
 
   test("上下文是譯文容器本身（在譯文裡選字）：讀得到譯文", () => {
@@ -397,6 +397,164 @@ describe("readContextText", () => {
 
   test("沒有容器：空字串", () => {
     expect(readContextText(null)).toBe("");
+  });
+});
+
+/**
+ * AI 字典附帶送出的上下文只放畫面上看得到的文字：不論段落裡有沒有 Cocogo 的譯文，
+ * 都和選取文字走同一套過濾（2.3.0 只有段落裡有譯文時才過濾，沒有時直接用 textContent）。
+ */
+describe("AI 字典的上下文只留畫面上看得到的文字", () => {
+  let getComputedStyleSpy = null;
+
+  afterEach(() => {
+    getComputedStyleSpy?.mockRestore();
+    getComputedStyleSpy = null;
+  });
+
+  /**
+   * Chrome 算得出 content-visibility，jsdom 不支援這個屬性（解析樣式時直接丟掉），
+   * 所以把帶 data-content-hidden 的元素算成 content-visibility: hidden，其他樣式照 jsdom 算。
+   */
+  function mockContentVisibilityHidden() {
+    const realGetComputedStyle = window.getComputedStyle.bind(window);
+    getComputedStyleSpy = jest
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((element, pseudo) => {
+        const style = realGetComputedStyle(element, pseudo);
+        if (!element?.hasAttribute?.("data-content-hidden")) return style;
+        return {
+          display: style.display,
+          visibility: style.visibility,
+          userSelect: style.userSelect,
+          webkitUserSelect: style.webkitUserSelect,
+          contentVisibility: "hidden",
+          getPropertyValue: (name) =>
+            name === "content-visibility"
+              ? "hidden"
+              : style.getPropertyValue(name),
+        };
+      });
+  }
+
+  /**
+   * 「隱藏原文」加「滑鼠停留時顯示原文」，滑鼠停在這一段時：原文暫時放回段落，
+   * 譯文還在容器裡但藏起來（照 libs/translator.js 的 #showOriginalTemporarily：
+   * 分隔的 <br> 加上 hidden、譯文 display: none；拿掉原文時用的 <template> 留在容器裡）。
+   */
+  function createRevealedOriginal(text, translation) {
+    const paragraph = createParagraph(text);
+    const wrapper = document.createElement("cocogo-t");
+    wrapper.setAttribute("class", `${INJECTED_WRAPPER_CLASS} notranslate`);
+    const br = document.createElement("br");
+    br.setAttribute("hidden", "");
+    const inner = document.createElement("font");
+    inner.className = "cocogo-inner";
+    inner.style.display = "none";
+    inner.textContent = translation;
+    const backup = document.createElement("template");
+    backup.className = "cocogo-backup";
+    wrapper.append(br, inner, backup);
+    paragraph.appendChild(wrapper);
+    return paragraph;
+  }
+
+  test("段落裡沒有 Cocogo 的譯文：藏起來的元素、<script>、<style> 也不算", () => {
+    const paragraph = document.createElement("p");
+    paragraph.innerHTML =
+      'The library<span style="display:none"> door code 4821</span>' +
+      "<span hidden> draft note</span> is open." +
+      '<script>track("reader@example.com")</script>' +
+      "<style>.ad{color:red}</style><noscript>Enable JavaScript</noscript>";
+    document.body.appendChild(paragraph);
+
+    expect(paragraph.textContent).toContain("door code");
+    expect(readContextText(paragraph)).toBe("The library is open.");
+  });
+
+  test("visibility: hidden 的文字不算，裡面改回 visible 的照算", () => {
+    const paragraph = document.createElement("p");
+    paragraph.innerHTML =
+      'The <span style="visibility:hidden">secret ' +
+      '<b style="visibility:visible">old </b>stash </span>library is open.';
+    document.body.appendChild(paragraph);
+
+    expect(readContextText(paragraph)).toBe("The old library is open.");
+  });
+
+  test.each([
+    ["段落裡沒有譯文", false],
+    ["段落裡有雙語對照的譯文", true],
+  ])("content-visibility: hidden 的內容不算（%s）", (_, withTranslation) => {
+    mockContentVisibilityHidden();
+    const paragraph = document.createElement("p");
+    paragraph.innerHTML =
+      "The library is open." +
+      '<span data-content-hidden style="display:inline-block">' +
+      " Staff only: door code 4821.</span>";
+    document.body.appendChild(paragraph);
+    if (withTranslation) appendTranslation(paragraph, TRANSLATION);
+
+    expect(readContextText(paragraph)).toBe("The library is open.");
+  });
+
+  test("「隱藏原文」加「滑鼠停留時顯示原文」：在暫時放回來的原文裡選字，上下文不帶藏起來的譯文", () => {
+    const paragraph = createRevealedOriginal(
+      "The library is open.",
+      TRANSLATION
+    );
+    const container = findContextContainer(paragraph.firstChild);
+
+    expect(container).toBe(paragraph);
+    expect(paragraph.textContent).toContain("譯：");
+    expect(readContextText(container)).toBe("The library is open.");
+  });
+
+  test("濾完什麼都不剩：不送上下文，不退回整段的 textContent", () => {
+    const hiddenOnly = document.createElement("p");
+    hiddenOnly.innerHTML = '<span style="display:none">door code 4821</span>';
+    document.body.appendChild(hiddenOnly);
+    // 段落裡沒有原文、只有雙語對照的譯文容器
+    const translationOnly = createParagraph("", TRANSLATION);
+
+    expect(readContextText(hiddenOnly)).toBe("");
+    expect(readContextText(translationOnly)).toBe("");
+  });
+
+  describe("找不到段落、清單或 div 時", () => {
+    test("直接放在 <body> 的標題：上下文是那個標題，不是整個網頁", () => {
+      const heading = document.createElement("h1");
+      heading.textContent = "Library Rules";
+      document.body.appendChild(heading);
+      appendTranslation(heading, "譯：圖書館規則");
+
+      const container = findContextContainer(heading.firstChild);
+
+      expect(container).toBe(heading);
+      expect(readContextText(container)).toBe("Library Rules");
+    });
+
+    test("用表格排版的網頁：上下文是文字所在的那一格", () => {
+      document.body.innerHTML =
+        "<table><tbody><tr><td>Members</td>" +
+        "<td>The library is open.</td></tr></tbody></table>";
+      const cell = document.querySelectorAll("td")[1];
+
+      const container = findContextContainer(cell.firstChild);
+
+      expect(container).toBe(cell);
+      expect(readContextText(container)).toBe("The library is open.");
+    });
+
+    test("文字直接放在 <body> 裡、或是 <body>、<html> 本身：沒有上下文", () => {
+      document.body.innerHTML =
+        "Signed in as reader@example.com <b>library</b> card";
+
+      expect(findContextContainer(document.querySelector("b"))).toBeNull();
+      expect(findContextContainer(document.body.firstChild)).toBeNull();
+      expect(findContextContainer(document.body)).toBeNull();
+      expect(findContextContainer(document.documentElement)).toBeNull();
+    });
   });
 });
 

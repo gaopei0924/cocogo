@@ -349,6 +349,192 @@ describe("useSelectionController opening the box", () => {
     });
   });
 
+  /**
+   * AI 字典附帶送出的上下文：每一條路都只放選取文字所在那一段裡、畫面上看得到的原文。
+   * 2.3.0 有幾條路沒有過濾：段落裡沒有譯文時直接用 textContent；找不到段落時改用放開滑鼠處
+   * 那個元素的 textContent（放開在網頁空白處就是整個網頁的開頭）。
+   */
+  describe("AI 字典的上下文只放畫面上看得到的原文", () => {
+    let getComputedStyleSpy = null;
+
+    afterEach(() => {
+      getComputedStyleSpy?.mockRestore();
+      getComputedStyleSpy = null;
+    });
+
+    // 在 target 上放開滑鼠（事件目標就是它），等劃詞的 200ms 延遲
+    async function releaseMouseOn(target) {
+      await act(async () => {
+        const event = new MouseEvent("mouseup", {
+          bubbles: true,
+          composed: true,
+          button: 0,
+        });
+        event.mockTrusted = true;
+        target.dispatchEvent(event);
+        jest.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+    }
+
+    // Chrome 在網頁的 shadow DOM 裡選字：文字是對的，範圍卻收合在宿主外面（宿主的父元素）
+    function makeRetargetedSelection(text, hostParent) {
+      const rect = rectOf(10, 30);
+      const range = {
+        collapsed: true,
+        commonAncestorContainer: hostParent,
+        getBoundingClientRect: () => rect,
+        getClientRects: () => [rect],
+      };
+      return {
+        isCollapsed: true,
+        rangeCount: 1,
+        anchorNode: hostParent,
+        focusNode: hostParent,
+        toString: () => text,
+        getRangeAt: () => range,
+      };
+    }
+
+    test("段落裡沒有 Cocogo 的譯文：藏起來的文字、<script>、<style> 不放進上下文", async () => {
+      const view = renderController({ triggerMode: "select" });
+      const paragraph = document.createElement("p");
+      paragraph.innerHTML =
+        'The library<span style="display:none"> door code 4821</span>' +
+        " is open." +
+        '<script>track("reader@example.com")</script>' +
+        "<style>.ad{color:red}</style>";
+      document.body.appendChild(paragraph);
+      currentSelection = makeSelection("library", paragraph);
+
+      await releaseMouse();
+
+      expect(view.state.text).toBe("library");
+      expect(view.state.textContext).toBe("The library is open.");
+      view.unmount();
+    });
+
+    test("文字不在段落、清單或 div 裡（直接放在 <body> 的標題）：上下文是那個標題，不帶 Cocogo 的譯文", async () => {
+      const view = renderController({ triggerMode: "select" });
+      const heading = document.createElement("h1");
+      heading.textContent = "Library Rules";
+      document.body.appendChild(heading);
+      appendTranslation(heading, "譯：圖書館規則");
+      currentSelection = makeSelection("Rules", heading);
+
+      await releaseMouseOn(heading);
+
+      expect(view.state.text).toBe("Rules");
+      expect(view.state.textContext).toBe("Library Rules");
+      view.unmount();
+    });
+
+    test.each([
+      ["<body>", () => document.body],
+      ["<html>", () => document.documentElement],
+    ])(
+      "選取不在任何區塊裡、在網頁空白處（%s）放開滑鼠：不送上下文，不退回整個網頁的開頭",
+      async (_, getTarget) => {
+        const view = renderController({ triggerMode: "select" });
+        const word = document.createElement("b");
+        word.textContent = "library";
+        document.body.append("Signed in as reader@example.com ", word, " card");
+        currentSelection = makeSelection("library", word);
+
+        await releaseMouseOn(getTarget());
+
+        expect(view.state.text).toBe("library");
+        expect(view.state.textContext).toBe("");
+        view.unmount();
+      }
+    );
+
+    test("選取所在的地方找不到一段時，不改用放開滑鼠處的另一段", async () => {
+      const view = renderController({ triggerMode: "select" });
+      const word = document.createElement("b");
+      word.textContent = "library";
+      document.body.append(word);
+      const other = createParagraph("Members can borrow from the library.");
+      currentSelection = makeSelection("library", word);
+
+      await releaseMouseOn(other);
+
+      expect(view.state.text).toBe("library");
+      expect(view.state.textContext).toBe("");
+      view.unmount();
+    });
+
+    test("「隱藏原文」加「滑鼠停留時顯示原文」：在暫時放回來的原文裡選字，上下文不帶藏起來的譯文", async () => {
+      const view = renderController({ triggerMode: "select" });
+      // 照 libs/translator.js 的 #showOriginalTemporarily：原文放回段落，
+      // 分隔的 <br> 加上 hidden、譯文 display: none
+      const paragraph = createParagraph("The library is open.");
+      const wrapper = appendTranslation(paragraph, "譯：The library is open.");
+      wrapper.querySelector("br").setAttribute("hidden", "");
+      wrapper.querySelector("font").style.display = "none";
+      currentSelection = makeSelection("library", paragraph);
+
+      await releaseMouseOn(paragraph);
+
+      expect(view.state.text).toBe("library");
+      expect(view.state.textContext).toBe("The library is open.");
+      view.unmount();
+    });
+
+    test("content-visibility: hidden 的內容不放進上下文", async () => {
+      // jsdom 不支援 content-visibility（解析樣式時直接丟掉），照 Chrome 算出來的值補上
+      const realGetComputedStyle = window.getComputedStyle.bind(window);
+      getComputedStyleSpy = jest
+        .spyOn(window, "getComputedStyle")
+        .mockImplementation((element, pseudo) => {
+          const style = realGetComputedStyle(element, pseudo);
+          if (!element?.hasAttribute?.("data-content-hidden")) return style;
+          return {
+            display: style.display,
+            visibility: style.visibility,
+            userSelect: style.userSelect,
+            webkitUserSelect: style.webkitUserSelect,
+            contentVisibility: "hidden",
+            getPropertyValue: (name) =>
+              name === "content-visibility"
+                ? "hidden"
+                : style.getPropertyValue(name),
+          };
+        });
+      const view = renderController({ triggerMode: "select" });
+      const paragraph = document.createElement("p");
+      paragraph.innerHTML =
+        "The library is open." +
+        '<span data-content-hidden style="display:inline-block">' +
+        " Staff only: door code 4821.</span>";
+      document.body.appendChild(paragraph);
+      currentSelection = makeSelection("library", paragraph);
+
+      await releaseMouse();
+
+      expect(view.state.textContext).toBe("The library is open.");
+      view.unmount();
+    });
+
+    test("網頁元件（shadow DOM）裡選字：範圍收在宿主外面時改用放開滑鼠處那一段，一樣只留看得到的原文", async () => {
+      const view = renderController({ triggerMode: "select" });
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const shadow = host.attachShadow({ mode: "open" });
+      const paragraph = document.createElement("p");
+      paragraph.innerHTML =
+        'The library <span style="display:none">door code 4821 </span>is open.';
+      shadow.appendChild(paragraph);
+      currentSelection = makeRetargetedSelection("library", document.body);
+
+      await releaseMouseOn(paragraph);
+
+      expect(view.state.text).toBe("library");
+      expect(view.state.textContext).toBe("The library is open.");
+      view.unmount();
+    });
+  });
+
   describe("context menu text", () => {
     // 瀏覽器給右鍵選單的文字，空白與換行和 selection.toString() 不一定相同
     test("和這個 frame 現在的選取是同一段：用選取的快照（上下文、位置都在）", () => {
