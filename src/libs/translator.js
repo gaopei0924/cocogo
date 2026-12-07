@@ -324,6 +324,22 @@ export class Translator {
     return false;
   }
 
+  // 畫面上什麼都沒有的行內包裝：TAGS.WARP 裡的 a、span 這類標籤，裡面一個字都沒有（連空白都沒有），
+  // 子元素也都是這種元素（註解不算內容）。例如電子書標題裡當跳轉目標的空錨點 <a aria-hidden="true"></a>。
+  // 只看標籤與子節點，不看樣式。不算的：q（瀏覽器會在前後補上引號）、掛著 Shadow DOM 的元素（內容在影子樹裡）；
+  // 圖片、svg、按鈕、表單控制項這類本身就看得到的元素不在 TAGS.WARP 裡。
+  // 裡面只有空白的也不算：畫面上是一個空格，忽略的內容不送，前後的文字接起來會黏成一個字
+  static isEmptyInlineWrapper(el) {
+    if (!Translator.isElement(el) || el.shadowRoot) return false;
+    // XML 文件（XHTML 的電子書章節）的標籤名稱是小寫
+    const tag = (el.localName || el.nodeName)?.toUpperCase();
+    if (tag === "Q" || !Translator.TAGS.WARP.has(tag)) return false;
+    if (el.textContent !== "") return false;
+    return Array.from(el.children).every((child) =>
+      Translator.isEmptyInlineWrapper(child)
+    );
+  }
+
   // 判断是否直接包含非空文本节点
   static hasTextNode(el) {
     if (!Translator.isElementOrFragment(el)) return false;
@@ -2254,6 +2270,13 @@ export class Translator {
     }
 
     let nodeGroup = [];
+    const flushGroup = () => {
+      const group = this.#trimSilentEdges(nodeGroup);
+      nodeGroup = [];
+      if (group.length) {
+        this.#translateNodeGroup(group, node, deLang, { force, refresh });
+      }
+    };
     [...node.childNodes].forEach((child) => {
       const shouldBreak = this.#shouldBreak(child);
       const shouldGroup =
@@ -2262,13 +2285,12 @@ export class Translator {
       if (!shouldBreak && shouldGroup) {
         nodeGroup.push(child);
       } else if (shouldBreak && nodeGroup.length) {
-        this.#translateNodeGroup(nodeGroup, node, deLang, { force, refresh });
-        nodeGroup = [];
+        flushGroup();
       }
     });
 
     if (nodeGroup.length) {
-      this.#translateNodeGroup(nodeGroup, node, deLang, { force, refresh });
+      flushGroup();
     }
   }
 
@@ -2454,9 +2476,18 @@ export class Translator {
 
     if (
       Translator.TAGS.BREAK_LINE.has(node.nodeName?.toUpperCase()) ||
-      node.matches?.(this.#ignoreSelector) ||
       node.nodeName?.toLowerCase() === this.#translationTagName
     ) {
+      return true;
+    }
+
+    // 忽略清單裡的元素是分段點：留在原處，前後的文字分開送。
+    // 被忽略、但畫面上什麼都沒有的行內包裝例外（見 #isSilentIgnored）：它不是內容，當成分段點只會把一句話切開。
+    // Kobo 規則忽略 [aria-hidden='true']，有些書的標題夾著一個空的 <a aria-hidden="true">，剛好落在字中間，
+    // 開頭的「Th」就被單獨送去翻成「這」。夾在兩段內容中間的這種元素跟前後的文字同一組，
+    // 序列化時照樣不送（見 #isIgnoredElement），「僅顯示譯文」時跟著原文一起收起來、換回雙語時放回原處；
+    // 在一組頭尾的照舊留在組外（見 #trimSilentEdges）。往下照樣檢查是不是區塊
+    if (node.matches?.(this.#ignoreSelector) && !this.#isSilentIgnored(node)) {
       return true;
     }
 
@@ -2473,6 +2504,44 @@ export class Translator {
     }
 
     return false;
+  }
+
+  // 被忽略、但畫面上什麼都沒有的行內包裝（見 Translator.isEmptyInlineWrapper）：不當分段點（見 #shouldBreak），
+  // 也不算在一組的頭尾（見 #trimSilentEdges）。擴充功能自己的介面不論內容都不算
+  #isSilentIgnored(node) {
+    return (
+      Translator.isEmptyInlineWrapper(node) &&
+      node.matches(this.#ignoreSelector) &&
+      !node.matches(Translator.KISS_IGNORE_SELECTOR)
+    );
+  }
+
+  // 一組頭尾的 #isSilentIgnored 元素（中間可以夾著只有空白的文字節點）留在組外，分得跟它們還是分段點的時候
+  // 一模一樣：送出的文字、譯文放的位置、「僅顯示譯文」時留在頁面上的節點都不變（標題開頭當跳轉目標的空錨點照舊留在頁面上）。
+  // 只有夾在兩段內容中間的才併進同一組。
+  // 建立分組（#processNode）與從頁面上找回分組（#collectExistingTranslationNodes）都經過這裡，兩邊才一致
+  #trimSilentEdges(nodes) {
+    const isBlankText = (n) =>
+      n.nodeType === Node.TEXT_NODE && !/\S/.test(n.nodeValue);
+    let start = 0;
+    for (let i = 0; i < nodes.length; i += 1) {
+      if (this.#isSilentIgnored(nodes[i])) {
+        start = i + 1;
+      } else if (!isBlankText(nodes[i])) {
+        break;
+      }
+    }
+    let end = nodes.length;
+    for (let i = nodes.length - 1; i >= start; i -= 1) {
+      if (this.#isSilentIgnored(nodes[i])) {
+        end = i;
+      } else if (!isBlankText(nodes[i])) {
+        break;
+      }
+    }
+    return start === 0 && end === nodes.length
+      ? nodes
+      : nodes.slice(start, end);
   }
 
   // 过滤文本
@@ -4064,7 +4133,8 @@ overflow-wrap: anywhere !important;`;
         : current.nextSibling;
     }
 
-    return nodes;
+    // 跟建立分組時一樣，頭尾被忽略、畫面上什麼都沒有的元素不算在這一組（見 #trimSilentEdges）
+    return this.#trimSilentEdges(nodes);
   }
 
   #getTranslationBackup(wrapper) {

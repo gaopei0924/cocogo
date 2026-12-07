@@ -235,6 +235,22 @@ def _chapter_document(title, body):
     )
 
 
+def heading_chapter(number):
+    """標題中間夾著一個空的 aria-hidden 錨點，剛好把第一個字切開。
+
+    照真書上看到的結構，標題是自己編的。Kobo 規則忽略 [aria-hidden='true']，
+    以前標題開頭的「Th」會被單獨送去翻譯。
+    """
+    body = (
+        '<h2 id="heading"><span class="koboSpan" id="kobo.1.1">Th</span>'
+        '<a aria-hidden="true" id="anchor-7"></a>'
+        '<span class="koboSpan" id="kobo.1.2">e Quiet Harbor</span></h2>'
+        f'<p><span class="koboSpan" id="kobo.2.1">The boats of chapter {number} '
+        "came home before the storm.</span></p>"
+    )
+    return _chapter_document(f"Chapter {number}", body)
+
+
 def block_chapter():
     """每一欄剛好放一個定高區塊，最後一個區塊的下邊界加上外距超過欄高。
 
