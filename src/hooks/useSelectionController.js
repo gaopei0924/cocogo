@@ -30,6 +30,12 @@ import {
   readSelectionText,
 } from "../libs/selectionText";
 import { getReaderPageBounds } from "../libs/readerPage";
+import {
+  captureSelection,
+  isCapturedSelection,
+  isSelectionKey,
+  isSelectionOnScreen,
+} from "../libs/userSelection";
 
 const TRANBTN_SIZE = isMobile ? 32 : 20;
 const TRANBTN_MOUSE_GAP = isMobile ? 16 : 12;
@@ -323,12 +329,20 @@ export default function useSelectionController({
   const [showBtn, setShowBtn] = useState(false);
   const [selectedText, setSelText] = useState("");
   const [text, setText] = useState("");
+  // 快速鍵開框時選取不是使用者自己選的（見 openDraft）：字先放進原文欄位、不翻譯
+  const [draftText, setDraftText] = useState("");
   const [textContext, setTextContext] = useState("");
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const selectionRootRef = useRef(document);
   const pendingSelectionRef = useRef(null);
   // 目前（或上一次）框裡翻的是哪一份選取（見 hasNewSelection）
   const committedSelectionRef = useRef(null);
+  // 🔒 使用者最後一次用滑鼠、觸控或鍵盤選取鍵在網頁上選的範圍與文字（見 libs/userSelection.js）
+  const userSelectionRef = useRef(null);
+  // 按下滑鼠（觸控）那一刻的選取：放開時選取變了，才是使用者這一下選的（見 handleSelectionEvent）
+  const selectionAtPressRef = useRef(null);
+  // 按了鍵盤選取鍵、還沒記下新選取的計時器（見 flushKeyboardSelection）
+  const keyboardCaptureTimerRef = useRef(null);
   // 這個 frame 在閱讀器章節裡開過框了沒有（見 placeBoxOnReaderPage）
   const sizedOnReaderPageRef = useRef(false);
 
@@ -388,17 +402,64 @@ export default function useSelectionController({
     (snapshot, { focus = false } = {}) => {
       if (!snapshot?.text) return;
 
-      pendingSelectionRef.current = snapshot;
+      // 已經送去翻譯過的字，之後快速鍵在選取消失後沿用它（見 handleToggleTranbox）也直接翻：
+      // 送的還是同一段字，不會多送出網頁想要的東西
+      pendingSelectionRef.current = { ...snapshot, fromUser: true };
       committedSelectionRef.current = snapshot;
       placeBoxOnReaderPage(snapshot);
       setSelText(snapshot.text);
       setTextContext(snapshot.context);
       setShowBtn(false);
+      setDraftText("");
       setText(snapshot.text);
       setBoxAutoFocus(focus);
       setShowBox(true);
     },
     [placeBoxOnReaderPage]
+  );
+
+  // 🔒 快速鍵開框、但選取不是使用者自己選的或看不到（見 isUserSelection）：框照樣打開、
+  //    字填進原文欄位，不翻譯、也不帶上下文（上下文不在欄位裡，使用者看不到送出了什麼）。
+  //    使用者看過再按 ⌘/Ctrl + Enter 或 ✓ 才翻（見 Selection/TranForm.js 的 draft）
+  const openDraft = useCallback(
+    (snapshot) => {
+      placeBoxOnReaderPage(snapshot);
+      setShowBtn(false);
+      setTextContext("");
+      setText("");
+      setDraftText(snapshot.text);
+      setBoxAutoFocus(true);
+      setShowBox(true);
+    },
+    [placeBoxOnReaderPage]
+  );
+
+  // 翻譯框送出（快速鍵、✓、貼上）：草稿已經變成要翻的字，不再留著
+  const submitText = useCallback((value) => {
+    setDraftText("");
+    setText(value);
+  }, []);
+
+  // 記下用鍵盤選的範圍。按鍵改選取是在 keydown 處理完之後，所以按下時排到下一輪才記；
+  // 快速鍵開框時還沒輪到的話當場補記（那時選取早就改好了）
+  const flushKeyboardSelection = useCallback(() => {
+    if (keyboardCaptureTimerRef.current === null) return;
+    clearTimeout(keyboardCaptureTimerRef.current);
+    keyboardCaptureTimerRef.current = null;
+    userSelectionRef.current = captureSelection(window.getSelection());
+  }, []);
+
+  // 現在的選取是使用者自己選的（不是網頁用程式選的），而且至少一部分還在畫面上
+  const isUserSelection = useCallback(
+    (selection) => {
+      flushKeyboardSelection();
+      const captured = userSelectionRef.current;
+      return (
+        isCapturedSelection(selection, captured) &&
+        isSelectionOnScreen(selection, captured.pointerPosition)
+      );
+    },
+    [flushKeyboardSelection]
   );
 
   const createSelectionSnapshot = useCallback(
@@ -455,12 +516,17 @@ export default function useSelectionController({
   // 框開著時，網頁上現在選取的是不是另一段文字（和框裡正在翻的那一段不同）。
   // 用滑鼠開的框不搶焦點，讀者會開著框繼續翻頁、再選別的字按快速鍵：
   // 這時要改翻新選的字，不是把（可能留在上一頁、已經看不到的）框關掉。
-  // 選取在翻譯框自己裡面時不算：Chrome 對 shadow root 裡的選取一律回報 isCollapsed
+  // 選取在翻譯框自己裡面時不算：Chrome 對 shadow root 裡的選取一律回報 isCollapsed。
+  // 🔒 網頁用程式換的選取也不算：框開著時按快速鍵照樣是關框，不改翻網頁選的字
   const hasNewSelection = useCallback(() => {
     try {
       const selection = window.getSelection();
       const raw = selection?.toString().trim();
       if (!raw || selection.isCollapsed) return false;
+      flushKeyboardSelection();
+      if (!isCapturedSelection(selection, userSelectionRef.current)) {
+        return false;
+      }
       const committed = committedSelectionRef.current;
       return !(
         sameSelectionText(committed?.rawText, raw) ||
@@ -469,7 +535,7 @@ export default function useSelectionController({
     } catch {
       return false;
     }
-  }, []);
+  }, [flushKeyboardSelection]);
 
   // inputText 是右鍵選單「翻譯所選文字」帶來的文字；按翻譯按鈕時不帶。
   // 兩者通常是滑鼠操作，開框後不搶鍵盤焦點；翻譯按鈕是用鍵盤（Tab 再按 Enter 或空白鍵）
@@ -609,6 +675,17 @@ export default function useSelectionController({
         : document;
 
       const pointerPosition = getPointerPosition(e);
+      // 🔒 使用者在網頁上（不是翻譯框裡）放開滑鼠，而且這一下改了選取：記下來，
+      //    快速鍵開框時比對（見 isUserSelection）。放開的當下就記，不等下面的 200 毫秒，
+      //    網頁來不及先換掉；選取跟按下去時一樣（點了按鈕、連結）不算，
+      //    網頁事先用程式選好的字不會因為使用者隨手點一下就被當成使用者選的
+      if (!isFromTranbox) {
+        const current = window.getSelection();
+        if (!isCapturedSelection(current, selectionAtPressRef.current)) {
+          userSelectionRef.current = captureSelection(current, pointerPosition);
+        }
+        selectionAtPressRef.current = null;
+      }
       await sleep(isFromTranbox ? 0 : 200);
 
       const selection = isFromTranbox
@@ -625,10 +702,17 @@ export default function useSelectionController({
         isFromTranbox ? "panel" : "page",
         target
       );
+      // 🔒 這時讀到的選取是不是使用者自己選的、看得到（和快速鍵開框時同一套檢查）。
+      //    選取之後消失了，快速鍵沿用這份記錄時要看（見 handleToggleTranbox）：
+      //    網頁可以趁這 200 毫秒換掉選取，或事先選好字、等使用者隨手點一下再清掉選取。
+      //    翻譯框裡選的字不算：框關掉之後就看不到了
+      if (snapshot) {
+        snapshot.fromUser = !isFromTranbox && isUserSelection(selection);
+      }
 
       processSelectionSnapshot(snapshot);
     },
-    [createSelectionSnapshot, processSelectionSnapshot]
+    [createSelectionSnapshot, isUserSelection, processSelectionSnapshot]
   );
 
   const handleToggleTranbox = useCallback(() => {
@@ -643,10 +727,14 @@ export default function useSelectionController({
         selectionRootRef.current.getSelection?.() || window.getSelection();
       snapshot = createLiveSnapshot(selection);
     }
+    // 🔒 選取是使用者自己選的、還看得到，才一開框就翻譯；不是的話字先填進欄位（見 openDraft）
+    let fromUser = Boolean(snapshot?.text) && isUserSelection(selection);
 
-    // 尝试使用最后一次合法的划词快照
+    // 选取已经不在了：改用最後一次放開滑鼠時記下的劃詞快照。
+    // 🔒 記下時是使用者自己選的、看得到（或已經送去翻譯過）才直接翻，不然一樣先填進欄位
     if (!snapshot?.text && pendingSelectionRef.current?.text) {
       snapshot = pendingSelectionRef.current;
+      fromUser = snapshot.fromUser === true;
     }
 
     if (!snapshot?.text) {
@@ -669,7 +757,11 @@ export default function useSelectionController({
       );
     }
 
-    commitSelectionSnapshot(snapshot, { focus: true });
+    if (fromUser) {
+      commitSelectionSnapshot(snapshot, { focus: true });
+    } else {
+      openDraft(snapshot);
+    }
   }, [
     followSelection,
     boxOffsetX,
@@ -678,6 +770,8 @@ export default function useSelectionController({
     boxSize,
     createLiveSnapshot,
     commitSelectionSnapshot,
+    isUserSelection,
+    openDraft,
   ]);
 
   const btnEvent = useMemo(() => {
@@ -697,6 +791,39 @@ export default function useSelectionController({
       window.removeEventListener(eventName, handleSelectionEvent);
     };
   }, [handleSelectionEvent]);
+
+  // 按下滑鼠（觸控）那一刻的選取，放開時比對（見 handleSelectionEvent）
+  useEffect(() => {
+    const eventName = isMobile ? "touchstart" : "mousedown";
+    const handlePress = (e) => {
+      if (!isTrustedEvent(e)) return;
+      selectionAtPressRef.current = captureSelection(window.getSelection());
+    };
+
+    window.addEventListener(eventName, handlePress, true);
+    return () => {
+      window.removeEventListener(eventName, handlePress, true);
+    };
+  }, []);
+
+  // 🔒 用鍵盤選字（按住 Shift 移動游標、⌘/Ctrl + A）也算使用者自己選的（見 flushKeyboardSelection）。
+  //    翻譯框裡的按鍵（原文欄位裡選字）不算，那不是網頁上的選取
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (!isTrustedEvent(e) || !isSelectionKey(e) || isTranboxEvent(e)) {
+        return;
+      }
+      clearTimeout(keyboardCaptureTimerRef.current);
+      keyboardCaptureTimerRef.current = setTimeout(flushKeyboardSelection, 0);
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      clearTimeout(keyboardCaptureTimerRef.current);
+      keyboardCaptureTimerRef.current = null;
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [flushKeyboardSelection]);
 
   useEffect(() => {
     if (!hideClickAway) return;
@@ -758,7 +885,9 @@ export default function useSelectionController({
     selectedText,
     setSelText,
     text,
-    setText,
+    // 給翻譯框用的 setText：送出時一併清掉草稿
+    setText: submitText,
+    draftText,
     textContext,
     position,
     setPosition,

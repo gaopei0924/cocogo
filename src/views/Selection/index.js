@@ -47,6 +47,7 @@ export default function Selection({
     showBtn,
     text,
     setText,
+    draftText,
     textContext,
     position,
     handleOpenTranbox,
@@ -85,6 +86,7 @@ export default function Selection({
           autoFocus={boxAutoFocus}
           text={text}
           setText={setText}
+          draft={draftText}
           boxSize={boxSize}
           setBoxSize={setBoxSize}
           boxPosition={boxPosition}

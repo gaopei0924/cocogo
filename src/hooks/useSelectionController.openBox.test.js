@@ -1,8 +1,9 @@
 /**
- * 劃詞翻譯框打開時的三件事：
+ * 劃詞翻譯框打開時的四件事：
  * 1. 用滑鼠選字開的框不搶鍵盤焦點（方向鍵留給網頁，例如 Kobo 翻頁），從鍵盤開的才把焦點移進去。
  * 2. 選取的文字與 AI 字典的上下文不帶 Cocogo 自己插進網頁的譯文（雙語對照）。
  * 3. 閱讀器章節（Kobo 的多欄分頁）裡，框的位置與寬度收在選取文字所在的那一頁。
+ * 4. 🔒 快速鍵開框時，選取不是使用者自己選的（網頁用程式選的）或看不到：字先填進欄位、不翻譯。
  *
  * 是不是閱讀器章節、選取文字在哪一頁由 libs/readerPage.js 判斷（另有測試），這裡換成假的。
  */
@@ -41,13 +42,23 @@ const rectOf = (left, right, top = 100, bottom = 120) => ({
   height: bottom - top,
 });
 
-// rects：選取範圍分成好幾塊時（跨行、跨頁）各塊的位置；不給就是一塊
+// rects：選取範圍分成好幾塊時（跨行、跨頁）各塊的位置；不給就是一塊。
+// 範圍的起訖照文字在段落裡的位置（比對「是不是使用者選的那一段」用，見 libs/userSelection.js）
 function makeSelection(text, container, rect = rectOf(10, 30), rects = [rect]) {
   const node = container?.firstChild || container;
+  const start = Math.max(0, (node?.textContent || "").indexOf(text.trim()));
   const range = {
+    startContainer: node,
+    startOffset: start,
+    endContainer: node,
+    endOffset: start + text.trim().length,
+    collapsed: !text,
     commonAncestorContainer: node,
     getBoundingClientRect: () => rect,
     getClientRects: () => rects,
+    cloneRange() {
+      return { ...this };
+    },
   };
 
   return {
@@ -162,6 +173,29 @@ async function releaseMouse(pageX) {
   });
 }
 
+// 使用者按下滑鼠（還沒放開）
+function pressMouse() {
+  act(() => {
+    const event = new MouseEvent("mousedown", { bubbles: true, button: 0 });
+    event.mockTrusted = true;
+    window.dispatchEvent(event);
+  });
+}
+
+// 使用者用鍵盤選字（預設按住 Shift + →）。trusted 為 false 是網頁派送的假事件
+async function pressSelectionKey(
+  init = { key: "ArrowRight", shiftKey: true },
+  trusted = true
+) {
+  await act(async () => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, ...init });
+    event.mockTrusted = trusted;
+    window.dispatchEvent(event);
+    jest.advanceTimersByTime(0);
+    await Promise.resolve();
+  });
+}
+
 describe("useSelectionController opening the box", () => {
   let currentSelection;
   let realSelection;
@@ -234,12 +268,13 @@ describe("useSelectionController opening the box", () => {
       controller.unmount();
     });
 
-    test("快速鍵開的框（有選取文字）把焦點移進原文欄位", () => {
+    test("快速鍵開的框（有選取文字）把焦點移進原文欄位", async () => {
       const controller = renderController();
       currentSelection = makeSelection(
         "library",
         createParagraph("The library is open.")
       );
+      await releaseMouse();
 
       act(() => {
         controller.state.handleToggleTranbox();
@@ -600,15 +635,29 @@ describe("useSelectionController opening the box", () => {
 
   // 用滑鼠開的框不搶焦點，讀者會開著框繼續看、再選別的字按快速鍵
   describe("box already open: is the selection on the page a different one?", () => {
-    test("還沒開過框：有選取文字就算新的", () => {
+    test("還沒開過框：使用者選了字就算新的", async () => {
       const controller = renderController();
       currentSelection = makeSelection(
         "library",
         createParagraph("The library is open.")
       );
+      await releaseMouse();
 
       expect(controller.state.hasNewSelection()).toBe(true);
       controller.unmount();
+    });
+
+    // 🔒 不然網頁換掉選取，使用者再按一次快速鍵想關框，反而把網頁選的字送去翻譯
+    test("網頁用程式換的選取不算：快速鍵照樣是關框", async () => {
+      const view = renderController({ triggerMode: "select" });
+      const paragraph = createParagraph("The library is open.");
+      currentSelection = makeSelection("library", paragraph);
+      await releaseMouse();
+      expect(view.state.showBox).toBe(true);
+
+      currentSelection = makeSelection("open", paragraph);
+      expect(view.state.hasNewSelection()).toBe(false);
+      view.unmount();
     });
 
     test("選取的還是框裡正在翻的那一段：不算（再按一次快速鍵是關框）", async () => {
@@ -631,7 +680,9 @@ describe("useSelectionController opening the box", () => {
       currentSelection = makeSelection("library", paragraph);
       await releaseMouse();
 
+      // 使用者用鍵盤改選（劃詞即翻譯模式下用滑鼠選會直接翻，就不用快速鍵了）
       currentSelection = makeSelection("open", paragraph);
+      await pressSelectionKey();
       expect(controller.state.hasNewSelection()).toBe(true);
 
       act(() => {
@@ -672,6 +723,422 @@ describe("useSelectionController opening the box", () => {
       };
       expect(controller.state.hasNewSelection()).toBe(false);
       controller.unmount();
+    });
+  });
+
+  // 🔒 網頁能用程式選好任意文字（包括看不到的）再等使用者按快速鍵（見 libs/userSelection.js）
+  describe("shortcut with a selection the user did not make", () => {
+    test("網頁用程式選的字：開框、字填進原文欄位，不翻譯也不帶上下文", () => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.showBox).toBe(true);
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("library");
+      expect(view.state.textContext).toBe("");
+      expect(view.state.boxAutoFocus).toBe(true);
+      view.unmount();
+    });
+
+    test("使用者用滑鼠選的、看得到：照舊一開框就翻", async () => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      await releaseMouse();
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("library");
+      expect(view.state.draftText).toBe("");
+      expect(view.state.textContext).toBe("The library is open.");
+      view.unmount();
+    });
+
+    test.each([
+      ["Shift + →", { key: "ArrowRight", shiftKey: true }],
+      ["Shift + End", { key: "End", shiftKey: true }],
+      ["Ctrl + A", { key: "a", ctrlKey: true }],
+      ["⌘ + A", { key: "a", metaKey: true }],
+    ])("使用者用鍵盤選的（%s）：一開框就翻", async (_name, init) => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      await pressSelectionKey(init);
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("library");
+      expect(view.state.draftText).toBe("");
+      view.unmount();
+    });
+
+    test("點一下沒有改到選取（例如點按鈕、連結）：網頁事先選好的字不算使用者選的", async () => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      pressMouse();
+      await releaseMouse();
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("library");
+      view.unmount();
+    });
+
+    test("按下之後選取變了（拖曳、連按兩下）：算使用者選的", async () => {
+      const view = renderController();
+      const paragraph = createParagraph("The library is open.");
+      currentSelection = makeSelection("library", paragraph);
+      pressMouse();
+      currentSelection = makeSelection("open", paragraph);
+      await releaseMouse();
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("open");
+      expect(view.state.draftText).toBe("");
+      view.unmount();
+    });
+
+    test("網頁在放開滑鼠後讀取選取的 200 毫秒裡換掉選取：快速鍵開框時不送出", async () => {
+      const view = renderController();
+      const paragraph = createParagraph("The library is open.");
+      pressMouse();
+      currentSelection = makeSelection("library", paragraph);
+      await act(async () => {
+        const event = new MouseEvent("mouseup", { bubbles: true, button: 0 });
+        event.mockTrusted = true;
+        window.dispatchEvent(event);
+        currentSelection = makeSelection("open", paragraph);
+        jest.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("open");
+      view.unmount();
+    });
+
+    test("按了選取鍵馬上按快速鍵（還沒輪到記錄）：一樣算使用者選的", () => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      act(() => {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          key: "ArrowRight",
+          shiftKey: true,
+        });
+        event.mockTrusted = true;
+        window.dispatchEvent(event);
+      });
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("library");
+      view.unmount();
+    });
+
+    test("網頁偽造的選取鍵不算", async () => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      await pressSelectionKey({ key: "ArrowRight", shiftKey: true }, false);
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("library");
+      view.unmount();
+    });
+
+    // 單按方向鍵、PageDown 只是捲動，選取沒變：網頁事先選好的字不會因此變成使用者選的
+    test.each([
+      ["↓", { key: "ArrowDown" }],
+      ["PageDown", { key: "PageDown" }],
+      ["空白鍵", { key: " " }],
+    ])("按 %s 捲動網頁不算選字", async (_name, init) => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      await pressSelectionKey(init);
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.draftText).toBe("library");
+      view.unmount();
+    });
+
+    test("使用者選完之後網頁換了選取：不送出", async () => {
+      const view = renderController();
+      const paragraph = createParagraph("The library is open.");
+      currentSelection = makeSelection("library", paragraph);
+      await releaseMouse();
+
+      currentSelection = makeSelection("open", paragraph);
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("open");
+      view.unmount();
+    });
+
+    test("網頁沒動範圍、只換掉裡面的字：不送出", async () => {
+      const view = renderController();
+      const paragraph = createParagraph("The library is open.");
+      const userSelection = makeSelection("library", paragraph);
+      currentSelection = userSelection;
+      await releaseMouse();
+
+      currentSelection = { ...userSelection, toString: () => "secret" };
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("secret");
+      view.unmount();
+    });
+
+    test.each([
+      ["捲到畫面下方之外", rectOf(10, 30, 900, 920)],
+      ["捲到畫面上方之外", rectOf(10, 30, -60, -40)],
+      ["沒有大小（例如字級 0）", rectOf(10, 10, 100, 100)],
+    ])("使用者選的字%s：字先填進欄位、不送出", async (_name, movedRect) => {
+      const view = renderController();
+      const userSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      currentSelection = userSelection;
+      await releaseMouse();
+
+      const range = userSelection.getRangeAt(0);
+      range.getClientRects = () => [movedRect];
+      range.getBoundingClientRect = () => movedRect;
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("library");
+      view.unmount();
+    });
+
+    // Chrome 在網頁的 shadow DOM 裡選字時，範圍收合在宿主外面、量不到位置：看放開滑鼠的地方
+    test("網頁元件（shadow DOM）裡用滑鼠選的字：放開滑鼠的地方在畫面上就照舊翻譯", async () => {
+      const view = renderController();
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const zero = rectOf(0, 0, 0, 0);
+      const collapsedRange = {
+        startContainer: document.body,
+        startOffset: 0,
+        endContainer: document.body,
+        endOffset: 0,
+        collapsed: true,
+        commonAncestorContainer: document.body,
+        getBoundingClientRect: () => zero,
+        getClientRects: () => [],
+        cloneRange() {
+          return { ...this };
+        },
+      };
+      currentSelection = {
+        isCollapsed: true,
+        rangeCount: 1,
+        anchorNode: document.body,
+        focusNode: document.body,
+        toString: () => "library",
+        getRangeAt: () => collapsedRange,
+      };
+      await releaseMouse(100);
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("library");
+      view.unmount();
+    });
+
+    test("選取已經不在了：照舊用最後一次用滑鼠選的字", async () => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      await releaseMouse();
+      currentSelection = null;
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("library");
+      expect(view.state.draftText).toBe("");
+      view.unmount();
+    });
+
+    test("選取已經不在了：網頁事先選好、使用者只是點了一下的字，也先填進欄位", async () => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      pressMouse();
+      await releaseMouse();
+      currentSelection = null;
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("library");
+      view.unmount();
+    });
+
+    test("選取已經不在了：網頁在放開滑鼠後的 200 毫秒裡換掉、之後再清掉的選取，也先填進欄位", async () => {
+      const view = renderController();
+      const paragraph = createParagraph("The library is open.");
+      pressMouse();
+      currentSelection = makeSelection("library", paragraph);
+      await act(async () => {
+        const event = new MouseEvent("mouseup", { bubbles: true, button: 0 });
+        event.mockTrusted = true;
+        window.dispatchEvent(event);
+        currentSelection = makeSelection("open", paragraph);
+        jest.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+      currentSelection = null;
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("open");
+      view.unmount();
+    });
+
+    test("選取已經不在了：記下時就看不到的字（在畫面外），也先填進欄位", async () => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open."),
+        rectOf(10, 30, 900, 920)
+      );
+      await releaseMouse();
+      currentSelection = null;
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.text).toBe("");
+      expect(view.state.draftText).toBe("library");
+      view.unmount();
+    });
+
+    test("選取已經不在了：已經送去翻譯過的字，照舊直接翻", async () => {
+      const view = renderController();
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      await pressSelectionKey();
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+      expect(view.state.text).toBe("library");
+      act(() => {
+        view.state.setShowBox(false);
+      });
+
+      currentSelection = null;
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.showBox).toBe(true);
+      expect(view.state.text).toBe("library");
+      expect(view.state.draftText).toBe("");
+      view.unmount();
+    });
+
+    test("草稿送出（翻譯框的 setText）之後就是一般的翻譯；之後選字開框不會留著舊草稿", async () => {
+      const view = renderController();
+      const paragraph = createParagraph("The library is open.");
+      currentSelection = makeSelection("library", paragraph);
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+      expect(view.state.draftText).toBe("library");
+
+      act(() => {
+        view.state.setText("library");
+      });
+      expect(view.state.text).toBe("library");
+      expect(view.state.draftText).toBe("");
+
+      // 再開一次草稿，接著用滑鼠選字按翻譯按鈕：草稿清掉
+      act(() => {
+        view.state.setShowBox(false);
+      });
+      currentSelection = makeSelection("open", paragraph);
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+      expect(view.state.draftText).toBe("open");
+      await releaseMouse();
+      act(() => {
+        view.state.handleOpenTranbox();
+      });
+      expect(view.state.text).toBe("open");
+      expect(view.state.draftText).toBe("");
+      view.unmount();
     });
   });
 

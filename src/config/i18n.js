@@ -2402,6 +2402,14 @@ export const I18N = {
     ja: `翻訳（{0}）`,
     ko: `번역 ({0})`,
   },
+  // 原文欄位裡有還沒送去翻譯的字（點框外不會自動翻譯）
+  tranbox_unsent_hint: {
+    zh: `尚未翻译：按 {0} 或点 ✓`,
+    en: `Not translated yet: press {0} or click ✓`,
+    zh_TW: `還沒翻譯：按 {0} 或點 ✓`,
+    ja: `まだ翻訳していません：{0} を押すか ✓ をクリック`,
+    ko: `아직 번역하지 않았습니다. {0}을(를) 누르거나 ✓를 클릭하세요`,
+  },
   original_text: {
     zh: `原文`,
     en: `Original Text`,

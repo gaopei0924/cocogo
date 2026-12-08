@@ -3114,12 +3114,16 @@ TRANBOX_STATE = """() => {
     return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
   };
   const field = box && box.querySelector("textarea:not([aria-hidden])");
+  const control = field && field.closest(".MuiFormControl-root");
+  const hint = control && control.querySelector(".MuiFormHelperText-root");
   return {
     ready: !!root,
     open: !!box,
     box: edges(box),
     button: edges(document.querySelector(".KT-tranbtn")),
     value: field ? field.value : null,
+    // 原文欄位下方「還沒翻譯」的提示（欄位裡有還沒送出的字時才有）
+    hint: hint ? hint.textContent : "",
     text: box ? box.textContent : "",
     focusInside: !!host && document.activeElement === host,
     selection: String(getSelection()).trim(),
@@ -3183,6 +3187,17 @@ SELECT_WORD_BY_SCRIPT = """(pattern) => {
     return String(getSelection());
   }
   return null;
+}"""
+
+# 翻譯框原文欄位右上角的 ✓（送出翻譯）的中心點；aria-label 是「翻譯（⌘ + Enter）」這類文字
+SUBMIT_BUTTON_CENTER = """() => {
+  const root = document.querySelector("#cocogo-box")?.shadowRoot;
+  const button = root && [...root.querySelectorAll("button[aria-label]")].find((el) =>
+    /Enter/.test(el.getAttribute("aria-label"))
+  );
+  if (!button) return null;
+  const rect = button.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 }"""
 
 # 背景頁：送出「打開翻譯框」的快速鍵事件（Alt+S），走背景頁真正的處理程式
@@ -3382,18 +3397,102 @@ async def scenario_selection_box(playwright, opts):
         state.get("focusInside") is True and state.get("value") == "fisherman",
         {key: state.get(key) for key in ("focusInside", "value")},
     )
-    # 框還開著，改選別的字再按快速鍵：改翻新選的字，不是把框關掉；選取沒變時再按才關
-    picked = await top.evaluate(SELECT_WORD_BY_SCRIPT, "boats")
+    async def click_blank():
+        """真的用滑鼠點網頁的空白處（不在翻譯框上）：取消選取，焦點回到網頁。"""
+        box = ((await box_state(top)) or {}).get("box") or {}
+        x = 980 if box.get("right", 0) < 960 else 20
+        await page.mouse.click(x, 680)
+        await asyncio.sleep(0.5)  # 等這一下點擊的 200ms 讀取過去
+
+    # 框還開著，使用者用鍵盤改選別的字再按快速鍵：改翻新選的字，不是把框關掉；選取沒變時再按才關。
+    # 先點網頁空白處，程式放好「boat」的選取，再真的按 Shift + → 選到「boats」：
+    # 最後這一下是使用者自己改的選取（只用程式選、沒有這一下的情況在下面）
+    await click_blank()
+    started = await top.evaluate(SELECT_WORD_BY_SCRIPT, "boat")
+    await page.keyboard.press("Shift+ArrowRight")
+    picked = (await box_state(top) or {}).get("selection")
     await press_shortcut()
     boxes = await wait_boxes([top], "譯：boats") or await open_boxes()
     state = boxes[0][1] if boxes else {}
     check(
-        "框開著時選了別的字再按快速鍵：框留著，改翻新選的字",
-        picked == "boats" and [frame for frame, _ in boxes] == [top] and "譯：boats" in state.get("text", ""),
-        f"picked={picked} boxes={where(boxes)}",
+        "框開著時用鍵盤改選別的字再按快速鍵：框留著，改翻新選的字",
+        started == "boat"
+        and picked == "boats"
+        and [frame for frame, _ in boxes] == [top]
+        and "譯：boats" in state.get("text", ""),
+        f"started={started} picked={picked} boxes={where(boxes)}",
     )
     await press_shortcut()
     check("選取沒變，再按一次快速鍵：關掉", await wait_boxes([]) is not None, where(await open_boxes()))
+
+    # 🔒 網頁用程式選好字（使用者沒有選字的動作）再等使用者按快速鍵：框打開、字填進原文欄位，不送出
+    mock("/__reset")
+    picked = await top.evaluate(SELECT_WORD_BY_SCRIPT, "villages")
+    await press_shortcut()
+    boxes = await wait_boxes([top]) or await open_boxes()
+    await asyncio.sleep(1)  # 要是送去翻譯了，這時候請求已經到模擬伺服器
+    state = (await box_state(top)) or {}
+    check(
+        "網頁用程式選的字：快速鍵開框、字填進原文欄位，焦點在框裡，不送去翻譯",
+        picked == "villages"
+        and [frame for frame, _ in boxes] == [top]
+        and state.get("value") == "villages"
+        and state.get("focusInside") is True
+        and "譯：villages" not in state.get("text", "")
+        and requested() == [],
+        f"value={state.get('value')!r} focus={state.get('focusInside')} requested={requested()}",
+    )
+    check("原文欄位下方提示還沒翻譯", bool(state.get("hint")), state.get("hint"))
+    await page.keyboard.press("ControlOrMeta+Enter")
+    boxes = await wait_boxes([top], "譯：villages")
+    check("使用者按 ⌘/Ctrl + Enter 才翻譯", bool(boxes) and requested() == [["villages"]], requested())
+
+    # 🔒 框開著時網頁用程式換了選取：按快速鍵是關框，不翻網頁選的字
+    mock("/__reset")
+    picked = await top.evaluate(SELECT_WORD_BY_SCRIPT, "market")
+    await press_shortcut()
+    closed = await wait_boxes([])
+    await asyncio.sleep(0.5)
+    check(
+        "框開著時網頁用程式換了選取：按快速鍵是關框，不翻網頁選的字",
+        picked == "market" and closed is not None and requested() == [],
+        f"boxes={where(await open_boxes())} requested={requested()}",
+    )
+
+    # 🔒 原文欄位改字之後點框外：不翻譯、字留著（網頁也能 focus()／blur() 欄位）；點 ✓ 才翻
+    await click_blank()
+    word = await select_word(top, "fisherman")
+    await press_shortcut()
+    boxes = await wait_boxes([top], "譯：fisherman")
+    mock("/__reset")
+    await page.keyboard.press("ControlOrMeta+A")
+    await page.keyboard.type("gulls")
+    await click_blank()
+    await asyncio.sleep(1)
+    state = (await box_state(top)) or {}
+    check(
+        "原文欄位改字後點框外：框留著、字留著，不送去翻譯",
+        word == "fisherman"
+        and bool(boxes)
+        and state.get("open") is True
+        and state.get("value") == "gulls"
+        and state.get("focusInside") is False
+        and bool(state.get("hint"))
+        and requested() == [],
+        f"value={state.get('value')!r} focus={state.get('focusInside')} hint={state.get('hint')!r} requested={requested()}",
+    )
+    spot = await top.evaluate(SUBMIT_BUTTON_CENTER)
+    if spot:
+        await page.mouse.click(spot["x"], spot["y"])
+    boxes = await wait_boxes([top], "譯：gulls")
+    state = boxes[0][1] if boxes else {}
+    check(
+        "點 ✓ 才翻譯（點一下就送出）",
+        bool(spot) and bool(boxes) and requested() == [["gulls"]] and not state.get("hint"),
+        f"spot={spot} requested={requested()}",
+    )
+    await page.keyboard.press("Escape")
+    await wait_boxes([])
 
     # B. 雙語對照時選取的範圍裡有 Cocogo 自己插入的譯文：翻譯框只拿原文
     await send_action(worker, URLS["web"], "toggle_translate")

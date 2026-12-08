@@ -7,6 +7,7 @@ const TRANBOX_KEYS = [
   "tranbox_compact",
   "sug_not_supported",
   "subtitle_vocab_empty",
+  "tranbox_unsent_hint",
 ];
 const UI_LANG_CODES = ["zh", "en", "zh_TW", "ja", "ko"];
 

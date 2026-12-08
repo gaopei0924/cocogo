@@ -330,6 +330,7 @@ function TranBoxContent({
   textSize,
   text,
   setText,
+  draft,
   apiSlugs,
   fromLang,
   toLang,
@@ -390,6 +391,7 @@ function TranBoxContent({
         textSize={textSize}
         text={text}
         setText={setText}
+        draft={draft}
         apiSlugs={apiSlugs}
         fromLang={fromLang}
         toLang={toLang}
@@ -498,6 +500,8 @@ export default function TranBox(props) {
               textSize={props.tranboxSetting.textSize}
               text={props.text}
               setText={props.setText}
+              // 快速鍵開框、選取不是使用者自己選的：字先填進原文欄位、不翻譯
+              draft={props.draft}
               apiSlugs={realApiSlugs}
               fromLang={props.tranboxSetting.fromLang}
               toLang={props.tranboxSetting.toLang}

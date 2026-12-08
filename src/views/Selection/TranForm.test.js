@@ -18,6 +18,20 @@ jest.mock("../../libs/detect", () => ({
   tryDetectLang: jest.fn(async () => "en"),
 }));
 
+// jsdom 無法把事件設成 isTrusted：帶 mockTrusted 標記的事件視為使用者真的按下、點下。
+// React 的合成事件不會帶這個標記，所以也看 nativeEvent。
+// ignoreSelectAutofill 在模組裡用的是真的 isTrustedEvent，不受影響
+jest.mock("../../libs/trustedEvent", () => {
+  const actual = jest.requireActual("../../libs/trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true ||
+      event?.nativeEvent?.mockTrusted === true ||
+      actual.isTrustedEvent(event),
+  };
+});
+
 jest.mock("react-markdown", () => {
   const React = require("react");
 
@@ -27,9 +41,10 @@ jest.mock("react-markdown", () => {
 jest.mock("./TranCont", () => {
   const React = require("react");
 
-  return ({ apiSlug, fromLang, toLang }) =>
+  return ({ apiSlug, fromLang, toLang, text }) =>
     React.createElement("div", {
       "data-testid": "tran-cont",
+      "data-text": text,
       "data-api-slug": apiSlug,
       "data-from-lang": fromLang,
       "data-to-lang": toLang,
@@ -656,17 +671,50 @@ describe("TranForm original text field", () => {
     });
   };
 
-  const pressEnter = (textarea, init = {}) => {
-    act(() => {
-      textarea.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Enter",
-          bubbles: true,
-          cancelable: true,
-          ...init,
-        })
-      );
+  // trusted：使用者真的按下的（見上面 trustedEvent 的 mock）；網頁派送的假事件傳 false
+  const pressEnter = (textarea, init = {}, trusted = true) => {
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...init,
     });
+    event.mockTrusted = trusted;
+    act(() => {
+      textarea.dispatchEvent(event);
+    });
+  };
+
+  // field：原文欄位的外框（MUI FormControl），✓ 與下方提示都在裡面
+  const submitButton = (field) =>
+    field.querySelector('button[aria-label^="tranbox_submit"]');
+
+  const clickSubmit = (field, trusted = true) => {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    event.mockTrusted = trusted;
+    act(() => {
+      submitButton(field).dispatchEvent(event);
+    });
+  };
+
+  const helperText = (field) =>
+    field.querySelector(".MuiFormHelperText-root")?.textContent || null;
+
+  const mountField = async (props = {}) => {
+    const setText = jest.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    renderTranFormInto(root, {
+      text: "",
+      setText,
+      simpleStyle: false,
+      ...props,
+    });
+    await flushEffects();
+    const textarea = host.querySelector("textarea:not([aria-hidden])");
+    const field = textarea.closest(".MuiFormControl-root");
+    return { setText, host, field, root, textarea };
   };
 
   test("Ctrl/⌘ + Enter translates right away; Enter alone does not", async () => {
@@ -712,6 +760,176 @@ describe("TranForm original text field", () => {
     expect(setText).not.toHaveBeenCalled();
 
     act(() => root.unmount());
+  });
+
+  // 🔒 網頁拿得到翻譯框的 open shadow root：能對欄位 focus()、塞字再 blur()，
+  //    這些都是瀏覽器發的可信事件。失焦就送出的話，網頁能自己叫框翻譯任何文字
+  describe("🔒 only the user's own Ctrl/⌘ + Enter or ✓ sends the text", () => {
+    test("leaving the field (blur) does not translate; the typed text and ✓ stay", async () => {
+      const { setText, field, root, textarea } = await mountField({
+        text: "library",
+      });
+
+      typeInto(textarea, "library card");
+      act(() => textarea.blur());
+
+      expect(setText).not.toHaveBeenCalled();
+      expect(textarea.value).toBe("library card");
+      expect(document.activeElement).not.toBe(textarea);
+      // 回來按 ✓ 就好；下方提示還沒翻譯
+      expect(submitButton(field)).not.toBeNull();
+      expect(helperText(field)).toBe("tranbox_unsent_hint");
+
+      clickSubmit(field);
+      expect(setText).toHaveBeenLastCalledWith("library card");
+
+      act(() => root.unmount());
+    });
+
+    test("a page script that focuses the field, swaps the text and calls blur() sends nothing", async () => {
+      const { setText, root, textarea } = await mountField({ text: "" });
+
+      // 網頁的做法：focus() → 用原生 setter 改值、派送 input → blur()
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        "value"
+      ).set;
+      act(() => {
+        textarea.focus();
+        setter.call(textarea, "text the page wants translated");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      act(() => textarea.blur());
+      await flushEffects();
+
+      expect(setText).not.toHaveBeenCalled();
+
+      act(() => root.unmount());
+    });
+
+    test("forged Ctrl/⌘ + Enter and forged ✓ clicks send nothing; the user's own do", async () => {
+      const { setText, field, root, textarea } = await mountField({
+        text: "",
+      });
+
+      typeInto(textarea, "hello world");
+      pressEnter(textarea, { ctrlKey: true }, false);
+      pressEnter(textarea, { metaKey: true }, false);
+      clickSubmit(field, false);
+      expect(setText).not.toHaveBeenCalled();
+
+      clickSubmit(field);
+      expect(setText).toHaveBeenLastCalledWith("hello world");
+
+      act(() => root.unmount());
+    });
+
+    // 不然按下去時欄位先失焦，✓ 可能在 click 之前就收起來
+    test("pressing ✓ keeps the focus in the field", async () => {
+      const { field, root, textarea } = await mountField({ text: "" });
+
+      typeInto(textarea, "hello");
+      const mousedown = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        submitButton(field).dispatchEvent(mousedown);
+      });
+
+      expect(mousedown.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(textarea);
+
+      act(() => root.unmount());
+    });
+
+    test("no ✓ and no hint once the text is sent and the field is left", async () => {
+      const { field, root, textarea } = await mountField({
+        text: "hello",
+      });
+
+      typeInto(textarea, "  hello  ");
+      act(() => textarea.blur());
+
+      // 欄位裡的字（不算頭尾空白）就是正在翻的字：沒有要送的
+      expect(submitButton(field)).toBeNull();
+      expect(helperText(field)).toBeNull();
+
+      act(() => root.unmount());
+    });
+
+    test("a new text from outside (another selection) replaces an unsent edit", async () => {
+      const { field, root, textarea } = await mountField({
+        text: "library",
+      });
+
+      typeInto(textarea, "library card");
+      act(() => textarea.blur());
+      renderTranFormInto(root, { text: "open", simpleStyle: false });
+      await flushEffects();
+
+      expect(textarea.value).toBe("open");
+      expect(submitButton(field)).toBeNull();
+
+      act(() => root.unmount());
+    });
+
+    test("sending keeps the spaces the user just typed in the field", async () => {
+      const { root, textarea } = await mountField({ text: "" });
+
+      typeInto(textarea, "hello ");
+      // 外層收到送出的字（頭尾空白已去掉）
+      renderTranFormInto(root, { text: "hello", simpleStyle: false });
+      await flushEffects();
+
+      expect(textarea.value).toBe("hello ");
+
+      act(() => root.unmount());
+    });
+  });
+
+  // 快速鍵開框、但選取不是使用者自己選的（見 hooks/useSelectionController.js 的 openDraft）
+  describe("a draft from the shortcut", () => {
+    test("shows the draft in the field, translates nothing until the user sends it", async () => {
+      const { setText, host, field, root, textarea } = await mountField({
+        text: "",
+        draft: "text the page selected",
+        autoFocus: true,
+        apiSlugs: ["openai"],
+      });
+
+      expect(textarea.value).toBe("text the page selected");
+      expect(document.activeElement).toBe(textarea);
+      expect(setText).not.toHaveBeenCalled();
+      // 翻譯服務拿到的是空字串：沒有要翻的字
+      expect(
+        host
+          .querySelector('[data-testid="tran-cont"]')
+          .getAttribute("data-text")
+      ).toBe("");
+      expect(submitButton(field)).not.toBeNull();
+      expect(helperText(field)).toBe("tranbox_unsent_hint");
+
+      pressEnter(textarea, { ctrlKey: true });
+      expect(setText).toHaveBeenLastCalledWith("text the page selected");
+
+      act(() => root.unmount());
+    });
+
+    test("a draft arriving while the box is open replaces the field", async () => {
+      const { root, textarea } = await mountField({ text: "library" });
+
+      renderTranFormInto(root, {
+        text: "",
+        draft: "another draft",
+        simpleStyle: false,
+      });
+      await flushEffects();
+
+      expect(textarea.value).toBe("another draft");
+
+      act(() => root.unmount());
+    });
   });
 });
 

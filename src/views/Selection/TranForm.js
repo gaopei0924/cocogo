@@ -38,11 +38,14 @@ import { isValidWord, isSingleChineseChar } from "../../libs/utils";
 import { publishAddWord } from "../../libs/addWordChannel";
 import { kissLog } from "../../libs/log";
 import { tryDetectLang } from "../../libs/detect";
-import { ignoreSelectAutofill } from "../../libs/trustedEvent";
+import { ignoreSelectAutofill, isTrustedEvent } from "../../libs/trustedEvent";
 import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
 import { isMacPlatform } from "../../libs/shortcutLabel";
 
-// 原文欄位的送出快速鍵：Enter 單獨按是換行，Ctrl／⌘ + Enter 直接翻譯，不用移開游標或點勾勾
+// 原文欄位的送出快速鍵：Enter 單獨按是換行，Ctrl／⌘ + Enter 翻譯。
+// 🔒 欄位裡的字只有使用者按這個快速鍵或點 ✓ 才送去翻譯，點框外（失焦）不送出：
+//    網頁拿得到翻譯框的 open shadow root，能對欄位 focus()、用 execCommand 塞字再 blur()，
+//    這些都是瀏覽器發的可信事件，失焦就送出的話網頁能自己叫框翻譯任何文字（見 libs/tranbox.js）
 const SUBMIT_HINT = isMacPlatform() ? "⌘ + Enter" : "Ctrl + Enter";
 const isSubmitKey = (e) =>
   e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent?.isComposing;
@@ -69,6 +72,9 @@ export default function TranForm({
   aiDictPromptSlug = PROMPT_MODE_FOLLOW_API,
   prompts = [],
   selectionContext = "",
+  // 還沒送出的草稿：快速鍵開框時選取的字不是使用者自己選的，先填進欄位、不翻譯
+  // （見 hooks/useSelectionController.js 的 openDraft）
+  draft = "",
   isPlaygound = false,
   autoFocus = true,
   textSize,
@@ -78,10 +84,10 @@ export default function TranForm({
   const { setting } = useSetting();
   const allowLookups = hasThirdPartyConsent(setting);
 
-  // 当前是否处于文本框获取焦点的编辑提交模式
+  // 原文欄位有沒有焦點（有的話顯示 ✓）
   const [editMode, setEditMode] = useState(false);
-  // 输入框中临时编辑的文本，在失焦或点击提交时同步至外层全局 text 状态
-  const [editText, setEditText] = useState(text);
+  // 原文欄位裡的字。按 ⌘/Ctrl + Enter 或點 ✓ 才送到外層的 text 去翻譯（見 submitEditText）
+  const [editText, setEditText] = useState(draft || text);
   const [apiSlugs, setApiSlugs] = useState(initApiSlugs);
   const [hasUserChangedApiSlugs, setHasUserChangedApiSlugs] = useState(false);
   const [fromLang, setFromLang] = useState(initFromLang);
@@ -133,12 +139,25 @@ export default function TranForm({
     }
   }, [initApiSlugs, hasUserChangedApiSlugs]);
 
-  // 如果没有处于编辑态，输入框显示内容需要实时同步外部 text
+  // 外層換了要翻的字（選了別的字、貼上、送出）或帶來新的草稿時，欄位才跟著換。
+  // 失焦不會蓋掉使用者打好、還沒送出的字。送出的就是欄位裡的字（只差頭尾空白）時照舊，
+  // 剛打的空白與換行不會被吃掉
+  const syncedRef = useRef({ text, draft });
   useEffect(() => {
-    if (!editMode) {
-      setEditText(text);
+    const prev = syncedRef.current;
+    syncedRef.current = { text, draft };
+    if (draft && draft !== prev.draft) {
+      setEditText(draft);
+    } else if (text !== prev.text) {
+      setEditText((current) => (current.trim() === text ? current : text));
     }
-  }, [text, editMode]);
+  }, [text, draft]);
+
+  // 欄位裡有還沒送去翻譯的字：✓ 一直留著，下面提示要按快速鍵或 ✓
+  const hasUnsentText = editText.trim() !== text;
+  const submitEditText = () => {
+    setText(editText.trim());
+  };
 
   // 文本改变或配置切换时，发起异步语种检测
   useEffect(() => {
@@ -513,22 +532,26 @@ export default function TranForm({
                 "{0}",
                 SUBMIT_HINT
               )}
+              helperText={
+                hasUnsentText && editText.trim()
+                  ? i18n("tranbox_unsent_hint").replace("{0}", SUBMIT_HINT)
+                  : undefined
+              }
               onChange={(e) => {
                 setEditText(e.target.value);
               }}
               onKeyDown={(e) => {
-                if (isSubmitKey(e)) {
+                if (isSubmitKey(e) && isTrustedEvent(e)) {
                   e.preventDefault();
-                  setText(editText.trim());
+                  submitEditText();
                 }
               }}
               onFocus={() => {
                 setEditMode(true);
               }}
-              // REVIEW: TextField 的 onBlur 会立即触发 setEditMode(false) 并提交数据，而 DoneIcon 的 onClick 也会执行相同逻辑。这会在点击提交按钮时产生多余重入。更关键的是，在某些系统或移动端环境下，onBlur 优先于 click 触发会使 EditMode 瞬间置为 false，导致 DoneIcon 被提早销毁而无法正常响应 onClick 事件。建议在图标按钮上改用 onMouseDown + preventDefault，或使用 onCommit 统一提交通道。
+              // 🔒 失焦只收起編輯狀態，不送出（見檔案開頭 SUBMIT_HINT 的說明）
               onBlur={() => {
                 setEditMode(false);
-                setText(editText.trim());
               }}
               InputProps={{
                 endAdornment: (
@@ -540,14 +563,16 @@ export default function TranForm({
                       top: 0,
                     }}
                   >
-                    {editMode ? (
-                      /* 编辑模式：显示提交勾选图标 */
+                    {editMode || hasUnsentText ? (
+                      /* 欄位有焦點、或有還沒送出的字：顯示送出用的 ✓ */
                       <IconButton
                         size="small"
+                        // 按下去時欄位不失焦：✓ 不會在 click 之前就收起來，送出後可以接著改字
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setEditMode(false);
-                          setText(editText.trim());
+                          if (!isTrustedEvent(e)) return;
+                          submitEditText();
                         }}
                         title={i18n("tranbox_submit").replace(
                           "{0}",
