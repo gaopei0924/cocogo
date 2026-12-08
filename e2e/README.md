@@ -17,7 +17,7 @@
 在 repo 根目錄：
 
 ```bash
-python3 e2e/run.py                                   # 全部 21 組、290 項，約 9 分鐘
+python3 e2e/run.py                                   # 全部 21 組、290 項，約 7 分鐘
 python3 e2e/run.py --only 7,8                        # 只跑指定的組別
 python3 e2e/run.py --headed                          # 顯示瀏覽器視窗
 python3 e2e/run.py --chrome /usr/bin/google-chrome   # 指定瀏覽器（也可設 COCOGO_E2E_CHROME）
