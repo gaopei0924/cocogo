@@ -305,14 +305,48 @@ def block_chapter():
     return _chapter_document("Blocks", body)
 
 
-def text_chapter(paragraphs=14):
-    """好幾頁長的一章，每段兩句、各包一個 koboSpan。"""
-    body = "<h2>Chapter 1</h2>" + "".join(
+def text_chapter(paragraphs=14, marked_heading=False):
+    """好幾頁長的一章，每段兩句、各包一個 koboSpan。marked_heading：標題也包（真書的每一段文字都有）。"""
+    heading = "Chapter 1"
+    if marked_heading:
+        heading = f'<span class="koboSpan" id="kobo.0.1">{heading}</span>'
+    body = f'<h2 id="p0">{heading}</h2>' + "".join(
         f'<p id="p{i}"><span class="koboSpan" id="kobo.{i}.1">Paragraph {i}. {LONG_SENTENCE} </span>'
         f'<span class="koboSpan" id="kobo.{i}.2">{LONG_SENTENCE}</span></p>'
         for i in range(1, paragraphs + 1)
     )
     return _chapter_document("Chapter 1", body)
+
+
+# 佔滿一整頁的插圖，前後都換到新的一頁。電子書的整頁插圖常常包在 <svg> 裡；
+# 直接放 <img> 的話，擴充功能本來就看著它，翻走時會收到通知，測不出「沒有人通知」的情形
+FULL_PAGE_PICTURE = (
+    '<div style="break-before:column;height:100%"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" '
+    'style="display:block;width:100%;height:100%"><rect width="100" height="100" fill="#8ab"/></svg></div>'
+)
+
+
+def long_paragraph_chapter(before=30, sentences=40, after=12, picture=False):
+    """中間有一段特別長、佔滿好幾頁的一章（第 before + 1 段），前後都是兩句的段落。
+
+    中間那幾頁沒有任何段落是從那裡開始的，觀察者只看段落開頭的那一塊，在那幾頁一段都不會回報。
+    長的那一段後面換到新的一頁：雙頁並排停在它的最後一頁時，左頁整頁是它，右頁剛好從下一段開始。
+    picture：長的那一段後面先是一整頁的插圖，再接下一段。
+    """
+
+    def paragraph(i, count, style=""):
+        spans = "".join(
+            f'<span class="koboSpan" id="kobo.{i}.{j}">{f"Paragraph {i}. " if j == 1 else ""}{LONG_SENTENCE} </span>'
+            for j in range(1, count + 1)
+        )
+        return f'<p id="p{i}"{style}>{spans}</p>'
+
+    long = before + 1
+    body = "".join(paragraph(i, sentences if i == long else 2) for i in range(1, long + 1))
+    body += FULL_PAGE_PICTURE if picture else ""
+    body += paragraph(long + 1, 2, ' style="break-before:column"')
+    body += "".join(paragraph(i, 2) for i in range(long + 2, long + after + 1))
+    return _chapter_document("One long paragraph", body)
 
 
 SHORT_SENTENCE = "The lamp in the hallway flickered twice before the old house went quiet again that night."
@@ -332,6 +366,16 @@ def short_chapter(paragraphs=66):
         for i in range(1, paragraphs + 1)
     )
     return _chapter_document("Short paragraphs", body)
+def talk_chapter(paragraphs=48):
+    """整章都是對話：每段只有一句，有的一行都排不滿。"""
+    lines = ("Not yet, she said.", "The boats are late.", SHORT_SENTENCE, "Then we wait.")
+    body = '<h2 id="p0"><span class="koboSpan" id="kobo.0.1">The Quiet Harbor</span></h2>'
+    for number in range(1, paragraphs + 1):
+        text = f"Line {number}. {lines[number % len(lines)]}"
+        body += f'<p id="p{number}"><span class="koboSpan" id="kobo.{number}.1">{text}</span></p>'
+    return _chapter_document("Chapter 1", body)
+
+
 def emphasis_chapter(paragraphs=14):
     """text_chapter 前面再加兩段斜體：整段斜體的引文，以及句子裡用 <i> 標的書名。"""
     quote = (
@@ -342,8 +386,10 @@ def emphasis_chapter(paragraphs=14):
         '<p id="it2"><span class="koboSpan" id="kobo.it2.1">She read the title, '
         "<i>The Quiet Harbor</i>, twice before opening the book.</span></p>"
     )
-    heading = "<h2>Chapter 1</h2>"
-    return text_chapter(paragraphs).replace(heading, heading + quote + title, 1)
+    chapter = text_chapter(paragraphs)
+    heading = "</h2>"
+    assert heading in chapter, "章名的寫法變了，兩段斜體沒有地方放"
+    return chapter.replace(heading, heading + quote + title, 1)
 
 
 # 照真的書量到的比例（2026-12-16、12-19）：內文是 body 的 1.167 倍，章名 2.333 倍，小標題 1.333 倍
@@ -374,10 +420,10 @@ def styled_chapter():
     return _chapter_document("Chapter 1", body).replace("</head>", f"<style>{STYLED_CSS}</style></head>")
 
 
-def long_read(paragraphs=40):
-    """比畫面長好幾倍的一般文章：段落之間留空，從頭捲到底要好幾個畫面。"""
+def long_read(paragraphs=40, note=""):
+    """比畫面長好幾倍的一般文章：段落之間留空，從頭捲到底要好幾個畫面。note 加在每一段後面，讓文字和別篇不同。"""
     body = "".join(
-        f'<p id="a{i}">Paragraph {i}. {LONG_SENTENCE}</p>' for i in range(1, paragraphs + 1)
+        f'<p id="a{i}">Paragraph {i}. {LONG_SENTENCE}{note}</p>' for i in range(1, paragraphs + 1)
     )
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Long Read</title>'
@@ -550,6 +596,274 @@ window.reader = {{ pages: 0, page: 0, ready: false, resizeEvents: 0, relayouts: 
 </script></body></html>"""
 
 
+def scroll_shell(chapter_markup):
+    """直向捲動的閱讀器：章節 iframe 和整章一樣高、一樣不能捲動，由外層的 .ReadingOrderView 捲動。
+
+    章節不是多欄分頁，所以擴充功能不會請外殼重排（見 src/libs/hostRelayout.js）；
+    這裡內容一變高就重定 iframe 的高度，內容才不會被裁掉。
+    window.scrollChapter(id) 把那一段的一半捲到畫面最上面。
+    """
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Kobo Reader</title>
+<style>body{{margin:0}}
+.ReadingOrderView{{position:relative;width:{PAGE_WIDTH}px;height:{PAGE_HEIGHT}px;overflow-x:hidden;overflow-y:auto}}
+.ReadingItem{{position:relative;width:{PAGE_WIDTH}px}}
+.ReadingItem>iframe{{border:0;width:100%;height:100%;display:block}}</style></head><body>
+<div id="root"><div class="ReadingOrderView"><div class="ReadingItem"></div></div></div>
+<script>
+window.reader = {{ ready: false }};
+(function () {{
+  var view = document.querySelector(".ReadingOrderView"), item = document.querySelector(".ReadingItem");
+  var frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-same-origin allow-scripts");
+  frame.scrolling = "no";
+  window.scrollChapter = function (id) {{
+    var rect = frame.contentDocument.getElementById(id).getBoundingClientRect();
+    view.scrollTop = Math.round((rect.top + rect.bottom) / 2);
+  }};
+  var fit = function () {{
+    item.style.height = Math.ceil(frame.contentDocument.body.getBoundingClientRect().bottom + 20) + "px";
+  }};
+  var blank = true;
+  frame.onload = function () {{
+    if (blank) {{
+      blank = false;
+      frame.src = URL.createObjectURL(new Blob([{json.dumps(chapter_markup)}], {{ type: "{XHTML}" }}));
+      return;
+    }}
+    frame.onload = null;
+    fit();
+    new ResizeObserver(fit).observe(frame.contentDocument.body);
+    window.reader.ready = true;
+  }};
+  item.appendChild(frame);
+}})();
+</script></body></html>"""
+
+
+def place_shell(chapters, spread=1):
+    """照閱讀器記住讀到哪裡的做法排好幾章：重新排版之後回到記下的位置，不是停在同一個頁碼。
+
+    規則是 2026-12-23 讀 Kobo Reader v1.17.1 公開的程式整理的，這裡重寫成最小的版本：
+    - 一開始翻頁就記，畫面還沒動。記的是新的一頁第一個看得到的字（或圖片）：
+      它外面 id 以 kobo. 開頭的元素，和它是裡面的第幾個字。
+    - 外面沒有這種元素（譯文），或那一刻整章一個 span[id^="kobo."] 都沒有：
+      改記百分之幾，而且是用下一頁算的。這一頁是空白的話，記的是「#」這個 id。
+    - 重新排版（頂層視窗的 resize，100 + 200 毫秒之後）把每一章都重新量一次頁數，再照記下的回去：
+      用 id 找到元素，那個字在哪一頁就停在哪一頁；元素不見了就回到這一章的第一頁。
+      記下的位置不變，翻頁才換新的；照百分之幾回去超出這一章時，就是下一章的第一頁。
+    spread 是一次看到幾頁（雙頁並排是 2，每一章從左邊那一頁開始）。
+
+    window.turn(1 或 -1) 翻頁，翻到底就換章；window.openAt(頁) 是從第一章的這一頁開始讀，
+    window.slideTo(頁) 一樣，但像從目錄跳過去那樣用滑的：半秒之內經過中間的每一頁；
+    window.topOfPage() 是眼前第一個字在哪一段、從那裡開始的幾個字（空白的一頁沒有）；
+    window.isOnPage(段落) 是那一段有沒有在眼前，window.lastPageOf(id) 是它排到第幾頁。window.reader 的 chapter、page 是現在的位置，
+    relayouts 是每次重排之前和之後的位置。章節裡的段落 id 要從 p 開頭。
+    """
+    column = PAGE_WIDTH - 2 * PAGE_MARGIN
+    style = (
+        "html{margin:0 !important;padding:0 !important}"
+        "body *{box-sizing:border-box}"
+        f"body{{height:{PAGE_HEIGHT}px !important;width:{column}px !important;"
+        f"margin:0 {PAGE_MARGIN}px !important;padding:0 !important;"
+        f"column-width:{column}px !important;column-gap:{2 * PAGE_MARGIN}px !important;"
+        "column-fill:auto !important;word-wrap:break-word}"
+        f"html *{{max-width:{column}px !important}}"
+    )
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Kobo Reader</title>
+<style>body{{margin:0}}
+.ReadingOrderView{{position:relative;width:{PAGE_WIDTH * spread}px;height:{PAGE_HEIGHT}px;overflow:hidden}}
+.ReadingItem{{position:absolute;top:0;left:0;height:{PAGE_HEIGHT}px}}
+.ReadingItem>iframe{{border:0;width:100%;height:100%}}</style></head><body>
+<div id="root"><div class="ReadingOrderView"></div></div><div id="splash-screen"></div>
+<script>
+{READER_KEYS}
+window.reader = {{ ready: false, chapter: 0, page: 0, pages: [], relayouts: [], pendingRelayout: false }};
+(function () {{
+  var W = {PAGE_WIDTH}, SPREAD = {spread}, reader = window.reader, items = [], place = null;
+  var docOf = function (c) {{ return items[c].firstChild.contentDocument; }};
+
+  function measure(c) {{
+    var doc = docOf(c), range = doc.createRange();
+    range.selectNodeContents(doc.body);
+    var left = doc.body.getBoundingClientRect().left, farthest = left;
+    Array.prototype.forEach.call(range.getClientRects(), function (rect) {{
+      if (rect.right > farthest) farthest = rect.right;
+    }});
+    var count = Math.max(1, Math.ceil(Math.round((farthest - left) * 100) / 100 / W));
+    reader.pages[c] = Math.ceil(count / SPREAD) * SPREAD;
+    items[c].style.width = reader.pages[c] * W + "px";
+  }}
+
+  // 每一章接在前一章的右邊，整排一起移動
+  function show(slides) {{
+    var x = -reader.page * W;
+    for (var c = 0; c < reader.chapter; c += 1) x -= reader.pages[c] * W;
+    items.forEach(function (item, c) {{
+      item.style.transition = slides ? "transform 0.5s" : "none";
+      item.style.transform = "translateX(" + x + "px)";
+      x += reader.pages[c] * W;
+    }});
+  }}
+
+  function firstShown(c, left) {{
+    var doc = docOf(c), range = doc.createRange(), node, box;
+    var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    while ((node = walker.nextNode())) {{
+      if (node.nodeType === 1 ? !/^(?:img|svg|br)$/i.test(node.localName) : !/\\S/.test(node.nodeValue)) continue;
+      range.selectNodeContents(node);
+      box = (node.nodeType === 1 ? node : range).getBoundingClientRect();
+      if (box.width && box.height && Math.floor(box.right) > left) return node;
+    }}
+    return null;
+  }}
+
+  // 元素裡的每一個字：回呼收到第幾個字、它的位置（併掉的空白沒有位置），回傳 true 就停
+  function eachLetter(el, visit) {{
+    var doc = el.ownerDocument, range = doc.createRange(), index = 0, node;
+    var walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while ((node = walker.nextNode())) {{
+      for (var i = 0; i < node.nodeValue.length; i += 1, index += 1) {{
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        if (visit(index, range.getClientRects()[0])) return;
+      }}
+    }}
+  }}
+
+  function remember() {{
+    var c = reader.chapter, left = reader.page * W, node = firstShown(c, left);
+    var el = node && (node.nodeType === 1 ? node : node.parentElement);
+    var mark = el && docOf(c).querySelector('span[id^="kobo."]') && el.closest('[id^="kobo."]');
+    place = {{ chapter: c, id: mark ? mark.id : node ? "" : "#", offset: 0, share: (reader.page + 1) / reader.pages[c] }};
+    if (mark && mark.getBoundingClientRect().left < left) {{
+      eachLetter(mark, function (index, rect) {{
+        place.offset = index;
+        return rect && rect.left > left;
+      }});
+    }}
+  }}
+
+  window.relayout = function () {{
+    var from = [reader.chapter, reader.page], x = 0;
+    items.forEach(function (item, c) {{ measure(c); }});
+    var el = place.id && docOf(place.chapter).getElementById(place.id);
+    if (el) {{
+      eachLetter(el, function (index, rect) {{
+        if (index === place.offset && rect) x = rect.left;
+        return index === place.offset;
+      }});
+    }} else if (!place.id) {{
+      x = Math.floor(place.share * reader.pages[place.chapter]) * W;
+    }}
+    reader.chapter = place.chapter;
+    reader.page = Math.floor(x / (W * SPREAD)) * SPREAD;
+    if (reader.page >= reader.pages[reader.chapter] && reader.chapter + 1 < items.length) {{
+      reader.chapter += 1;
+      reader.page = 0;
+    }}
+    show();
+    reader.relayouts.push({{ from: from, to: [reader.chapter, reader.page] }});
+  }};
+
+  window.turn = function (direction) {{
+    var c = reader.chapter, page = reader.page + direction * SPREAD;
+    if (page >= reader.pages[c]) {{ c += 1; page = 0; }}
+    else if (page < 0) {{ c -= 1; page = c < 0 ? 0 : reader.pages[c] - SPREAD; }}
+    if (c < 0 || c >= items.length) return false;
+    reader.chapter = c;
+    reader.page = page;
+    remember();
+    show();
+    return true;
+  }};
+
+  window.openAt = function (page, slides) {{
+    reader.chapter = 0;
+    reader.page = page - (page % SPREAD);
+    remember();
+    show(slides);
+  }};
+  window.slideTo = function (page) {{ window.openAt(page, true); }};
+
+  window.topOfPage = function () {{
+    var node = firstShown(reader.chapter, reader.page * W);
+    var el = node && (node.nodeType === 1 ? node : node.parentElement);
+    var paragraph = el && el.closest('[id^="p"]');
+    var text = "", range = node && node.ownerDocument.createRange();
+    for (var i = 0; node && node.nodeType === 3 && !text && i < node.nodeValue.length; i += 1) {{
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      if (range.getBoundingClientRect().left > reader.page * W) text = node.nodeValue.slice(i, i + 24);
+    }}
+    return {{
+      chapter: reader.chapter,
+      id: paragraph ? paragraph.id : "",
+      text: text,
+      translated: Boolean(el && el.closest("cocogo-t")),
+    }};
+  }};
+  // 這一章的一段排到第幾頁
+  window.lastPageOf = function (id) {{
+    var rects = docOf(reader.chapter).getElementById(id).getClientRects();
+    return Math.floor(rects[rects.length - 1].left / W);
+  }};
+  window.isOnPage = function (paragraph) {{
+    if (paragraph.chapter !== reader.chapter) return false;
+    var el = docOf(paragraph.chapter).getElementById(paragraph.id), left = reader.page * W;
+    return Boolean(el) && Array.prototype.some.call(el.getClientRects(), function (rect) {{
+      return rect.width && Math.floor(rect.right) > left && rect.left < left + W * SPREAD;
+    }});
+  }};
+
+  var resizeTimer = null, relayoutTimer = null;
+  window.addEventListener("resize", function () {{
+    if (!reader.ready) return;
+    reader.pendingRelayout = true;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {{
+      clearTimeout(relayoutTimer);
+      relayoutTimer = setTimeout(function () {{
+        window.relayout();
+        reader.pendingRelayout = false;
+      }}, 200);
+    }}, 100);
+  }});
+
+  var waiting = {json.dumps(chapters)};
+  var total = waiting.length;
+  waiting.forEach(function (markup, c) {{
+    var item = document.createElement("div"), frame = document.createElement("iframe"), blank = true;
+    item.id = "chapter" + (c + 1) + ".xhtml";
+    item.classList.add("ReadingItem");
+    items.push(item);
+    frame.setAttribute("sandbox", "allow-same-origin allow-scripts");
+    frame.setAttribute("data-chapterURL", item.id);
+    frame.scrolling = "no";
+    frame.onload = function () {{
+      if (blank) {{
+        blank = false;
+        frame.src = URL.createObjectURL(new Blob([markup], {{ type: "{XHTML}" }}));
+        return;
+      }}
+      frame.onload = null;
+      var sheet = docOf(c).createElementNS("http://www.w3.org/1999/xhtml", "style");
+      sheet.textContent = {json.dumps(style)};
+      docOf(c).head.appendChild(sheet);
+      window.listenKeys(docOf(c));
+      measure(c);
+      total -= 1;
+      if (total) return;
+      remember();
+      show();
+      reader.ready = true;
+    }};
+    item.appendChild(frame);
+    document.querySelector(".ReadingOrderView").appendChild(item);
+  }});
+}})();
+</script></body></html>"""
+
+
 # ---------------------------------------------------------------------------
 # 第 18 組後半：上一頁回來、關掉翻譯後版面復原、原樣保留的內容
 # ---------------------------------------------------------------------------
@@ -599,13 +913,17 @@ VERBATIM = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title
 </body></html>"""
 
 
-# 仿 YouTube 影片頁（第 21 組，網址由 context.route 回應）：只有 Cocogo 字幕功能用得到的部分——
-# 播放器的 video、右下角控制列與 CC 按鈕、廣告容器、ytInitialPlayerResponse 裡的字幕軌清單。
+# 仿 YouTube 影片頁（第 21、23、27 組，網址由 context.route 回應）：只有 Cocogo 字幕功能用得到的部分——
+# 播放器的 video、控制列與 CC 按鈕、廣告容器、右邊的欄位（字幕清單放在那裡）、
+# ytInitialPlayerResponse 裡的字幕軌清單。
 # CC 開著：<head> 裡的腳本一開始就送出字幕請求，跟打開影片時 CC 已經開著的 YouTube 播放器一樣，
 # 比擴充功能的內容腳本（document_idle）早。網址加上 &cc=off 就是 CC 關著打開影片，播放器不要字幕。
-# 它不是真的 YouTube：影片是畫布畫出來的（__playVideo），也不驗證 pot 權杖。
+# 它不是真的 YouTube：影片是畫布畫出來的（__playVideo）或一段沒有聲音的錄音（__loadSeekable，可以跳時間），
+# 也不驗證 pot 權杖。
 YOUTUBE_VIDEO = "e2eVideo001"
 YOUTUBE_NEXT_VIDEO = "e2eVideo002"
+# 句子多、長短不一的影片：右邊的字幕清單要捲，才測得到跳過去之後有沒有跟上
+YOUTUBE_LONG_VIDEO = "e2eVideo003"
 YOUTUBE_LINES = {
     YOUTUBE_VIDEO: [
         "Hello there and welcome to the harbor tour.",
@@ -615,6 +933,15 @@ YOUTUBE_LINES = {
     YOUTUBE_NEXT_VIDEO: [
         "The next video starts at the lighthouse.",
         "Its keeper has lived there for forty years.",
+    ],
+    YOUTUBE_LONG_VIDEO: [
+        f"Boat number {number} left the harbor before sunrise"
+        + (
+            " and nobody on the pier could say when the crew would come back with the morning catch."
+            if number % 3 == 0
+            else "."
+        )
+        for number in range(1, 81)
     ],
 }
 
@@ -687,6 +1014,14 @@ def youtube_watch(video_id):
   window.__turnCcOn = function () {
     document.querySelector("button.ytp-subtitles-button").setAttribute("aria-pressed", "true");
   };
+  // 使用者按 YouTube 的 CC 按鈕：切換開關，打開時播放器去要字幕
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest("button.ytp-subtitles-button");
+    if (!button) return;
+    var on = button.getAttribute("aria-pressed") !== "true";
+    button.setAttribute("aria-pressed", String(on));
+    if (on) window.__requestCaptions(new URLSearchParams(location.search).get("v"), "click");
+  });
   // 離開影片頁（例如回首頁）：沒有影片編號
   window.__leaveVideo = function () {
     history.pushState({}, "", "/");
@@ -706,6 +1041,28 @@ def youtube_watch(video_id):
     var video = document.querySelector("video");
     video.srcObject = canvas.captureStream(20);
     return video.play();
+  };
+  // 換成可以跳時間的影片：一段沒有聲音的錄音（畫布的串流不能設定 currentTime）
+  window.__loadSeekable = function (seconds) {
+    var rate = 8000, size = seconds * rate, bytes = new Uint8Array(44 + size).fill(128);
+    var view = new DataView(bytes.buffer);
+    var text = function (at, value) {
+      for (var i = 0; i < value.length; i += 1) bytes[at + i] = value.charCodeAt(i);
+    };
+    text(0, "RIFF"); view.setUint32(4, 36 + size, true); text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate, true);
+    view.setUint16(32, 1, true); view.setUint16(34, 8, true);
+    text(36, "data"); view.setUint32(40, size, true);
+    var video = document.querySelector("video");
+    return new Promise(function (resolve) {
+      video.addEventListener("loadedmetadata", function () { resolve(video.duration); }, { once: true });
+      video.src = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+    });
+  };
+  // 控制列收起或出現（YouTube 滑鼠停著約 3 秒後自己收起）
+  window.__hideControls = function (hidden) {
+    document.querySelector(".html5-video-player").classList.toggle("ytp-autohide", hidden);
   };
   // 使用者把 CC 關掉再打開：播放器再要一次字幕
   window.__toggleCC = function () {
@@ -737,15 +1094,27 @@ def youtube_watch(video_id):
     });
   };
 </script>
+<style>
+  /* 尺寸比照 YouTube 的小播放器：控制列高 48px，收起來時只是看不見、位置還在 */
+  html { font-size: 10px; }
+  body { margin: 0; display: flex; gap: 16px; }
+  .html5-video-player { position: relative; width: 640px; height: 360px; overflow: hidden; background: #000; }
+  .html5-video-player:fullscreen { width: 100%; height: 100%; }
+  .ytp-chrome-bottom { position: absolute; left: 12px; right: 12px; bottom: 0; height: 48px; display: flex; justify-content: space-between; }
+  .ytp-autohide .ytp-chrome-bottom { opacity: 0; }
+  .ytp-left-controls, .ytp-right-controls { height: 48px; }
+  #secondary-inner { width: 330px; }
+</style>
 </head><body>
 <div id="container"><div class="html5-video-player">
   <div class="html5-video-container"><video muted width="640" height="360"></video></div>
   <div id="ytp-caption-window-container"></div>
-  <div class="ytp-chrome-bottom"><div class="ytp-right-controls">
+  <div class="ytp-chrome-bottom"><div class="ytp-left-controls"></div><div class="ytp-right-controls">
     <button class="ytp-subtitles-button" aria-pressed="true">CC</button>
   </div></div>
   <div class="video-ads"></div>
 </div></div>
+<div id="secondary-inner"></div>
 <script>var ytInitialPlayerResponse = PLAYER_RESPONSE;</script>
 </body></html>""".replace("PLAYER_RESPONSE", player_response)
 

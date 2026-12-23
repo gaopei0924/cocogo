@@ -12,7 +12,13 @@
     skipAlways  同 skip1，而且漏過的那一段之後每次都漏（補翻也拿不到）
     error200  HTTP 200 裡夾帶「額度用完」的錯誤（串流時是錯誤資料框）
     http429   第一個請求回 429 與 Retry-After: 1，之後正常
+    quota429  一律回 429 與 insufficient_quota（OpenAI 額度用完，等再久也不會好）
+    inactive429  一律回 429 與 billing_not_active（OpenAI 帳號還沒付款，等再久也不會好）
+    limit400  一律回 400 與 billing_hard_limit_reached（用到自己在 OpenAI 設的上限）
     http401   一律回 401（金鑰錯誤）
+    model404  一律回 404（模型已停用或不存在）
+    model403  一律回 403 與 model_not_found（金鑰的專案不能用這個模型）
+    region403 一律回 403（所在的地區不能用）
     http500   一律回 500（服務商暫時出錯，換回 ok 就恢復）
     slow      正常回覆，但每個請求先等 1.5 秒（模擬 AI 回得慢）
     stall     每個請求先等 6 秒才回覆（比測試設定的逾時久，模擬 AI 一直沒有回應）
@@ -198,6 +204,48 @@ class Handler(BaseHTTPRequestHandler):
             if STATE["count429"] <= 1:
                 error = {"message": "Rate limit reached", "type": "rate_limit_error"}
                 return self._json(429, {"error": error}, {"Retry-After": "1"})
+        if mode == "quota429":
+            error = {
+                "message": "You exceeded your current quota, please check your plan.",
+                "type": "insufficient_quota",
+                "code": "insufficient_quota",
+            }
+            return self._json(429, {"error": error})
+        if mode == "inactive429":
+            error = {
+                "message": "Your account is not active, please check your billing details on our website.",
+                "type": "billing_not_active",
+                "code": "billing_not_active",
+            }
+            return self._json(429, {"error": error})
+        if mode == "limit400":
+            error = {
+                "message": "Billing hard limit has been reached",
+                "type": "invalid_request_error",
+                "code": "billing_hard_limit_reached",
+            }
+            return self._json(400, {"error": error})
+        if mode == "model404":
+            error = {
+                "message": f"The model `{body.get('model')}` does not exist or you do not have access to it.",
+                "type": "invalid_request_error",
+                "code": "model_not_found",
+            }
+            return self._json(404, {"error": error})
+        if mode == "model403":
+            error = {
+                "message": f"Project `proj_e2e` does not have access to model `{body.get('model')}`",
+                "type": "invalid_request_error",
+                "code": "model_not_found",
+            }
+            return self._json(403, {"error": error})
+        if mode == "region403":
+            error = {
+                "message": "Country, region, or territory not supported",
+                "type": "request_forbidden",
+                "code": "unsupported_country_region_territory",
+            }
+            return self._json(403, {"error": error})
         if mode == "http401":
             error = {"message": "Incorrect API key provided", "code": "invalid_api_key"}
             return self._json(401, {"error": error})
