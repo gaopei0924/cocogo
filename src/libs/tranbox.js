@@ -43,6 +43,7 @@ export class TransboxManager {
 
   enable() {
     if (!this.isEnabled()) {
+      this.disable(); // 容器跟著舊的 <body> 離開網頁時，先卸載再建新的
       this.#container = document.createElement("div");
       this.#container.id = APP_CONSTS.boxID;
       this.#container.className = "notranslate";
@@ -61,7 +62,7 @@ export class TransboxManager {
       //    ⌘/Ctrl + Enter 或點 ✓ 才翻譯（見 views/Selection/TranForm.js）；快速鍵開框時，
       //    網頁用程式選好的字也只填進欄位、不送出（見 libs/userSelection.js）。
       //    殘留風險：框開著時網頁仍能先換掉欄位裡的字、改框裡的樣式與焦點，等使用者自己按送出時，
-      //    送出的就是換過的字（畫面上看得到）；每次都要使用者先開框、真的按一下，一次最多送一次。
+      //    送出的就是換過的字，欄位裡顯示的不一定是那些字；每次都要使用者先開框、真的按一下，一次最多送一次。
       //    只有 closed shadow root 擋得住，但那會讓依賴 composedPath 的劃詞判斷與框內 Alt+I 失效，因此不改。
       //    下拉選單（服務、語言）不在殘留範圍：TranForm 用 ignoreSelectAutofill 擋 MUI 隱藏輸入框的 input。
       shieldUntrustedEvents(this.#shadowContainer);
@@ -95,7 +96,9 @@ export class TransboxManager {
   }
 
   disable() {
-    if (!this.isEnabled() || !this.#reactRoot) {
+    // 不看 isEnabled()：有些網站換頁時整個換掉 <body>（例如 Turbo），容器跟著離開網頁。這時也要卸載，
+    // 否則它掛在 document 上的監聽還在，選字會多出一個翻譯按鈕，關掉選字翻譯也關不掉它
+    if (!this.#reactRoot) {
       return;
     }
     this.#reactRoot.unmount();

@@ -124,6 +124,19 @@ export default function TranForm({
     input.setSelectionRange(len, len);
   }, []);
 
+  // 精簡模式平常不顯示原文欄位；有還沒送出的草稿時例外，不然框打開是空的，使用者不知道要按什麼
+  const showsField = !simpleStyle || Boolean(draft);
+  // 欄位收起來時收不到失焦事件（React 自己拿掉的元素不觸發），編輯狀態要在這裡收：
+  // 不然之後切回一般模式，欄位沒有焦點、也沒有要送的字，右邊卻是 ✓ 而不是複製
+  useEffect(() => {
+    if (!showsField) setEditMode(false);
+  }, [showsField]);
+
+  // 框已經開著時來了新的草稿（按快速鍵）：一樣把游標移進原文欄位，看過就能按快速鍵送出
+  useEffect(() => {
+    if (draft) inputRef.current?.focus();
+  }, [draft]);
+
   // 劃詞或輸入的文字是合法的英文單字時，送進生詞通道，讓 YouTube 字幕清單的生詞本收錄。
   // 🔒 走模組內的通道，不在 document 上派送事件，網頁無法偽造生詞（見 libs/addWordChannel.js）
   useEffect(() => {
@@ -311,206 +324,209 @@ export default function TranForm({
           : undefined
       }
     >
-      {/* 极简模式下不展示任何语言、服务商配置栏以及原始文本框 */}
-      {!simpleStyle && (
+      {/* 极简模式下不展示任何语言、服务商配置栏以及原始文本框。
+          有草稿（還沒送出的字）時例外，留著原文欄位（見 showsField） */}
+      {showsField && (
         <>
-          <Box {...FORM_HEAD_PROPS}>
-            {/* 各类服务参数、语种设置下拉菜单网格 */}
-            {/* 🔒 劃詞翻譯框掛在 open shadow root，每個下拉選單的 onChange 都用 ignoreSelectAutofill 包住，
+          {!simpleStyle && (
+            <Box {...FORM_HEAD_PROPS}>
+              {/* 各类服务参数、语种设置下拉菜单网格 */}
+              {/* 🔒 劃詞翻譯框掛在 open shadow root，每個下拉選單的 onChange 都用 ignoreSelectAutofill 包住，
                 網頁改 MUI 隱藏的自動填入輸入框換不掉服務或語言（見 libs/trustedEvent.js） */}
-            <Grid container spacing={2} columns={12}>
-              {/* 多选框：允许同时勾选多个翻译引擎进行结果对比 */}
-              <Grid item xs={xs} md={md}>
-                <TextField
-                  select
-                  SelectProps={{
-                    multiple: true,
-                    MenuProps: { disablePortal: !isPlaygound },
-                  }}
-                  fullWidth
-                  size="small"
-                  value={activeApiSlugs}
-                  name="apiSlugs"
-                  label={i18n("translate_service_multiple")}
-                  onChange={ignoreSelectAutofill((e) => {
-                    setHasUserChangedApiSlugs(true);
-                    setApiSlugs(e.target.value);
-                  })}
-                >
-                  {optApis.map(({ key, name }) => (
-                    <MenuItem key={key} value={key}>
-                      {name}
-                    </MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
-              {/* 源语言 */}
-              <Grid item xs={xs} md={md}>
-                <TextField
-                  select
-                  SelectProps={{
-                    MenuProps: { disablePortal: !isPlaygound },
-                    renderValue: renderShortLang(fromLangOptions),
-                  }}
-                  fullWidth
-                  size="small"
-                  name="fromLang"
-                  value={fromLang}
-                  label={i18n("from_lang")}
-                  onChange={ignoreSelectAutofill((e) => {
-                    setFromLang(e.target.value);
-                  })}
-                >
-                  {fromLangOptions.map(([lang, name]) => (
-                    <MenuItem key={lang} value={lang}>
-                      {name}
-                    </MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
-              {/* 目标语言 */}
-              <Grid item xs={xs} md={md}>
-                <TextField
-                  select
-                  SelectProps={{
-                    MenuProps: { disablePortal: !isPlaygound },
-                    renderValue: renderShortLang(OPT_LANGS_TO),
-                  }}
-                  fullWidth
-                  size="small"
-                  name="toLang"
-                  value={toLang}
-                  label={i18n("to_lang")}
-                  onChange={ignoreSelectAutofill((e) => {
-                    setToLang(e.target.value);
-                  })}
-                >
-                  {OPT_LANGS_TO.map(([lang, name]) => (
-                    <MenuItem key={lang} value={lang}>
-                      {name}
-                    </MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
+              <Grid container spacing={2} columns={12}>
+                {/* 多选框：允许同时勾选多个翻译引擎进行结果对比 */}
+                <Grid item xs={xs} md={md}>
+                  <TextField
+                    select
+                    SelectProps={{
+                      multiple: true,
+                      MenuProps: { disablePortal: !isPlaygound },
+                    }}
+                    fullWidth
+                    size="small"
+                    value={activeApiSlugs}
+                    name="apiSlugs"
+                    label={i18n("translate_service_multiple")}
+                    onChange={ignoreSelectAutofill((e) => {
+                      setHasUserChangedApiSlugs(true);
+                      setApiSlugs(e.target.value);
+                    })}
+                  >
+                    {optApis.map(({ key, name }) => (
+                      <MenuItem key={key} value={key}>
+                        {name}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
+                {/* 源语言 */}
+                <Grid item xs={xs} md={md}>
+                  <TextField
+                    select
+                    SelectProps={{
+                      MenuProps: { disablePortal: !isPlaygound },
+                      renderValue: renderShortLang(fromLangOptions),
+                    }}
+                    fullWidth
+                    size="small"
+                    name="fromLang"
+                    value={fromLang}
+                    label={i18n("from_lang")}
+                    onChange={ignoreSelectAutofill((e) => {
+                      setFromLang(e.target.value);
+                    })}
+                  >
+                    {fromLangOptions.map(([lang, name]) => (
+                      <MenuItem key={lang} value={lang}>
+                        {name}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
+                {/* 目标语言 */}
+                <Grid item xs={xs} md={md}>
+                  <TextField
+                    select
+                    SelectProps={{
+                      MenuProps: { disablePortal: !isPlaygound },
+                      renderValue: renderShortLang(OPT_LANGS_TO),
+                    }}
+                    fullWidth
+                    size="small"
+                    name="toLang"
+                    value={toLang}
+                    label={i18n("to_lang")}
+                    onChange={ignoreSelectAutofill((e) => {
+                      setToLang(e.target.value);
+                    })}
+                  >
+                    {OPT_LANGS_TO.map(([lang, name]) => (
+                      <MenuItem key={lang} value={lang}>
+                        {name}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Grid>
 
-              {/* 如果是 Playground 设置测试环境，展示更丰富的参数调节滑块 */}
-              {isPlaygound && (
-                <>
-                  {/* 第二备用目标语言 */}
-                  <Grid item xs={xs} md={md}>
-                    <TextField
-                      select
-                      SelectProps={{
-                        MenuProps: { disablePortal: !isPlaygound },
-                      }}
-                      fullWidth
-                      size="small"
-                      name="toLang2"
-                      value={toLang2}
-                      label={i18n("to_lang2")}
-                      onChange={ignoreSelectAutofill((e) => {
-                        setToLang2(e.target.value);
-                      })}
-                    >
-                      {OPT_LANGS_TO.map(([lang, name]) => (
-                        <MenuItem key={lang} value={lang}>
-                          {name}
-                        </MenuItem>
-                      ))}
-                    </TextField>
-                  </Grid>
-                  {/* 查词所用英语词典 */}
-                  <Grid item xs={xs} md={md}>
-                    <TextField
-                      select
-                      SelectProps={{
-                        MenuProps: { disablePortal: !isPlaygound },
-                      }}
-                      fullWidth
-                      size="small"
-                      name="enDict"
-                      value={enDict}
-                      label={i18n("english_dict")}
-                      onChange={ignoreSelectAutofill((e) => {
-                        setEnDict(e.target.value);
-                      })}
-                    >
-                      <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
-                      {OPT_DICT_ALL.map((item) => (
-                        <MenuItem value={item} key={item}>
-                          {item}
-                        </MenuItem>
-                      ))}
-                    </TextField>
-                  </Grid>
-                  {/* 输入建议联想服务 */}
-                  <Grid item xs={xs} md={md}>
-                    <TextField
-                      select
-                      SelectProps={{
-                        MenuProps: { disablePortal: !isPlaygound },
-                      }}
-                      fullWidth
-                      size="small"
-                      name="enSug"
-                      value={enSug}
-                      label={i18n("english_suggest")}
-                      onChange={ignoreSelectAutofill((e) => {
-                        setEnSug(e.target.value);
-                      })}
-                    >
-                      <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
-                      {OPT_SUG_ALL.map((item) => (
-                        <MenuItem value={item} key={item}>
-                          {item}
-                        </MenuItem>
-                      ))}
-                    </TextField>
-                  </Grid>
-                  {/* 语种检测引擎选择 */}
-                  <Grid item xs={xs} md={md}>
-                    <TextField
-                      select
-                      SelectProps={{
-                        MenuProps: { disablePortal: !isPlaygound },
-                      }}
-                      fullWidth
-                      size="small"
-                      name="langDetector"
-                      value={langDetector}
-                      label={i18n("detected_lang")}
-                      onChange={ignoreSelectAutofill((e) => {
-                        setLangDetector(e.target.value);
-                      })}
-                    >
-                      <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
-                      {OPT_LANGDETECTOR_ALL.map((item) => (
-                        <MenuItem value={item} key={item}>
-                          {item}
-                        </MenuItem>
-                      ))}
-                    </TextField>
-                  </Grid>
-                  {/* 语种检测的实时计算结果展示 (只读) */}
-                  <Grid item xs={xs} md={md}>
-                    <TextField
-                      fullWidth
-                      size="small"
-                      name="deLang"
-                      value={deLang && OPT_LANGS_MAP.get(deLang)}
-                      label={i18n("detected_result")}
-                      disabled
-                      InputProps={{
-                        startAdornment: deLoading ? (
-                          <CircularProgress size={16} />
-                        ) : null,
-                      }}
-                    />
-                  </Grid>
-                </>
-              )}
-            </Grid>
-          </Box>
+                {/* 如果是 Playground 设置测试环境，展示更丰富的参数调节滑块 */}
+                {isPlaygound && (
+                  <>
+                    {/* 第二备用目标语言 */}
+                    <Grid item xs={xs} md={md}>
+                      <TextField
+                        select
+                        SelectProps={{
+                          MenuProps: { disablePortal: !isPlaygound },
+                        }}
+                        fullWidth
+                        size="small"
+                        name="toLang2"
+                        value={toLang2}
+                        label={i18n("to_lang2")}
+                        onChange={ignoreSelectAutofill((e) => {
+                          setToLang2(e.target.value);
+                        })}
+                      >
+                        {OPT_LANGS_TO.map(([lang, name]) => (
+                          <MenuItem key={lang} value={lang}>
+                            {name}
+                          </MenuItem>
+                        ))}
+                      </TextField>
+                    </Grid>
+                    {/* 查词所用英语词典 */}
+                    <Grid item xs={xs} md={md}>
+                      <TextField
+                        select
+                        SelectProps={{
+                          MenuProps: { disablePortal: !isPlaygound },
+                        }}
+                        fullWidth
+                        size="small"
+                        name="enDict"
+                        value={enDict}
+                        label={i18n("english_dict")}
+                        onChange={ignoreSelectAutofill((e) => {
+                          setEnDict(e.target.value);
+                        })}
+                      >
+                        <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
+                        {OPT_DICT_ALL.map((item) => (
+                          <MenuItem value={item} key={item}>
+                            {item}
+                          </MenuItem>
+                        ))}
+                      </TextField>
+                    </Grid>
+                    {/* 输入建议联想服务 */}
+                    <Grid item xs={xs} md={md}>
+                      <TextField
+                        select
+                        SelectProps={{
+                          MenuProps: { disablePortal: !isPlaygound },
+                        }}
+                        fullWidth
+                        size="small"
+                        name="enSug"
+                        value={enSug}
+                        label={i18n("english_suggest")}
+                        onChange={ignoreSelectAutofill((e) => {
+                          setEnSug(e.target.value);
+                        })}
+                      >
+                        <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
+                        {OPT_SUG_ALL.map((item) => (
+                          <MenuItem value={item} key={item}>
+                            {item}
+                          </MenuItem>
+                        ))}
+                      </TextField>
+                    </Grid>
+                    {/* 语种检测引擎选择 */}
+                    <Grid item xs={xs} md={md}>
+                      <TextField
+                        select
+                        SelectProps={{
+                          MenuProps: { disablePortal: !isPlaygound },
+                        }}
+                        fullWidth
+                        size="small"
+                        name="langDetector"
+                        value={langDetector}
+                        label={i18n("detected_lang")}
+                        onChange={ignoreSelectAutofill((e) => {
+                          setLangDetector(e.target.value);
+                        })}
+                      >
+                        <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
+                        {OPT_LANGDETECTOR_ALL.map((item) => (
+                          <MenuItem value={item} key={item}>
+                            {item}
+                          </MenuItem>
+                        ))}
+                      </TextField>
+                    </Grid>
+                    {/* 语种检测的实时计算结果展示 (只读) */}
+                    <Grid item xs={xs} md={md}>
+                      <TextField
+                        fullWidth
+                        size="small"
+                        name="deLang"
+                        value={deLang && OPT_LANGS_MAP.get(deLang)}
+                        label={i18n("detected_result")}
+                        disabled
+                        InputProps={{
+                          startAdornment: deLoading ? (
+                            <CircularProgress size={16} />
+                          ) : null,
+                        }}
+                      />
+                    </Grid>
+                  </>
+                )}
+              </Grid>
+            </Box>
+          )}
 
           {/* 原始文本输入区域 */}
           <Box {...FORM_HEAD_PROPS}>

@@ -265,6 +265,18 @@ export function readSelectionText(selection) {
 }
 
 /**
+ * 兩份原文是不是同一段時，拿這個比：空白全部拿掉、字母一律大寫。
+ * 同一段選取，瀏覽器給的（範圍裡沒有譯文時）和這裡走 DOM 收集的（濾掉譯文時）寫法會差一點：
+ * 換行的算法不同；網頁用 text-transform 顯示成大寫的標題，瀏覽器給的是大寫，DOM 裡是原本的寫法
+ * （轉大寫而不是小寫：德文的 ß 顯示成大寫是 SS，轉小寫對不起來）。
+ *
+ * @param {string|null|undefined} text
+ * @returns {string}
+ */
+export const comparableText = (text) =>
+  (text || "").replace(/\s+/g, "").toUpperCase();
+
+/**
  * 找出節點所在的「一段」，當成 AI 字典上下文的來源。
  * 在雙語對照的譯文裡選字時，這一段就是那段譯文本身，不是外面夾著原文的段落。
  * 不在段落、清單、div 這類容器裡時，改用最近的區塊元素（例如標題、表格的一格）；

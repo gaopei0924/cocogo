@@ -13,7 +13,9 @@
  * 開框時比對現在的選取是不是一模一樣。
  * 殘留風險：使用者放開滑鼠或按下選取鍵的那一刻，網頁可以在自己的事件處理裡搶先換掉選取
  * （記下的就是網頁選的），所以另外要求選取至少一部分在畫面上、看得到；框裡也看得到送出的是什麼字。
+ * 在網頁的 shadow DOM 裡用滑鼠選的量不到字的位置，只能看放開滑鼠的地方（見 isSelectionOnScreen）。
  */
+import { comparableText, readSelectionText } from "./selectionText";
 
 // 按住 Shift 再按這些鍵會改選取範圍（Mac 的 ⌥／⌘ + Shift + 方向鍵也一樣）
 const SELECTION_NAV_KEYS = new Set([
@@ -60,7 +62,8 @@ const firstRange = (selection) => {
  *
  * @param {Selection|null|undefined} selection
  * @param {{x: number, y: number}|null} [pointerPosition] 放開滑鼠的位置（頁面座標）；鍵盤選的沒有
- * @returns {{range: Range, text: string, pointerPosition: object|null}|null} 沒有選到字時是 null
+ * @returns {{range: Range, text: string, ownText: string, pointerPosition: object|null}|null}
+ *   ownText 是濾掉 Cocogo 譯文的文字，也就是開框時會送出的字（見 isCapturedSelection）；沒有選到字時是 null
  */
 export function captureSelection(selection, pointerPosition = null) {
   const range = firstRange(selection);
@@ -75,6 +78,7 @@ export function captureSelection(selection, pointerPosition = null) {
   return {
     range: typeof range.cloneRange === "function" ? range.cloneRange() : range,
     text,
+    ownText: readSelectionText(selection),
     pointerPosition: pointerPosition || null,
   };
 }
@@ -88,6 +92,8 @@ const sameBoundaries = (a, b) =>
 /**
  * 現在的選取是不是記下的那一份：範圍和文字都要一樣。
  * 只比文字不夠（網頁可以在別處選一段同樣的字），只比範圍也不夠（網頁可以不動範圍、只換掉裡面的字）。
+ * 選取跨好幾段時，選完之後雙語對照的譯文可能才插進中間：選取的文字變了，但濾掉譯文之後
+ * （開框時送出的就是這個）和選的時候一樣，還是同一份（怎麼比見 comparableText）。
  *
  * @param {Selection|null|undefined} selection
  * @param {ReturnType<typeof captureSelection>} captured
@@ -100,7 +106,9 @@ export function isCapturedSelection(selection, captured) {
   try {
     return (
       sameBoundaries(range, captured.range) &&
-      selection.toString() === captured.text
+      (selection.toString() === captured.text ||
+        comparableText(readSelectionText(selection)) ===
+          comparableText(captured.ownText))
     );
   } catch {
     return false;
@@ -117,9 +125,16 @@ const intersectsViewport = (rect, win) =>
 
 // 透明（opacity: 0）、visibility: hidden 的元素裡的字也量得到位置，但使用者看不到
 function isElementShown(node) {
-  const element = node?.nodeType === 1 ? node : node?.parentElement;
+  let element = node?.nodeType === 1 ? node : node?.parentElement;
   if (typeof element?.checkVisibility !== "function") return true;
   try {
+    // display: contents 的元素自己沒有方框，checkVisibility 一律當作看不到：改看外面有方框的那一層
+    let style = getComputedStyle(element);
+    while (style.display === "contents" && element.parentElement) {
+      if (style.visibility !== "visible") return false;
+      element = element.parentElement;
+      style = getComputedStyle(element);
+    }
     return element.checkVisibility({
       opacityProperty: true,
       visibilityProperty: true,
@@ -129,13 +144,23 @@ function isElementShown(node) {
   }
 }
 
+// 有焦點的輸入欄位（網頁元件裡的也找得到）；焦點不在輸入欄位時是 null
+function getFocusedField(doc) {
+  let element = doc?.activeElement;
+  while (element?.shadowRoot?.activeElement) {
+    element = element.shadowRoot.activeElement;
+  }
+  return /^(input|textarea)$/i.test(element?.nodeName || "") ? element : null;
+}
+
 /**
  * 選取至少有一部分在畫面上、看得到。
  * 閱讀器章節（Kobo）的 iframe 寬度是整章，看不到的那幾頁也在這個 iframe 的視窗裡，這裡分不出來、
  * 一律算在畫面上：使用者選的字不會因此被誤當成看不到；網頁用程式選的字本來就過不了
  * isCapturedSelection 那一關。
- * Chrome 在網頁的 shadow DOM 裡選字時，範圍收合在宿主外面、量不到位置：
- * 這時改看放開滑鼠的地方（記錄時的頁面座標）現在還在不在畫面上。
+ * Chrome 在網頁的 shadow DOM 或輸入欄位裡選字時，範圍收合在宿主（欄位）外面、量不到位置：
+ * 這時改看放開滑鼠的地方（記錄時的頁面座標）現在還在不在畫面上；用鍵盤在輸入欄位裡選的，看那個欄位，
+ * 而且選的字要真的在欄位裡：網頁可以攔下全選，改選 shadow DOM 裡藏起來的字，範圍一樣量不到位置。
  *
  * @param {Selection|null|undefined} selection
  * @param {{x: number, y: number}|null} [pointerPosition] 頁面座標
@@ -158,7 +183,19 @@ export function isSelectionOnScreen(
   }
 
   if (rects.length === 0) {
-    if (!range.collapsed || !pointerPosition) return false;
+    if (!range.collapsed) return false;
+    if (!pointerPosition) {
+      const field = getFocusedField(win.document);
+      const rect = field?.getBoundingClientRect();
+      return (
+        hasArea(rect) &&
+        intersectsViewport(rect, win) &&
+        isElementShown(field) &&
+        comparableText(field.value).includes(
+          comparableText(selection.toString())
+        )
+      );
+    }
     const x = pointerPosition.x - win.scrollX;
     const y = pointerPosition.y - win.scrollY;
     return x >= 0 && y >= 0 && x <= win.innerWidth && y <= win.innerHeight;

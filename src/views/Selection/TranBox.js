@@ -421,7 +421,7 @@ function TranBoxContent({
 // 不知道使用者其實在輸入框裡，網頁自己的快速鍵就會跟著動作
 // （例如 YouTube 按 k 暫停、j／l 快轉、空白鍵捲動）。
 // Cocogo 自己的快速鍵都在 capture 階段聽（libs/shortcut.js），不受影響。
-// Esc 例外、照常往外傳：按 Esc 關閉翻譯框靠 document 冒泡階段的 useEscapeToClose，
+// Esc 例外、照常往外傳：按 Esc 關閉翻譯框靠它從框裡冒泡出來（見 useEscapeToClose），
 // 網頁（例如 Kobo 閱讀器）本來也收得到這個 Esc
 const stopKeyFromReachingPage = (e) => {
   if (e.key === "Escape") return;

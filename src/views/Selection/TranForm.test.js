@@ -927,6 +927,77 @@ describe("TranForm original text field", () => {
       await flushEffects();
 
       expect(textarea.value).toBe("another draft");
+      // 草稿是按快速鍵來的：游標也移進欄位，看過就能按 ⌘/Ctrl + Enter
+      expect(document.activeElement).toBe(textarea);
+
+      act(() => root.unmount());
+    });
+
+    // 精簡模式平常只有譯文。草稿還沒有譯文，沒有欄位的話框打開是空的，也沒有地方按送出
+    test("compact mode shows the field until the draft is sent", async () => {
+      const setText = jest.fn();
+      const { container, root } = renderTranForm({
+        text: "",
+        draft: "text the page selected",
+        apiSlugs: ["openai"],
+        setText,
+      });
+      await flushEffects();
+      const findField = () =>
+        container.querySelector("textarea:not([aria-hidden])");
+
+      expect(findField().value).toBe("text the page selected");
+      expect(document.activeElement).toBe(findField());
+      expect(container.textContent).toContain("tranbox_unsent_hint");
+      // 服務與語言的選單照舊不顯示
+      expect(container.querySelector('[role="combobox"]')).toBeNull();
+
+      pressEnter(findField(), { ctrlKey: true });
+      expect(setText).toHaveBeenLastCalledWith("text the page selected");
+
+      // 外層收到送出的字，草稿就沒有了
+      renderTranFormInto(root, {
+        text: "text the page selected",
+        draft: "",
+        apiSlugs: ["openai"],
+        setText,
+      });
+      await flushEffects();
+      expect(findField()).toBeNull();
+      expect(
+        container
+          .querySelector('[data-testid="tran-cont"]')
+          .getAttribute("data-text")
+      ).toBe("text the page selected");
+
+      // 之後切回一般模式看原文：沒有要送的字，右邊是複製，不是沒有作用的 ✓
+      renderTranFormInto(root, {
+        text: "text the page selected",
+        draft: "",
+        apiSlugs: ["openai"],
+        setText,
+        simpleStyle: false,
+      });
+      await flushEffects();
+      const field = findField().closest(".MuiFormControl-root");
+      expect(findField().value).toBe("text the page selected");
+      expect(submitButton(field)).toBeNull();
+      expect(field.querySelector("button").textContent).toBe("copy");
+
+      act(() => root.unmount());
+    });
+
+    test("compact mode: a draft arriving while the box is open brings the field, with the cursor in it", async () => {
+      const { container, root } = renderTranForm({ text: "library" });
+      await flushEffects();
+      expect(container.querySelector("textarea:not([aria-hidden])")).toBeNull();
+
+      renderTranFormInto(root, { text: "", draft: "another draft" });
+      await flushEffects();
+
+      const textarea = container.querySelector("textarea:not([aria-hidden])");
+      expect(textarea.value).toBe("another draft");
+      expect(document.activeElement).toBe(textarea);
 
       act(() => root.unmount());
     });

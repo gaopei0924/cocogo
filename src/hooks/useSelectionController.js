@@ -25,6 +25,7 @@ import {
   isSelectionInTranboxResult,
 } from "../libs/tranboxResult";
 import {
+  comparableText,
   findContextContainer,
   readContextText,
   readSelectionText,
@@ -302,6 +303,21 @@ const sameSelectionText = (a, b) =>
   withoutSpaces(a) !== "" &&
   withoutSpaces(a) === withoutSpaces(b);
 
+// 網頁上現在的選取是不是這份快照的那一段。做了快照之後，雙語對照的譯文可能才插進選取範圍：
+// 瀏覽器給的文字多了譯文，這時改用濾掉譯文的原文比
+const isSnapshotSelection = (snapshot, selection) => {
+  const raw = selection?.toString().trim();
+  if (!snapshot || !raw) return false;
+  if (
+    sameSelectionText(snapshot.rawText, raw) ||
+    sameSelectionText(snapshot.text, raw)
+  ) {
+    return true;
+  }
+  const own = readSelectionText(selection);
+  return own !== raw && comparableText(own) === comparableText(snapshot.text);
+};
+
 export default function useSelectionController({
   tranboxSetting,
   followSelection,
@@ -423,6 +439,8 @@ export default function useSelectionController({
   //    使用者看過再按 ⌘/Ctrl + Enter 或 ✓ 才翻（見 Selection/TranForm.js 的 draft）
   const openDraft = useCallback(
     (snapshot) => {
+      // 框裡已經是這份選取了：再按一次快速鍵是關框（見 hasNewSelection）
+      committedSelectionRef.current = snapshot;
       placeBoxOnReaderPage(snapshot);
       setShowBtn(false);
       setTextContext("");
@@ -502,8 +520,7 @@ export default function useSelectionController({
     (selection) => {
       const pending = pendingSelectionRef.current;
       const sameAsPending =
-        pending?.source === "page" &&
-        sameSelectionText(pending.rawText, selection?.toString());
+        pending?.source === "page" && isSnapshotSelection(pending, selection);
       return createSelectionSnapshot(
         selection,
         (sameAsPending && pending.pointerPosition) || null,
@@ -521,21 +538,18 @@ export default function useSelectionController({
   const hasNewSelection = useCallback(() => {
     try {
       const selection = window.getSelection();
-      const raw = selection?.toString().trim();
-      if (!raw || selection.isCollapsed) return false;
+      if (!selection?.toString().trim() || selection.isCollapsed) return false;
       flushKeyboardSelection();
       if (!isCapturedSelection(selection, userSelectionRef.current)) {
         return false;
       }
-      const committed = committedSelectionRef.current;
-      return !(
-        sameSelectionText(committed?.rawText, raw) ||
-        sameSelectionText(committed?.text, raw)
-      );
+      // 框裡是還沒送出的草稿，使用者自己選了看得到的字：要翻，和草稿是同一個字也一樣
+      if (draftText && isUserSelection(selection)) return true;
+      return !isSnapshotSelection(committedSelectionRef.current, selection);
     } catch {
       return false;
     }
-  }, [flushKeyboardSelection]);
+  }, [draftText, flushKeyboardSelection, isUserSelection]);
 
   // inputText 是右鍵選單「翻譯所選文字」帶來的文字；按翻譯按鈕時不帶。
   // 兩者通常是滑鼠操作，開框後不搶鍵盤焦點；翻譯按鈕是用鍵盤（Tab 再按 Enter 或空白鍵）
@@ -654,6 +668,20 @@ export default function useSelectionController({
     ]
   );
 
+  // 🔒 使用者在網頁上（不是翻譯框裡）放開滑鼠，而且這一下改了選取：記下來，
+  //    快速鍵開框時比對（見 isUserSelection）。放開的當下就記，不等下面的 200 毫秒，
+  //    網頁來不及先換掉；選取跟按下去時一樣（點了按鈕、連結）不算，
+  //    網頁事先用程式選好的字不會因為使用者隨手點一下就被當成使用者選的
+  const recordReleasedSelection = useCallback((e) => {
+    const current = window.getSelection();
+    if (!isCapturedSelection(current, selectionAtPressRef.current)) {
+      userSelectionRef.current = captureSelection(
+        current,
+        getPointerPosition(e)
+      );
+    }
+  }, []);
+
   // 🔒 只認真實的放開滑鼠／觸控：網頁能先用程式選好任意文字再派送 mouseup，
   //    劃詞即翻譯模式下會直接開框翻譯（還有字典與語音預載），花掉使用者的額度
   const handleSelectionEvent = useCallback(
@@ -675,15 +703,10 @@ export default function useSelectionController({
         : document;
 
       const pointerPosition = getPointerPosition(e);
-      // 🔒 使用者在網頁上（不是翻譯框裡）放開滑鼠，而且這一下改了選取：記下來，
-      //    快速鍵開框時比對（見 isUserSelection）。放開的當下就記，不等下面的 200 毫秒，
-      //    網頁來不及先換掉；選取跟按下去時一樣（點了按鈕、連結）不算，
-      //    網頁事先用程式選好的字不會因為使用者隨手點一下就被當成使用者選的
       if (!isFromTranbox) {
-        const current = window.getSelection();
-        if (!isCapturedSelection(current, selectionAtPressRef.current)) {
-          userSelectionRef.current = captureSelection(current, pointerPosition);
-        }
+        // 捕獲階段記過一次了（見下面的 effect）；網頁可能在自己的 mouseup 裡調整選取（例如補齊整個字），
+        // 事件傳到這裡時以調整後的為準
+        recordReleasedSelection(e);
         selectionAtPressRef.current = null;
       }
       await sleep(isFromTranbox ? 0 : 200);
@@ -712,7 +735,12 @@ export default function useSelectionController({
 
       processSelectionSnapshot(snapshot);
     },
-    [createSelectionSnapshot, isUserSelection, processSelectionSnapshot]
+    [
+      createSelectionSnapshot,
+      isUserSelection,
+      processSelectionSnapshot,
+      recordReleasedSelection,
+    ]
   );
 
   const handleToggleTranbox = useCallback(() => {
@@ -791,6 +819,22 @@ export default function useSelectionController({
       window.removeEventListener(eventName, handleSelectionEvent);
     };
   }, [handleSelectionEvent]);
+
+  // 有些網頁的對話框、編輯器會攔下 mouseup（停止冒泡），上面的處理收不到：在捕獲階段先記一次，
+  // 使用者在那裡選的字，按快速鍵才不會被當成網頁選的
+  useEffect(() => {
+    const eventName = isMobile ? "touchend" : "mouseup";
+    const handleRelease = (e) => {
+      if (!isTrustedEvent(e) || e.button === 2) return;
+      if (isTranButtonEvent(e) || isTranboxEvent(e)) return;
+      recordReleasedSelection(e);
+    };
+
+    window.addEventListener(eventName, handleRelease, true);
+    return () => {
+      window.removeEventListener(eventName, handleRelease, true);
+    };
+  }, [recordReleasedSelection]);
 
   // 按下滑鼠（觸控）那一刻的選取，放開時比對（見 handleSelectionEvent）
   useEffect(() => {

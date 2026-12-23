@@ -707,6 +707,64 @@ describe("useSelectionController opening the box", () => {
       controller.unmount();
     });
 
+    // 用滑鼠開的框不搶焦點，網頁上的選取還在；整頁翻譯這時才載入完，譯文插進選取範圍中間。
+    // 字沒有變，再按一次快速鍵是關框，不能把同一段再送一次
+    test.each([
+      ["一般的段落", (text) => text],
+      // Chrome 給的選取文字是畫面上的樣子，濾掉譯文時從網頁裡讀到的是原本的寫法
+      ["用 text-transform 顯示成大寫的段落", (text) => text.toUpperCase()],
+    ])(
+      "框開著的時候譯文才插進選取範圍（%s）：仍算同一段",
+      async (_name, shown) => {
+        const view = renderController({ triggerMode: "select" });
+        const first = createParagraph("The library is open.");
+        const second = createParagraph("It closes at nine.");
+        realSelection.setBaseAndExtent(
+          first.firstChild,
+          4,
+          second.firstChild,
+          9
+        );
+        currentSelection = {
+          isCollapsed: false,
+          rangeCount: 1,
+          getRangeAt: () => realSelection.getRangeAt(0),
+          toString: () => shown(String(realSelection)),
+        };
+        await releaseMouse();
+        const opened = view.state.text;
+        expect(opened).toBe(shown("library is open.It closes"));
+
+        appendTranslation(first, "譯：圖書館開著。");
+        expect(String(currentSelection)).toContain("譯：圖書館開著。");
+        expect(view.state.hasNewSelection()).toBe(false);
+
+        // 框開著、又把同一段重新選一次（這次夾著譯文）：也是同一段
+        await pressSelectionKey();
+        expect(view.state.hasNewSelection()).toBe(false);
+
+        // 再多選幾個字就是新的一段
+        realSelection.extend(second.firstChild, 17);
+        await pressSelectionKey();
+        expect(view.state.hasNewSelection()).toBe(true);
+        view.unmount();
+      }
+    );
+
+    // 大小寫不同的兩個字是不同的字（例如德文的 Sie 與 sie）：沒有夾譯文時照樣分得出來
+    test("只有大小寫不同的另一個字：算新的", async () => {
+      const view = renderController({ triggerMode: "select" });
+      const paragraph = createParagraph("Polish your Polish, polish it.");
+      currentSelection = makeSelection("Polish", paragraph);
+      await releaseMouse();
+      expect(view.state.text).toBe("Polish");
+
+      currentSelection = makeSelection("polish", paragraph);
+      await pressSelectionKey();
+      expect(view.state.hasNewSelection()).toBe(true);
+      view.unmount();
+    });
+
     test("沒有選取文字、或選取在翻譯框自己裡面（瀏覽器回報 isCollapsed）：不算", async () => {
       const controller = renderController({ triggerMode: "select" });
       const paragraph = createParagraph("The library is open.");
@@ -963,6 +1021,120 @@ describe("useSelectionController opening the box", () => {
       expect(view.state.text).toBe("");
       expect(view.state.draftText).toBe("library");
       view.unmount();
+    });
+
+    // 框裡已經是這份選取了（填在欄位裡、還沒翻）：再按一次要關得掉，不是重新填一次
+    test("捲到畫面外的字填進欄位之後，再按一次快速鍵是關框", async () => {
+      const view = renderController();
+      const userSelection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      currentSelection = userSelection;
+      await releaseMouse();
+      const movedRect = rectOf(10, 30, 900, 920);
+      userSelection.getRangeAt(0).getClientRects = () => [movedRect];
+      expect(view.state.hasNewSelection()).toBe(true);
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.draftText).toBe("library");
+      expect(view.state.hasNewSelection()).toBe(false);
+      view.unmount();
+    });
+
+    // 草稿還沒翻過：使用者看到欄位裡的字之後，自己到網頁上選同一個字再按快速鍵，要翻，不是關框
+    test("框裡是草稿，使用者自己選了同一個字：快速鍵直接翻", async () => {
+      const view = renderController();
+      const first = createParagraph("The library is open.");
+      const second = createParagraph("We met at the library today.");
+      currentSelection = makeSelection("library", first); // 網頁用程式選的
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+      expect(view.state.draftText).toBe("library");
+      expect(view.state.hasNewSelection()).toBe(false);
+
+      pressMouse();
+      currentSelection = makeSelection("library", second);
+      await releaseMouse();
+      expect(view.state.hasNewSelection()).toBe(true);
+
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+      expect(view.state.text).toBe("library");
+      expect(view.state.draftText).toBe("");
+      // 翻好之後再按一次是關框
+      expect(view.state.hasNewSelection()).toBe(false);
+      view.unmount();
+    });
+
+    describe("網頁自己處理 mouseup", () => {
+      // 使用者在 target 上放開滑鼠；onMouseUp 是網頁自己的處理
+      const releaseOn = async (target, onMouseUp) => {
+        target.addEventListener("mouseup", onMouseUp);
+        await act(async () => {
+          const event = new MouseEvent("mouseup", { bubbles: true, button: 0 });
+          event.mockTrusted = true;
+          target.dispatchEvent(event);
+          jest.advanceTimersByTime(200);
+          await Promise.resolve();
+        });
+      };
+
+      // 有些網頁的對話框、編輯器不讓 mouseup 往外傳
+      test("攔下來（停止冒泡）：使用者選的字照樣一開框就翻", async () => {
+        const view = renderController();
+        const paragraph = createParagraph("The library is open.");
+        pressMouse();
+        currentSelection = makeSelection("library", paragraph);
+        await releaseOn(paragraph, (event) => event.stopPropagation());
+
+        act(() => {
+          view.state.handleToggleTranbox();
+        });
+
+        expect(view.state.text).toBe("library");
+        expect(view.state.draftText).toBe("");
+        view.unmount();
+      });
+
+      test("攔下來、而且這一下沒有改到選取：網頁事先選好的字還是不算", async () => {
+        const view = renderController();
+        const paragraph = createParagraph("The library is open.");
+        currentSelection = makeSelection("library", paragraph);
+        pressMouse();
+        await releaseOn(paragraph, (event) => event.stopPropagation());
+
+        act(() => {
+          view.state.handleToggleTranbox();
+        });
+
+        expect(view.state.text).toBe("");
+        expect(view.state.draftText).toBe("library");
+        view.unmount();
+      });
+
+      test("把選取補齊成整個字：照補齊後的翻", async () => {
+        const view = renderController();
+        const paragraph = createParagraph("The library is open.");
+        pressMouse();
+        currentSelection = makeSelection("libr", paragraph);
+        await releaseOn(paragraph, () => {
+          currentSelection = makeSelection("library", paragraph);
+        });
+
+        act(() => {
+          view.state.handleToggleTranbox();
+        });
+
+        expect(view.state.text).toBe("library");
+        expect(view.state.draftText).toBe("");
+        view.unmount();
+      });
     });
 
     // Chrome 在網頁的 shadow DOM 裡選字時，範圍收合在宿主外面、量不到位置：看放開滑鼠的地方
@@ -1412,6 +1584,30 @@ describe("useSelectionController opening the box", () => {
       act(() => {
         controller.state.handleOpenTranbox("A long paragraph.");
       });
+      expect(controller.setBoxPosition).toHaveBeenLastCalledWith({
+        x: 2064,
+        y: 60,
+      });
+      controller.unmount();
+    });
+
+    test("用滑鼠選完、譯文才插進選取範圍，再按快速鍵：還是放開滑鼠的那一頁", async () => {
+      const controller = renderController();
+      const first = createParagraph("A long paragraph.");
+      const second = createParagraph("Another one.");
+      realSelection.setBaseAndExtent(first.firstChild, 0, second.firstChild, 7);
+      const range = realSelection.getRangeAt(0);
+      range.getBoundingClientRect = () => union;
+      range.getClientRects = () => [...onThirdPage, ...onFourthPage];
+      currentSelection = realSelection;
+      await releaseMouse(1900);
+
+      appendTranslation(first, "譯：很長的一段。");
+      expect(String(realSelection)).toContain("譯：很長的一段。");
+      act(() => {
+        controller.state.handleToggleTranbox();
+      });
+
       expect(controller.setBoxPosition).toHaveBeenLastCalledWith({
         x: 2064,
         y: 60,

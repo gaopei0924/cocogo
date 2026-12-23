@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useEffect } from "react";
 import Selection from "../views/Selection";
 import { APP_CONSTS } from "../config";
 import { TransboxManager } from "./tranbox";
@@ -118,6 +118,48 @@ describe("TransboxManager", () => {
     });
 
     expect(document.getElementById(APP_CONSTS.boxID)).toBeNull();
+  });
+
+  // Turbo 這類做法換頁時整個換掉 <body>，容器跟著離開網頁。沒卸載的話，它掛在 document 上的監聽一直在：
+  // 選字會出現兩個翻譯按鈕，關掉選字翻譯也關不掉舊的那個
+  describe("after the page replaced the whole <body>", () => {
+    const mounted = new Set();
+    let manager;
+
+    beforeEach(() => {
+      mounted.clear();
+      Selection.mockImplementation(function Box() {
+        useEffect(() => {
+          const id = {};
+          mounted.add(id);
+          return () => mounted.delete(id);
+        }, []);
+        return null;
+      });
+      act(() => {
+        manager = new TransboxManager({
+          tranboxSetting: { transOpen: true, triggerMode: "click" },
+        });
+      });
+      expect(mounted.size).toBe(1);
+      document.body.replaceWith(document.createElement("body"));
+    });
+
+    test("disable() still unmounts the old box", () => {
+      act(() => manager.disable());
+
+      expect(mounted.size).toBe(0);
+    });
+
+    test("turning it on again leaves only the new box", () => {
+      act(() => manager.toggle());
+
+      expect(mounted.size).toBe(1);
+      expect(document.getElementById(APP_CONSTS.boxID)).not.toBeNull();
+
+      act(() => manager.disable());
+      expect(mounted.size).toBe(0);
+    });
   });
 
   test("mounts when a disabled manager is enabled by update", () => {
