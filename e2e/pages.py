@@ -173,6 +173,45 @@ def chapter(number):
 </body></html>"""
 
 
+# Kobo Reader v1.17.1 掛在 <html> 冒泡階段的按鍵處理（2026-12-19 讀到的程式，照行為重寫）：
+# 焦點不在輸入欄位時，Esc 一律 stopPropagation() 加 preventDefault()，掛在 document 的監聽收不到；
+# window.readerKeys 記下閱讀器自己收到的按鍵。章節文件裡有沒有同樣的處理沒有查到；
+# paged_shell 的章節也掛一份，條件比較嚴：擴充功能在章節裡也開得了翻譯框
+READER_KEYS = """
+window.readerKeys = [];
+window.listenKeys = function (doc) {
+  doc.documentElement.addEventListener("keydown", function (event) {
+    if (/^(input|textarea)$/i.test(event.target.tagName)) return;
+    window.readerKeys.push(event.key);
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    event.preventDefault();
+  });
+};
+window.listenKeys(document);
+"""
+
+# Kobo Reader v1.17.1 套用「字型大小」的做法（2026-12-19 讀到的程式，照行為重寫）：章節載入時以 body 的
+# 字級為準，大小不一樣的元素逐個寫上行內的 rem，再加一條「其他元素一律 1rem」的樣式，讀者選的大小寫在
+# <html>。只在載入時做一次，所以之後才放進章節的元素（譯文）沒有行內字級，會吃到那條 1rem
+FONT_SCALER = """
+window.scaleFonts = function (doc, px) {
+  var size = function (el) { return parseFloat(getComputedStyle(el).fontSize); };
+  var base = size(doc.body);
+  var elements = Array.prototype.slice.call(doc.body.querySelectorAll("*"));
+  var ratios = elements.map(function (el) { return size(el) / base; });
+  elements.forEach(function (el, index) {
+    if (el.style.fontSize || ratios[index] !== 1) el.style.fontSize = ratios[index] + "rem";
+  });
+  var sheet = doc.createElementNS("http://www.w3.org/1999/xhtml", "style");
+  sheet.id = "ur-font-size";
+  sheet.textContent = 'body *:not([class^="mjx-"]) { font-size: 1rem; }';
+  doc.head.appendChild(sheet);
+  doc.documentElement.style.fontSize = px + "px";
+};
+"""
+
+
 def kobo_shell():
     """閱讀器外殼：兩章已載入，window.addChapter(n, kind, markup) 模擬翻頁時新增章節 iframe。"""
     chapters = json.dumps([chapter(1), chapter(2)])
@@ -185,6 +224,7 @@ def kobo_shell():
 // 這裡的章節不是多欄分頁，擴充功能不該請外殼重排（見 src/libs/hostRelayout.js）
 window.resizeEvents = 0;
 window.addEventListener("resize", function () {{ window.resizeEvents += 1; }});
+{READER_KEYS}
 window.addChapter = function (n, kind, markup) {{
   var item = document.createElement("div");
   item.id = "chapter" + n + ".xhtml";
@@ -306,6 +346,34 @@ def emphasis_chapter(paragraphs=14):
     return text_chapter(paragraphs).replace(heading, heading + quote + title, 1)
 
 
+# 照真的書量到的比例（2026-12-16、12-19）：內文是 body 的 1.167 倍，章名 2.333 倍，小標題 1.333 倍
+STYLED_CSS = (
+    "h1{font-size:2.333em;line-height:1.25}h2{font-size:1.333em}p{font-size:1.167em;margin:0 0 .6em}"
+    "p.note{font-size:.8em}p.plain{font-size:1em}.caps{font-size:.8em;text-transform:uppercase}"
+)
+
+
+def styled_chapter():
+    """每種文字大小不一樣的一章：章名、小標題、內文、句子裡縮小的字、附註，以及跟 body 一樣大的段落。"""
+
+    def spans(number, *sentences):
+        return "".join(
+            f'<span class="koboSpan" id="kobo.{number}.{index}">{text}</span>'
+            for index, text in enumerate(sentences, start=1)
+        )
+
+    body = (
+        f'<h1 id="f1">{spans(1, "The Quiet Harbor")}</h1>'
+        f'<h2 id="f2">{spans(2, "The first winter")}</h2>'
+        f'<p id="f3">{spans(3, "The harbor was silent before dawn.")}</p>'
+        f'<p id="f4">{spans(4, "She read the title, <i>The Quiet Harbor</i>, twice. ", "Then she opened the book.")}</p>'
+        f'<p id="f5"><span class="caps">The boats</span> {spans(5, "came home before the storm reached the bay.")}</p>'
+        f'<p id="f6" class="note">{spans(6, "This note is printed in smaller letters than the story.")}</p>'
+        f'<p id="f7" class="plain">{spans(7, "This paragraph is as large as the rest of the page.")}</p>'
+    )
+    return _chapter_document("Chapter 1", body).replace("</head>", f"<style>{STYLED_CSS}</style></head>")
+
+
 def long_read(paragraphs=40):
     """比畫面長好幾倍的一般文章：段落之間留空，從頭捲到底要好幾個畫面。"""
     body = "".join(
@@ -381,7 +449,7 @@ SAME_TEXT = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><titl
 </body></html>"""
 
 
-def paged_shell(chapter_markup, relayout_on_resize=True):
+def paged_shell(chapter_markup, relayout_on_resize=True, font_px=None):
     """照閱讀器的做法排一章：多欄樣式、量頁數、把 .ReadingItem 的寬度定成「頁數 x 頁寬」。
 
     樣式與量法是照 Kobo Reader v1.16.2 的程式重寫的最小版本（2026-11-30 對過 v1.17.0，沒有變）：
@@ -393,6 +461,8 @@ def paged_shell(chapter_markup, relayout_on_resize=True):
     重新量頁數，停在原本那一頁。設成 False 就是不理會 resize 的閱讀器。
     window.reader.resizeEvents 是收到幾次 resize，relayouts 是因此重排幾次，
     pendingRelayout 是還有沒有排好、還沒執行的重排。
+
+    font_px 是讀者選的文字大小：給了就照閱讀器的做法改寫章節的字級（FONT_SCALER），不給就不動字級。
     """
     column = PAGE_WIDTH - 2 * PAGE_MARGIN
     style = (
@@ -411,6 +481,7 @@ def paged_shell(chapter_markup, relayout_on_resize=True):
 .ReadingItem>iframe{{border:0;width:100%;height:100%}}</style></head><body>
 <div id="root"><div class="ReadingOrderView"></div></div><div id="splash-screen"></div>
 <script>
+{READER_KEYS}{FONT_SCALER}
 window.reader = {{ pages: 0, page: 0, ready: false, resizeEvents: 0, relayouts: 0, pendingRelayout: false }};
 (function () {{
   var item = document.createElement("div");
@@ -469,6 +540,8 @@ window.reader = {{ pages: 0, page: 0, ready: false, resizeEvents: 0, relayouts: 
     sheet.id = "ur-style";
     sheet.textContent = {json.dumps(style)};
     doc.head.appendChild(sheet);
+    if ({json.dumps(font_px)}) window.scaleFonts(doc, {json.dumps(font_px)});
+    window.listenKeys(doc);
     window.relayout();
     window.reader.ready = true;
   }};
@@ -529,7 +602,8 @@ VERBATIM = f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title
 # 仿 YouTube 影片頁（第 21 組，網址由 context.route 回應）：只有 Cocogo 字幕功能用得到的部分——
 # 播放器的 video、右下角控制列與 CC 按鈕、廣告容器、ytInitialPlayerResponse 裡的字幕軌清單。
 # CC 開著：<head> 裡的腳本一開始就送出字幕請求，跟打開影片時 CC 已經開著的 YouTube 播放器一樣，
-# 比擴充功能的內容腳本（document_idle）早。它不是真的 YouTube：沒有影片，也不驗證 pot 權杖。
+# 比擴充功能的內容腳本（document_idle）早。網址加上 &cc=off 就是 CC 關著打開影片，播放器不要字幕。
+# 它不是真的 YouTube：影片是畫布畫出來的（__playVideo），也不驗證 pot 權杖。
 YOUTUBE_VIDEO = "e2eVideo001"
 YOUTUBE_NEXT_VIDEO = "e2eVideo002"
 YOUTUBE_LINES = {
@@ -596,8 +670,43 @@ def youtube_watch(video_id):
       window.__cc.data[tag] = (window.__cc.data[tag] || 0) + 1;
     }
   });
-  // CC 已經開著：一載入就要字幕
-  window.__requestCaptions(new URLSearchParams(location.search).get("v"), "initial");
+  // CC 已經開著：一載入就要字幕；CC 關著（&cc=off）時播放器不要字幕
+  var ccOff = new URLSearchParams(location.search).get("cc") === "off";
+  if (!ccOff) window.__requestCaptions(new URLSearchParams(location.search).get("v"), "initial");
+  document.addEventListener("DOMContentLoaded", function () {
+    if (ccOff) document.querySelector("button.ytp-subtitles-button").setAttribute("aria-pressed", "false");
+  });
+  // 滑鼠停在縮圖上的預覽播放器：CC 關著也會替那部影片要字幕
+  window.__previewCaptions = function (videoId) { return window.__requestCaptions(videoId, "preview"); };
+  // 站內點進一部影片、CC 關著：只有網址與 yt-navigate-finish，播放器不要字幕
+  window.__openWithCcOff = function (videoId) {
+    history.pushState({}, "", "/watch?v=" + videoId);
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+  };
+  // 使用者打開 CC；YouTube 預覽時要過的字幕有時直接沿用，不會再送一次請求
+  window.__turnCcOn = function () {
+    document.querySelector("button.ytp-subtitles-button").setAttribute("aria-pressed", "true");
+  };
+  // 離開影片頁（例如回首頁）：沒有影片編號
+  window.__leaveVideo = function () {
+    history.pushState({}, "", "/");
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+  };
+  // 讓影片真的播起來（畫布的串流，沒有聲音），滑鼠停在字幕上時的暫停與接著播才測得到
+  window.__playVideo = function () {
+    var canvas = document.createElement("canvas"), hue = 0;
+    canvas.width = 640;
+    canvas.height = 360;
+    var context = canvas.getContext("2d");
+    setInterval(function () {
+      hue = (hue + 5) % 360;
+      context.fillStyle = "hsl(" + hue + ", 40%, 30%)";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }, 50);
+    var video = document.querySelector("video");
+    video.srcObject = canvas.captureStream(20);
+    return video.play();
+  };
   // 使用者把 CC 關掉再打開：播放器再要一次字幕
   window.__toggleCC = function () {
     var button = document.querySelector("button.ytp-subtitles-button");
@@ -630,7 +739,7 @@ def youtube_watch(video_id):
 </script>
 </head><body>
 <div id="container"><div class="html5-video-player">
-  <div class="html5-video-container"><video muted></video></div>
+  <div class="html5-video-container"><video muted width="640" height="360"></video></div>
   <div id="ytp-caption-window-container"></div>
   <div class="ytp-chrome-bottom"><div class="ytp-right-controls">
     <button class="ytp-subtitles-button" aria-pressed="true">CC</button>

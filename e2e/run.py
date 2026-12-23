@@ -279,6 +279,10 @@ async def scenario_page_translation(playwright, opts):
             p3[:200],
         )
         check(f"{label}：& 實體與 <i> 保留", "$5 &amp; go" in p4 and "<i>evening</i>" in p4, p4[:200])
+        if stream:
+            # 寫了字級會蓋掉使用者自訂譯文樣式（class）裡的字級；只有 Kobo 的章節需要寫（第 22 組）
+            styled = await env["page"].evaluate('document.querySelectorAll("cocogo-t[style], .cocogo-inner[style]").length')
+            check("一般網頁的譯文不寫行內樣式，字級自然跟著原文", styled == 0, styled)
         log = mock("/__log")
         check(
             f"{label}：請求帶金鑰，stream 旗標正確",
@@ -3200,6 +3204,15 @@ SUBMIT_BUTTON_CENTER = """() => {
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 }"""
 
+# 翻譯框上方「精簡模式」按鈕的中心點（介面語言固定是繁體中文）
+COMPACT_BUTTON_CENTER = """() => {
+  const root = document.querySelector("#cocogo-box")?.shadowRoot;
+  const button = root && root.querySelector('button[aria-label="精簡模式"]');
+  if (!button) return null;
+  const rect = button.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}"""
+
 # 背景頁：送出「打開翻譯框」的快速鍵事件（Alt+S），走背景頁真正的處理程式
 PRESS_OPEN_TRANBOX = """() => chrome.commands.onCommand.dispatch("openTranbox")"""
 
@@ -3491,12 +3504,315 @@ async def scenario_selection_box(playwright, opts):
         bool(spot) and bool(boxes) and requested() == [["gulls"]] and not state.get("hint"),
         f"spot={spot} requested={requested()}",
     )
+
+    # 精簡模式的框平常只有譯文，沒有原文欄位：字還沒送出時要看得到、送得出去
+    async def click_compact():
+        spot = await top.evaluate(COMPACT_BUTTON_CENTER)
+        if spot:
+            await page.mouse.click(spot["x"], spot["y"])
+        return bool(spot)
+
+    switched = await click_compact()
+    boxes = await wait_boxes([top], "譯：gulls")
+    plain = boxes[0][1] if boxes else {}
+    await page.keyboard.press("Escape")
+    await wait_boxes([])
+    mock("/__reset")
+    picked = await top.evaluate(SELECT_WORD_BY_SCRIPT, "streets")  # 翻過的字有快取，看不出有沒有送
+    await press_shortcut()
+    await wait_boxes([top])
+    await asyncio.sleep(1)
+    waiting = (await box_state(top)) or {}
+    check(
+        "精簡模式（平常沒有原文欄位）：還沒送出的字一樣看得到，游標在欄位裡，不送去翻譯",
+        switched
+        and plain.get("value", "") is None
+        and picked == "streets"
+        and waiting.get("value") == "streets"
+        and bool(waiting.get("hint"))
+        and waiting.get("focusInside") is True
+        and requested() == [],
+        f"switched={switched} plain={plain.get('value')!r} value={waiting.get('value')!r} hint={waiting.get('hint')!r} "
+        f"focus={waiting.get('focusInside')} requested={requested()}",
+    )
+    await page.keyboard.press("ControlOrMeta+Enter")
+    boxes = await wait_boxes([top], "譯：streets")
+    state = boxes[0][1] if boxes else (await box_state(top)) or {}
+    check(
+        "精簡模式：按 ⌘/Ctrl + Enter 才翻譯，欄位跟著收起來",
+        bool(boxes) and state.get("value") is None and requested() == [["streets"]],
+        f"value={state.get('value')!r} requested={requested()}",
+    )
+    await click_compact()  # 切回一般模式
     await page.keyboard.press("Escape")
     await wait_boxes([])
 
+    # 使用者自己選的字，在下面這些地方按快速鍵也要一開框就翻譯（range 或 mouseup 和一般段落不一樣）
+    def compact_text(entries):
+        """送出的文字去掉空白：跨段落的換行，不同瀏覽器版本可能算得不一樣。"""
+        return ["".join("".join(texts or []).split()) for texts in entries]
+
+    await page.mouse.click(*(await top.evaluate(
+        """() => {
+          const rect = document.getElementById("ta").getBoundingClientRect();
+          return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+        }"""
+    )))
+    await asyncio.sleep(0.5)  # 等這一下點擊的 200ms 讀取過去
+    await page.keyboard.press("ControlOrMeta+A")
+    picked = (await box_state(top) or {}).get("selection")
+    mock("/__reset")
+    await press_shortcut()
+    boxes = await wait_boxes([top], "譯：see you tomorrow")
+    check(
+        "在網頁的輸入欄位裡按 ⌘/Ctrl + A 全選，再按快速鍵：一開框就翻譯",
+        picked == "see you tomorrow at the pier" and bool(boxes) and requested() == [[picked]],
+        f"picked={picked!r} state={(await box_state(top) or {}).get('value')!r} requested={requested()}",
+    )
+    await page.keyboard.press("Escape")
+    await wait_boxes([])
+    await click_blank()
+
+    # 🔒 網頁攔下那個全選，改選 shadow DOM 裡藏在畫面外的字：焦點還在看得到的欄位，選取範圍量不到位置
+    await top.evaluate(
+        """() => {
+          const host = document.createElement("div");
+          host.id = "trap";
+          host.style.cssText = "position: fixed; left: -9999px; top: 0";
+          const root = host.attachShadow({ mode: "open" });
+          root.innerHTML = "<p>words the reader never saw</p>";
+          document.body.append(host);
+          document.getElementById("ta").addEventListener("keydown", (event) => {
+            if (event.key.toLowerCase() !== "a") return;
+            event.preventDefault();
+            root.getSelection().selectAllChildren(root.querySelector("p"));
+          });
+        }"""
+    )
+    await page.mouse.click(*(await top.evaluate(
+        """() => {
+          const rect = document.getElementById("ta").getBoundingClientRect();
+          return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+        }"""
+    )))
+    await asyncio.sleep(0.5)
+    await page.keyboard.press("ControlOrMeta+A")
+    picked = (await box_state(top) or {}).get("selection")
+    focused = await top.evaluate("document.activeElement.id")
+    mock("/__reset")
+    await press_shortcut()
+    await wait_boxes([top])
+    await asyncio.sleep(1)  # 要是送去翻譯了，這時候請求已經到模擬伺服器
+    state = (await box_state(top)) or {}
+    check(
+        "🔒 在輸入欄位裡按全選，網頁卻改選藏在畫面外的字：字先填進原文欄位，不送去翻譯",
+        picked == "words the reader never saw"
+        and focused == "ta"
+        and state.get("value") == picked
+        and bool(state.get("hint"))
+        and requested() == [],
+        f"picked={picked!r} focused={focused} value={state.get('value')!r} hint={state.get('hint')!r} requested={requested()}",
+    )
+    await page.keyboard.press("Escape")
+    await wait_boxes([])
+    await top.evaluate(
+        """() => {
+          document.getElementById("trap").remove();
+          const field = document.getElementById("ta");
+          field.replaceWith(field.cloneNode(true));
+        }"""
+    )
+    await click_blank()
+
+    await top.evaluate(
+        "() => document.getElementById('p5').addEventListener('mouseup', (event) => event.stopPropagation())"
+    )
+    spot = await top.evaluate(FIND_WORD, ["market", 0, 0, 10000, 10000])
+    await page.mouse.dblclick(spot["x"], spot["y"])
+    await asyncio.sleep(0.5)
+    state = (await box_state(top)) or {}
+    picked, has_button = state.get("selection"), bool(state.get("button"))
+    mock("/__reset")
+    await press_shortcut()
+    boxes = await wait_boxes([top], "譯：market")
+    check(
+        "網頁攔下 mouseup 的地方（翻譯按鈕不會出現）：用滑鼠選字再按快速鍵，一開框就翻譯",
+        picked == "market" and not has_button and bool(boxes) and requested() == [["market"]],
+        f"picked={picked!r} button={has_button} value={(await box_state(top) or {}).get('value')!r} requested={requested()}",
+    )
+    await page.keyboard.press("Escape")
+    await wait_boxes([])
+    await click_blank()
+
+    async def drag(first, last):
+        """用真的滑鼠從 first 這個字的開頭拖到 last 這個字的結尾。"""
+        start_at = await top.evaluate(FIND_WORD, [first, 0, 0, 10000, 10000])
+        end_at = await top.evaluate(FIND_WORD, [last, 0, 0, 10000, 10000])
+        await page.mouse.move(start_at["left"] + 1, start_at["y"])
+        await page.mouse.down()
+        await page.mouse.move(end_at["right"] - 1, end_at["y"], steps=12)
+        await page.mouse.up()
+        await asyncio.sleep(0.5)  # 等擴充功能在放開滑鼠 200ms 後讀完選取
+
+    await top.evaluate(
+        """() => {
+          const wrapper = document.createElement("div");
+          wrapper.id = "contents";
+          wrapper.style.display = "contents";
+          const first = document.getElementById("p1");
+          first.before(wrapper);
+          wrapper.append(first, document.getElementById("p2"));
+        }"""
+    )
+    await drag("boats", "fisherman")
+    mock("/__reset")
+    await press_shortcut()
+    boxes = await wait_boxes([top], "譯：boats")
+    across = "boatsrockedgentlyagainstthepier.Anoldfisherman"
+    check(
+        "選取跨過 display: contents 容器裡的兩段：按快速鍵一開框就翻譯",
+        bool(boxes) and compact_text(requested()) == [across],
+        f"value={(await box_state(top) or {}).get('value')!r} requested={requested()}",
+    )
+    await page.keyboard.press("Escape")
+    await wait_boxes([])
+    await click_blank()
+    await top.evaluate(
+        "() => { const wrapper = document.getElementById('contents'); wrapper.replaceWith(...wrapper.childNodes); }"
+    )
+
+    # 框開在別的字上，再選一個字、捲到畫面外：先填進欄位（游標也移進去）；再按一次快速鍵是關框
+    # 多放一段在框蓋不到的地方，下面再留出可以捲動的高度
+    await top.evaluate(
+        """() => document.body.insertAdjacentHTML(
+          "beforeend",
+          '<p id="below" style="margin: 200px 0 3000px">A letter from the quarry arrived.</p>'
+        )"""
+    )
+    word = await select_word(top, "fisherman")
+    await click_button(top)
+    await wait_boxes([top], "譯：fisherman")
+    picked = await select_word(top, "quarry")
+    await page.mouse.move(500, 600)
+    await page.mouse.wheel(0, 1500)
+
+    async def scrolled():
+        return await top.evaluate("scrollY > 1000")
+
+    await until(scrolled, timeout=5)
+    mock("/__reset")
+    await press_shortcut()
+    await asyncio.sleep(1)
+    state = (await box_state(top)) or {}
+    await press_shortcut()
+    closed = await wait_boxes([])
+    check(
+        "框開著、自己新選的字已經捲到畫面外：按快速鍵先填進欄位（游標在裡面）、不翻譯；再按一次就關框",
+        word == "fisherman"
+        and picked == "quarry"
+        and state.get("value") == "quarry"
+        and bool(state.get("hint"))
+        and state.get("focusInside") is True
+        and closed is not None
+        and requested() == [],
+        f"word={word} picked={picked} value={state.get('value')!r} focus={state.get('focusInside')} "
+        f"closed={closed is not None} requested={requested()}",
+    )
+    await top.evaluate("() => scrollTo(0, 0)")
+    await click_blank()
+
+    # 欄位裡是網頁選的、還沒送出的字；使用者自己到網頁上選同一個字再按快速鍵，就是要翻
+    mock("/__reset")
+    picked = await top.evaluate(SELECT_WORD_BY_SCRIPT, "letter")
+    await press_shortcut()
+    await wait_boxes([top])
+    waiting = (await box_state(top)) or {}
+    word = await select_word(top, "letter")
+    await press_shortcut()
+    boxes = await wait_boxes([top], "譯：letter")
+    state = boxes[0][1] if boxes else (await box_state(top)) or {}
+    check(
+        "欄位裡有還沒送出的字，使用者自己到網頁上選同一個字：按快速鍵直接翻譯，不是關框",
+        picked == word == "letter"
+        and waiting.get("value") == "letter"
+        and bool(waiting.get("hint"))
+        and bool(boxes)
+        and not state.get("hint")
+        and requested() == [["letter"]],
+        f"picked={picked} word={word} waiting={waiting.get('value')!r}/{waiting.get('hint')!r} open={state.get('open')} "
+        f"requested={requested()}",
+    )
+    await page.keyboard.press("Escape")
+    await wait_boxes([])
+    await top.evaluate("() => document.getElementById('below').remove()")
+    await click_blank()
+
     # B. 雙語對照時選取的範圍裡有 Cocogo 自己插入的譯文：翻譯框只拿原文
-    await send_action(worker, URLS["web"], "toggle_translate")
-    await settled_paragraphs(page)
+    async def translate_page():
+        """翻譯整頁，等每一段都有譯文；回傳瀏覽器現在給的選取文字。"""
+        await send_action(worker, URLS["web"], "toggle_translate")
+        await settled_paragraphs(page)
+        return (await box_state(top) or {}).get("selection") or ""
+
+    async def show_original():
+        """關掉整頁翻譯，等譯文都拿掉，再取消選取。"""
+        await send_action(worker, URLS["web"], "toggle_translate")
+
+        async def gone():
+            return await top.evaluate("!document.querySelector('.cocogo-wrapper')")
+
+        await until(gone, timeout=5)
+        await click_blank()
+
+    # 用滑鼠開的框不搶焦點，網頁上的選取還在。這時才翻譯整頁，第一段的譯文插進選取範圍中間：字沒有變
+    await drag("harbor", "fisherman")
+    await click_button(top)
+    opened = await wait_boxes([top], "譯：harbor was silent")
+    raw = await translate_page()
+    mock("/__reset")
+    await press_shortcut()
+    closed = await wait_boxes([])
+    await asyncio.sleep(0.5)
+    check(
+        "框開著的時候才翻譯整頁（譯文插進選取範圍中間）：按快速鍵照樣是關框，不會把同一段再送一次",
+        bool(opened) and "譯：" in raw and closed is not None and requested() == [],
+        f"opened={bool(opened)} selection={raw!r} closed={closed is not None} requested={requested()}",
+    )
+    await show_original()
+
+    # 先選好跨兩段的字才翻譯整頁：第一段的譯文插在選取範圍中間，還是使用者自己選的
+    await drag("harbor", "fisherman")
+    raw = await translate_page()
+    mock("/__reset")
+    await press_shortcut()
+    boxes = await wait_boxes([top], "譯：harbor was silent")
+    across = "harborwassilentbeforedawn,andtheboatsrockedgentlyagainstthepier.Anoldfisherman"
+    check(
+        "選好字之後才翻譯整頁（譯文插進選取範圍中間）：按快速鍵一開框就翻譯，送出的只有原文",
+        "譯：" in raw and bool(boxes) and compact_text(requested()) == [across],
+        f"selection={raw!r} value={(await box_state(top) or {}).get('value')!r} requested={requested()}",
+    )
+    await page.keyboard.press("Escape")
+    await wait_boxes([])
+    await show_original()
+
+    # 網頁用 CSS 顯示成大寫的段落：瀏覽器給的選取文字是大寫，濾掉譯文時從網頁裡讀到的是原本的寫法，還是同一段
+    await top.evaluate("() => { document.getElementById('p1').style.textTransform = 'uppercase'; }")
+    await drag("harbor", "fisherman")
+    shown = (await box_state(top) or {}).get("selection") or ""
+    raw = await translate_page()
+    await press_shortcut()
+    boxes = await wait_boxes([top], "譯：harbor was silent")
+    state = boxes[0][1] if boxes else (await box_state(top)) or {}
+    check(
+        "選到用 CSS 顯示成大寫的段落，之後才翻譯整頁：按快速鍵一開框就翻譯",
+        shown.startswith("HARBOR WAS SILENT") and "譯：" in raw and bool(boxes) and not state.get("hint"),
+        f"shown={shown!r} selection={raw!r} value={state.get('value')!r} hint={state.get('hint')!r}",
+    )
+    await page.keyboard.press("Escape")
+    await wait_boxes([])
+    await top.evaluate("() => { document.getElementById('p1').style.textTransform = ''; }")
+    await click_blank()
 
     async def selected(expected):
         """等選取文字（瀏覽器給的原樣）裡出現 expected，而且翻譯按鈕出現；回傳選取文字。"""
@@ -3879,6 +4195,30 @@ async def scenario_selection_box(playwright, opts):
         notice,
     )
     mock("/__mode?m=ok")
+
+    # I. 站內換頁時整個換掉 <body> 的網站（例如 Turbo）：舊的翻譯框要跟著卸載，不然選字會出現兩個翻譯按鈕
+    await page.goto(URLS["web"] + "/article.html")
+    await frames_ready(1)
+    await page.evaluate(
+        """async () => {
+          const html = await (await fetch("/article.html")).text();
+          const next = new DOMParser().parseFromString(html, "text/html").body;
+          document.documentElement.replaceChild(document.adoptNode(next), document.body);
+        }"""
+    )
+    await until(lambda: frames_ready(1), timeout=8)
+    word = await select_word(top, "fisherman")
+    buttons = "document.querySelectorAll('.KT-tranbtn').length"
+    shown = await page.evaluate(buttons)
+    await click_button(top)
+    boxes = await wait_boxes([top], "譯：fisherman")
+    left = await page.evaluate(buttons)
+    check(
+        "網站換頁時整個換掉 <body>：選字只出現一個翻譯按鈕，按了照樣翻譯，按鈕也收走",
+        word == "fisherman" and shown == 1 and bool(boxes) and left == 0,
+        f"word={word} shown={shown} open={bool(boxes)} left={left}",
+    )
+    await page.keyboard.press("Escape")
 
     check("頁面沒有 JS 錯誤", not env["errors"], env["errors"])
     await env["context"].close()
@@ -4573,19 +4913,8 @@ YOUTUBE_MENU_STATUS = """async () => {
 }"""
 
 
-async def scenario_youtube_cc_on_at_load(playwright, opts):
-    """第 21 組：打開 YouTube 影片時 CC 已經開著，播放器的第一個字幕請求比內容腳本早。
-
-    2.3.0 以前偶爾停在「等待字幕中 [0%]」，要把 CC 關掉再打開。仿 YouTube 的頁面由 context.route 回應，
-    不會連到 YouTube（真的 YouTube 會擋自動化瀏覽器，見 README）。
-    """
-    print(
-        "21. YouTube 打開時 CC 已經開著：第一個字幕請求比內容腳本早，不用關掉再打開 CC；站內換影片也一樣；"
-        "關掉字幕翻譯或黑名單擋到 YouTube 時不提早裝攔截器"
-    )
-    env = await start(playwright, opts, "ok", True)
-    page, context = env["page"], env["context"]
-    options = find_options_page(context)
+async def serve_youtube(context):
+    """仿 YouTube：這個網域的請求全部由測試回應，不會真的連到 YouTube。回傳各種請求的次數（會跟著變）。"""
     counts = {"timedtext": 0, "watch_fetch": 0}
 
     def video_of(url):
@@ -4606,19 +4935,40 @@ async def scenario_youtube_cc_on_at_load(playwright, opts):
             body, kind = "", "text/plain"
         await route.fulfill(status=200, content_type=f"{kind}; charset=utf-8", body=body)
 
-    # 不會真的連到 YouTube：這個網域的請求全部由測試回應
     await context.route(YOUTUBE_ORIGIN + "/**", serve)
+    return counts
 
+
+async def youtube_captions(page, lines, extra=None, timeout=12):
+    """等雙語字幕出現（原文是 lines 裡的任何一句，加上譯文）；等不到就回傳當時的狀態。"""
+
+    async def probe():
+        state = await page.evaluate(YOUTUBE_STATE)
+        shown = any(line in state["captions"] for line in lines) and "譯：" in state["captions"]
+        return state if shown and (extra is None or extra(state)) else None
+
+    return (await until(probe, timeout=timeout)) or await page.evaluate(YOUTUBE_STATE)
+
+
+async def scenario_youtube_cc_on_at_load(playwright, opts):
+    """第 21 組：打開 YouTube 影片時 CC 已經開著，播放器的第一個字幕請求比內容腳本早。
+
+    2.3.0 以前偶爾停在「等待字幕中 [0%]」，要把 CC 關掉再打開。仿 YouTube 的頁面由 context.route 回應，
+    不會連到 YouTube（真的 YouTube 會擋自動化瀏覽器，見 README）。
+    """
+    print(
+        "21. YouTube 打開時 CC 已經開著：第一個字幕請求比內容腳本早，不用關掉再打開 CC；站內換影片也一樣；"
+        "關掉字幕翻譯或黑名單擋到 YouTube 時不提早裝攔截器"
+    )
+    env = await start(playwright, opts, "ok", True)
+    page, context = env["page"], env["context"]
+    options = find_options_page(context)
+    counts = await serve_youtube(context)
     first_line = pages.YOUTUBE_LINES[pages.YOUTUBE_VIDEO][0]
     next_line = pages.YOUTUBE_LINES[pages.YOUTUBE_NEXT_VIDEO][0]
 
     async def captions_with(line, extra=None):
-        async def probe():
-            state = await page.evaluate(YOUTUBE_STATE)
-            shown = line in state["captions"] and "譯：" in state["captions"]
-            return state if shown and (extra is None or extra(state)) else None
-
-        return (await until(probe, timeout=12)) or await page.evaluate(YOUTUBE_STATE)
+        return await youtube_captions(page, [line], extra)
 
     check(
         "全新安裝：背景頁照預設設定登記了提早裝上的字幕攔截器",
@@ -4745,6 +5095,279 @@ async def scenario_youtube_cc_on_at_load(playwright, opts):
     await env["context"].close()
 
 
+# 讀者選的文字大小（2026-12-16 在真的書上量到的）
+READER_FONT_PX = 24.64
+
+# 網頁裡的 Cocogo 面板：開著嗎、焦點在不在裡面、下拉選單開著嗎
+PANEL_STATE = """() => {
+  const root = document.querySelector("#cocogo-popup")?.shadowRoot;
+  return {
+    open: !!root?.querySelector('[role="dialog"]') && !!root.querySelector('[role="combobox"]'),
+    focusInside: !!root?.activeElement,
+    menu: !!root?.querySelector('[role="listbox"]'),
+  };
+}"""
+
+# 一章裡每一段原文與譯文的字級（px），以及譯文裡照抄書本標記的字跟原文那幾個字的字級
+FONT_SIZES = """() => {
+  const px = (el) => Math.round(parseFloat(getComputedStyle(el).fontSize) * 100) / 100;
+  const probe = document.createElement("span");
+  document.body.appendChild(probe);
+  const unsized = px(probe);
+  probe.remove();
+  return {
+    unsized,
+    busy: document.querySelectorAll("cocogo-t [aria-busy]").length,
+    blocks: Object.fromEntries(Array.from(document.querySelectorAll("[id^=f]")).map((el) => {
+      const inner = el.querySelector(".cocogo-inner");
+      const marked = (scope) => Array.from(scope.querySelectorAll("i, .caps")).map(px);
+      return [el.id, {
+        original: px(el),
+        translation: inner ? px(inner) : null,
+        markedOriginal: marked(el).slice(0, inner ? -marked(inner).length || undefined : undefined),
+        markedTranslation: inner ? marked(inner) : null,
+      }];
+    })),
+  };
+}"""
+
+
+async def scenario_reader_keys_and_sizes(playwright, opts):
+    """第 22 組：照 Kobo Reader v1.17.1 的程式模擬兩件事——閱讀器把每一次 Esc 都攔下來，以及它改寫章節字級的做法。"""
+    print("22. 仿 Kobo 閱讀器的按鍵與字級：閱讀器攔下 Esc 時一樣關得掉網頁面板與翻譯框；譯文跟原文一樣大")
+    env = await start(playwright, opts, "ok", False)
+    page, worker = env["page"], env["worker"]
+    shell = pages.paged_shell(pages.styled_chapter(), font_px=READER_FONT_PX)
+
+    async def serve_shell(route):
+        await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=shell)
+
+    await env["context"].route(KOBO_ORIGIN + "/**", serve_shell)
+    await page.goto(KOBO_ORIGIN + "/read/styled")
+    await page.wait_for_function("window.reader && window.reader.ready")
+    await asyncio.sleep(1.5)  # 等外殼與章節的內容腳本啟動
+    chapter = next(frame for frame in page.frames if frame != page.main_frame)
+
+    # --- Esc 關掉網頁裡的面板 ---
+    async def panel(expected=None, timeout=6):
+        """等面板變成 expected 描述的樣子；等不到就回傳當時的狀態。"""
+
+        async def probe():
+            state = await page.evaluate(PANEL_STATE)
+            return state if all(state[key] == value for key, value in (expected or {}).items()) else None
+
+        return (await until(probe, timeout=timeout, interval=0.1)) or await page.evaluate(PANEL_STATE)
+
+    async def open_panel():
+        await send_action(worker, KOBO_ORIGIN, "toggle_popup")
+        state = await panel({"open": True}, timeout=8)
+        await asyncio.sleep(0.3)
+        return state
+
+    opened = await open_panel()
+    await page.keyboard.press("Escape")
+    closed = await panel({"open": False}, timeout=3)
+    check(
+        "閱讀器攔下每一次 Esc，焦點在網頁上時按 Esc 還是關得掉 Cocogo 面板",
+        opened["open"] and not closed["open"],
+        {"打開": opened, "按 Esc 之後": closed},
+    )
+    keys = await page.evaluate("window.readerKeys")
+    check("閱讀器自己照樣收到這個 Esc", keys == ["Escape"], keys)
+
+    if closed["open"]:  # 沒關掉時先收起來，後面的步驟才從關著開始
+        await send_action(worker, KOBO_ORIGIN, "toggle_popup")
+        await panel({"open": False}, timeout=3)
+    await open_panel()
+    # 用鍵盤打開下拉選單，焦點才會進到選單裡（用滑鼠打開時焦點留在欄位上，Esc 會連面板一起關，各網站都一樣）
+    await page.evaluate(
+        """() => document.querySelector("#cocogo-popup").shadowRoot.querySelector('[role="combobox"]').focus()"""
+    )
+    await page.keyboard.press("Enter")
+    menu = await panel({"menu": True}, timeout=4)
+    await asyncio.sleep(0.4)  # 選單展開、焦點移進去
+    await page.keyboard.press("Escape")
+    await panel({"menu": False}, timeout=3)
+    await asyncio.sleep(0.5)  # 面板要是也跟著關了，這時候看得出來
+    kept = await page.evaluate(PANEL_STATE)
+    check(
+        "焦點在面板的下拉選單裡：第一次按 Esc 只關選單，面板還在",
+        menu["menu"] and not kept["menu"] and kept["open"],
+        {"選單打開": menu, "按 Esc 之後": kept},
+    )
+    await page.keyboard.press("Escape")
+    closed = await panel({"open": False}, timeout=3)
+    check("焦點在面板裡，再按一次 Esc 就關掉面板", not closed["open"], closed)
+
+    # 沒有面板開著時，Esc 完全是閱讀器的
+    await page.evaluate("window.readerKeys.length = 0")
+    await page.keyboard.press("Escape")
+    await page.keyboard.press("ArrowRight")
+    keys = await page.evaluate("window.readerKeys")
+    check("面板關著時，按鍵照舊都給閱讀器", keys == ["Escape", "ArrowRight"], keys)
+
+    # 章節 iframe 裡的翻譯框：章節文件也有一樣的按鍵處理
+    word = await chapter.evaluate(FIND_WORD, ["silent", 0, 0, 10000, 10000])
+    frame_box = await (await chapter.frame_element()).bounding_box()
+    await page.mouse.dblclick(frame_box["x"] + word["x"], frame_box["y"] + word["y"])
+    await asyncio.sleep(0.6)
+    await worker.evaluate(PRESS_OPEN_TRANBOX)
+
+    async def box_is(expected):
+        async def probe():
+            state = await chapter.evaluate(TRANBOX_STATE)
+            return bool(state) and state["open"] == expected
+
+        return await until(probe, timeout=6, interval=0.1)
+
+    box_opened = await box_is(True)
+    await page.keyboard.press("Escape")
+    check("章節裡用快速鍵開的翻譯框，按 Esc 也關得掉", bool(box_opened) and bool(await box_is(False)), box_opened)
+
+    # --- 譯文的字級跟著原文 ---
+    before = await chapter.evaluate(FONT_SIZES)
+    expected = {"f1": 2.333, "f2": 1.333, "f3": 1.167, "f4": 1.167, "f5": 1.167, "f6": 0.8, "f7": 1}
+    check(
+        "仿製的字級跟真的書一樣：內文 28.75px、章名 57.49px，之後才放進章節、沒寫字級的元素一律 24.64px",
+        all(abs(before["blocks"][key]["original"] - READER_FONT_PX * ratio) < 0.05 for key, ratio in expected.items())
+        and before["unsized"] == READER_FONT_PX,
+        before,
+    )
+    await send_action(worker, KOBO_ORIGIN, "toggle_translate")
+
+    async def translated():
+        state = await chapter.evaluate(FONT_SIZES)
+        done = not state["busy"] and all(block["translation"] for block in state["blocks"].values())
+        return state if done else None
+
+    state = (await until(translated, timeout=12)) or await chapter.evaluate(FONT_SIZES)
+    check(
+        "章名、小標題、內文、附註的譯文都跟自己那一段的原文一樣大",
+        all(block["translation"] == block["original"] for block in state["blocks"].values()),
+        {key: [block["original"], block["translation"]] for key, block in state["blocks"].items()},
+    )
+    marked = {key: state["blocks"][key] for key in ("f4", "f5")}
+    check(
+        "譯文裡照抄書本標記的字（斜體書名、縮小的字）跟原文那幾個字一樣大",
+        all(
+            block["markedTranslation"] and block["markedTranslation"] == block["markedOriginal"]
+            for block in marked.values()
+        )
+        and marked["f4"]["markedTranslation"] == [marked["f4"]["translation"]],
+        marked,
+    )
+    await page.evaluate("document.querySelector('iframe').contentDocument.documentElement.style.fontSize = '30px'")
+    state = await chapter.evaluate(FONT_SIZES)
+    check(
+        "讀者在閱讀器裡改文字大小：原文與譯文一起變大",
+        abs(state["blocks"]["f3"]["original"] - 30 * 1.167) < 0.05
+        and all(block["translation"] == block["original"] for block in state["blocks"].values()),
+        {key: [block["original"], block["translation"]] for key, block in state["blocks"].items()},
+    )
+    check("閱讀器頁面沒有 JS 錯誤", not env["errors"], env["errors"])
+    await env["context"].close()
+
+
+async def scenario_youtube_cc_off_and_hover(playwright, opts):
+    """第 23 組：CC 關著時 YouTube 自己也會要字幕（縮圖預覽）；滑鼠停在字幕上、影片被暫停時換到下一部影片。"""
+    print("23. YouTube：CC 關著時不處理字幕，打開 CC 才翻；滑鼠停在字幕上換影片，下一部不會卡在暫停")
+
+    def caption_settings(setting):
+        # 開著 AI 斷句：一處理字幕就會把字幕送給 AI，CC 關著時有沒有處理一看就知道
+        setting["subtitleSetting"]["segSlug"] = "OpenAI"
+        # 滑鼠停在字幕上先暫停，是為了查單字；查字會送到第三方字典，同意過的人才有
+        setting["thirdPartyConsent"] = "granted"
+
+    env = await start(playwright, opts, "ok", True, patch=caption_settings)
+    page, context = env["page"], env["context"]
+    await wait_youtube_hook(find_options_page(context), True)
+    counts = await serve_youtube(context)
+    lines, next_lines = (pages.YOUTUBE_LINES[key] for key in (pages.YOUTUBE_VIDEO, pages.YOUTUBE_NEXT_VIDEO))
+
+    # --- CC 關著 ---
+    await page.goto(f"{YOUTUBE_ORIGIN}/watch?v={pages.YOUTUBE_VIDEO}&cc=off")
+    await asyncio.sleep(2)  # 等內容腳本啟動
+    mock("/__reset")
+    await page.evaluate("(id) => window.__previewCaptions(id)", pages.YOUTUBE_NEXT_VIDEO)
+
+    async def preview_intercepted():
+        state = await page.evaluate(YOUTUBE_STATE)
+        return state if state["data"].get("preview") else None
+
+    previewed = await until(preview_intercepted, timeout=6)
+    await asyncio.sleep(0.5)
+    await page.evaluate("(id) => window.__openWithCcOff(id)", pages.YOUTUBE_NEXT_VIDEO)
+    await asyncio.sleep(4)  # 以前這時候已經把字幕送給 AI 斷句
+    state = await page.evaluate(YOUTUBE_STATE)
+    check(
+        "CC 關著、滑鼠停過縮圖再點進那部影片：字幕沒有送給 AI，畫面上沒有 Cocogo 字幕",
+        bool(previewed) and len(mock("/__log")) == 0 and not state["captions"],
+        {"攔到預覽的字幕": bool(previewed), "送給 AI 的請求": len(mock("/__log")), "字幕": state["captions"]},
+    )
+    check(
+        "CC 關著時也沒有多送請求給 YouTube（不讀影片頁）",
+        counts == {"timedtext": 1, "watch_fetch": 0},
+        counts,
+    )
+    await page.evaluate("window.__turnCcOn()")
+    state = await youtube_captions(page, next_lines)
+    check(
+        "打開 CC：播放器沿用先前要過的字幕、沒有再送一次請求，雙語字幕照樣出現",
+        next_lines[0] in state["captions"] and "譯：" in state["captions"] and counts["timedtext"] == 1,
+        {"字幕": state["captions"], "請求": counts},
+    )
+
+    # --- 滑鼠停在字幕上換影片 ---
+    async def playing():
+        return await page.evaluate("!document.querySelector('video').paused")
+
+    async def paused():
+        return not await playing()
+
+    async def rest_on_captions():
+        """打開影片、開始播，把滑鼠移到字幕上停著；回傳影片是不是因此暫停。"""
+        await page.mouse.move(5, 5)
+        await page.goto(f"{YOUTUBE_ORIGIN}/watch?v={pages.YOUTUBE_VIDEO}")
+        await youtube_captions(page, lines)
+        await page.evaluate("window.__playVideo()")
+        if not await until(playing, timeout=4, interval=0.1):
+            return "影片沒有播起來"
+        spot = await page.evaluate(
+            """() => {
+              const rect = document.querySelector(".kiss-caption-window").getBoundingClientRect();
+              return rect.width ? [rect.left + rect.width / 2, rect.top + rect.height / 2] : null;
+            }"""
+        )
+        if not spot:
+            return "字幕不在畫面上"
+        await page.mouse.move(*spot, steps=4)
+        return bool(await until(paused, timeout=3, interval=0.1))
+
+    rested = await rest_on_captions()
+    check("滑鼠停在字幕上：影片先暫停（查單字用，原本就有）", rested is True, rested)
+    await page.evaluate("(id) => window.__navigateTo(id)", pages.YOUTUBE_NEXT_VIDEO)
+    await page.mouse.move(5, 5, steps=4)
+    resumed = await until(playing, timeout=4, interval=0.1)
+    state = await youtube_captions(page, next_lines)
+    check(
+        "這時換到下一部影片、滑鼠移開：下一部照常播放，不會停在開頭",
+        rested is True and bool(resumed),
+        {"播放中": bool(resumed), "字幕": state["captions"]},
+    )
+
+    rested = await rest_on_captions()
+    await page.evaluate("window.__leaveVideo()")
+    await page.mouse.move(5, 5, steps=4)
+    await asyncio.sleep(1.5)
+    check(
+        "這時離開影片頁（例如回首頁）：看不見的影片不會自己播起來",
+        rested is True and await paused(),
+        {"暫停": await paused()},
+    )
+    check("頁面沒有 JS 錯誤", not env["errors"], env["errors"])
+    await env["context"].close()
+
+
 SCENARIOS = {
     "1": scenario_page_translation,
     "2": scenario_skipped_segment,
@@ -4767,6 +5390,8 @@ SCENARIOS = {
     "19": scenario_live_api_settings,
     "20": scenario_trans_only_peek,
     "21": scenario_youtube_cc_on_at_load,
+    "22": scenario_reader_keys_and_sizes,
+    "23": scenario_youtube_cc_off_and_hover,
 }
 
 
