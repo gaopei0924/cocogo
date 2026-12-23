@@ -265,8 +265,15 @@ const COCOGO_ONLY_RULES_MAP = {
   //     垂直捲動模式例外：forceSinglePageMode 直接拒絕，尺寸沒變就不會重排。
   //   所以譯文把章節撐長（或關掉翻譯讓它變短）之後，由章節 frame 對外殼送 resize 請它重排
   //   （libs/hostRelayout.js，網站名單是下面的 HOST_RELAYOUT_ORIGINS）。
-  // ⚠️ 還沒用真書確認：章節文件實際的型別與內容；送 resize 之後真書的章節結尾翻不翻得到、畫面會不會閃、
-  //   閱讀位置與劃線有沒有跑掉。e2e 第 10 組在照程式重寫的仿製排版上確認得到。
+  // 用真書看過（2026-12，最後一次是 12-16 的 v1.17.1）：章節內文會翻；開著「隱藏原文」翻頁時下一頁已經翻好，
+  //   從目錄跳過去標題也在畫面上；標題中間夾著空錨點時整句翻。
+  // v1.17.1 的程式另外查到兩件事（2026-12-19，一樣沒有登入、沒有開書；字級 12-16 在真書上量過）：
+  //   - 每一章都加上 body *:not([class^="mjx-"]) { font-size: 1rem; }，和 body 不一樣大的元素再用行內樣式寫明字級。
+  //     所以 Cocogo 加進章節的元素也要自己寫（見 libs/translator.js 的 #fontSizeStyle）。
+  //   - 焦點不在輸入欄位時，外殼在 <html> 的冒泡階段攔下每一次 Esc（停止冒泡加 preventDefault），
+  //     document 收不到（見 hooks/useTranboxShortcuts.js 的 useEscapeToClose）。
+  // ⚠️ 真書上還沒確認：很長的一章一路翻到最後一頁、重新排版時畫面會不會閃、劃線有沒有跑掉。
+  //   e2e 第 10 組在照程式重寫的仿製排版上只確認得到第一項（一路翻到最後一頁）。
   //   若章節文件裡也有 id="root" 的元素，內文會被整段忽略。
   "https://readnow.kobo.com/": {
     keepSelector: `code, cite, a:has(code)`,

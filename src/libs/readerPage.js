@@ -13,8 +13,20 @@
  *
  * 只在 libs/hostRelayout.js 認得的閱讀器章節（上層來源在名單內、自己是 scrolling="no" 的同源 iframe）
  * 而且章節是多欄分頁時才有結果；一般網頁、一般的 iframe 一律回傳 null，行為和原本一樣。
+ *
+ * 另外提供 isReaderSite：目前的頁面是不是閱讀器自己的網站。
  */
+import { HOST_RELAYOUT_ORIGINS } from "../config/rules";
 import { canRelayoutHost } from "./hostRelayout";
+
+/**
+ * 目前的頁面是不是閱讀器自己的網站（章節 iframe 與嵌入它的外殼同源，都算）。
+ *
+ * @param {Window} [win]
+ * @returns {boolean}
+ */
+export const isReaderSite = (win = window) =>
+  HOST_RELAYOUT_ORIGINS.includes(win.location?.origin);
 
 const toPx = (value) => {
   const px = parseFloat(value);

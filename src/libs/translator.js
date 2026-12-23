@@ -49,6 +49,7 @@ import { tryDetectLang } from "./detect";
 import { trustedTypesHelper } from "./trustedTypes";
 import { setElementHtml } from "./xmlDocument";
 import { createHostRelayout } from "./hostRelayout";
+import { isReaderSite } from "./readerPage";
 import { pickReadAhead } from "./readAhead";
 import { injectJs, INJECTOR } from "../injectors";
 import { injectInternalCss } from "./injector";
@@ -2294,6 +2295,16 @@ export class Translator {
     }
   }
 
+  // 閱讀器（Kobo）的章節有一條「沒寫字級的元素一律 1rem」的樣式（body *:not(…) { font-size: 1rem }），
+  // 書裡的文字則逐個元素寫明大小（內文約 1.17rem，標題可以到 2.33rem）。Cocogo 加進去的元素不寫的話，
+  // 譯文會比原文小一截，標題差最多；譯文裡照抄書本標記的字又是原本的大小，同一段裡大小不一。
+  // 所以在閱讀器的網站上明寫跟外層一樣大（1em），放在使用者自訂的行內樣式前面，他自己寫的字級照樣優先。
+  // 不看 #hostRelayout：無障礙模式的章節可以捲動，沒有版面監看，但一樣是閱讀器在排字。
+  // 其他網頁的譯文本來就跟著外層，不寫：行內樣式會蓋掉自訂譯文樣式（class）裡的字級
+  get #fontSizeStyle() {
+    return isReaderSite() ? "font-size: 1em;" : "";
+  }
+
   // 高亮词汇
   #highlightTextNode(textNode, wordRegex) {
     if (textNode.parentNode?.nodeName.toLowerCase() === "b") {
@@ -2315,7 +2326,7 @@ export class Translator {
         // 奇数索引是匹配到的关键词
         const bTag = document.createElement("b");
         bTag.className = Translator.KISS_CLASS.highlight;
-        bTag.style.cssText = this.#rule.highlightStyle || "";
+        bTag.style.cssText = `${this.#fontSizeStyle}${this.#rule.highlightStyle || ""}`;
         bTag.textContent = fragment;
         this.#skipMoNodes.add(bTag);
         newNodes.push(bTag);
@@ -2716,11 +2727,12 @@ export class Translator {
 
     const message = document.createElement("span");
     message.textContent = errorText;
-    message.style.cssText = `color: ${errorColor};`;
+    // 字級要寫明：浮層掛在網頁的 body 底下，網頁可能替 <span> 另外設字級（Kobo 閱讀器一律改成書的字級）
+    message.style.cssText = `font-size: 1em; color: ${errorColor};`;
 
     // 「按了會怎樣」的說明，放在錯誤文字後面；內容在浮層打開時才填（見 showPanel）
     const hint = document.createElement("span");
-    hint.style.cssText = "display: block; margin-top: 6px;";
+    hint.style.cssText = "display: block; margin-top: 6px; font-size: 1em;";
 
     const copyButton = document.createElement("button");
     copyButton.type = "button";
@@ -2957,8 +2969,11 @@ export class Translator {
       const inner = document.createElement(transTag);
       inner.lang = toLang;
       inner.className = `${Translator.KISS_CLASS.inner} ${this.#textClass[textStyle] || ""}`;
-      if (textExtStyle?.trim()) {
-        inner.style.cssText = textExtStyle; // 附加内联样式
+      const fontSizeStyle = this.#fontSizeStyle;
+      if (fontSizeStyle) wrapper.style.cssText = fontSizeStyle;
+      const innerStyle = `${fontSizeStyle}${textExtStyle || ""}`;
+      if (innerStyle.trim()) {
+        inner.style.cssText = innerStyle; // 附加内联样式
       }
       inner.appendChild(createLoadingSVG());
       // 載入中的點點是 aria-hidden，改用 aria-busy 告訴螢幕閱讀器這段還在載入；
@@ -3743,7 +3758,7 @@ overflow-wrap: anywhere !important;`;
             hasTerms = true;
 
             return pushReplace(
-              `<i class="${Translator.KISS_CLASS.term}" style="${termsStyle}">${termValue || fullMatch}</i>`
+              `<i class="${Translator.KISS_CLASS.term}" style="${this.#fontSizeStyle}${termsStyle}">${termValue || fullMatch}</i>`
             );
           });
         }
@@ -3888,7 +3903,10 @@ overflow-wrap: anywhere !important;`;
 
   // 将翻译后的文本与之前序列化时抽离的 HTML 占位符、标签和术语映射进行合并还原，恢复原网页的富文本格式与 DOM 结构
   #restoreFromTranslation(translatedText, placeholderMap) {
-    if (!placeholderMap.size) {
+    // 閱讀器裡，服務自己加的標籤也要寫明字級（見下面的 3a），所以譯文帶標籤時照樣往下走
+    const sizesOwnTags =
+      Boolean(this.#fontSizeStyle) && /<[a-z]/i.test(translatedText || "");
+    if (!placeholderMap.size && !sizesOwnTags) {
       return translatedText;
     }
 
@@ -3901,11 +3919,15 @@ overflow-wrap: anywhere !important;`;
 
     try {
       // 1. 规范化占位符：将不同翻译源返回的不同占位标签（如 <a1>... </a1> 或 <span i=1>...）统一替换为统一的临时标记格式 `<span data-kiss-restore="序号">`
-      textToParse = textToParse.replace(
-        openRegex,
-        `<${safeTag} ${restoreAttr}="$1">`
-      );
-      textToParse = textToParse.replace(closeRegex, `</${safeTag}>`);
+      // 沒有占位符要換回時不動：「屬性格式」的收尾標籤沒有編號，會把服務自己寫的 </i> 也當成占位符，
+      // 斜體就一路斜到段落結尾
+      if (placeholderMap.size) {
+        textToParse = textToParse.replace(
+          openRegex,
+          `<${safeTag} ${restoreAttr}="$1">`
+        );
+        textToParse = textToParse.replace(closeRegex, `</${safeTag}>`);
+      }
 
       // 2. DOM 静态解析：使用 DOMParser 将规范后的 HTML 字符串解析成一个虚拟 DOM 树，以便精确操作和避免正则嵌套标签还原出错的问题
       const parser = new DOMParser();
@@ -3917,6 +3939,15 @@ overflow-wrap: anywhere !important;`;
       // 3. 查找所有临时标记节点
       const selector = `${safeTag}[${restoreAttr}]`;
       const placeholders = Array.from(doc.querySelectorAll(selector));
+
+      // 3a. 閱讀器：這時譯文裡的標籤都是服務寫的，編號對得上的等一下會換回書裡的標籤。對不上的、服務自己加的
+      // <b>、<i> 會留在譯文裡，沒有行內字級就比旁邊的字小（見 #fontSizeStyle）。要在換回之前寫：
+      // 書裡的標籤沒寫字級，表示它本來就和章節的基本字級一樣大，不能動
+      if (sizesOwnTags) {
+        doc.body.querySelectorAll("*").forEach((node) => {
+          node.style?.setProperty("font-size", "1em");
+        });
+      }
 
       // 4. 自底向上倒序还原：为了保证嵌套标签的父子包含层级不被破坏，必须从最深处的子节点开始依次向外层父节点还原。
       // 这里的 placeholders.reverse() 正是实现了自底向上（倒序）替换 DOM 节点，逻辑非常严密！

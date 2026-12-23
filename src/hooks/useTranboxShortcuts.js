@@ -4,6 +4,7 @@ import { kissLog } from "../libs/log";
 import { subscribeInnerAction } from "../libs/innerChannel";
 import { isTrustedEvent } from "../libs/trustedEvent";
 import { isIframe } from "../libs/iframe";
+import { isReaderSite } from "../libs/readerPage";
 import {
   focusedSelectionElsewhere,
   hasLiveSelection,
@@ -12,14 +13,41 @@ import {
 } from "../libs/tranboxRouting";
 import { useLangMap } from "./I18n";
 import { MSG_OPEN_TRANBOX } from "../config";
+// 只要元素 ID：從 app.js 拿，不經過 config 的總入口
+import { APP_CONSTS } from "../config/app";
+
+// Cocogo 放在網頁上的介面（懸浮球、翻譯框、面板），各是 body 底下的一個 shadow host
+const OWN_HOST_IDS = Object.values(APP_CONSTS);
+
+/**
+ * 這個 Esc 是不是沒有按給網頁的任何東西：
+ * - 網頁上沒有元素有焦點，按鍵的目標就是 body；
+ * - 在閱讀器自己的網站上（外殼與章節 iframe 都算），焦點不在輸入欄位：外殼把每一次 Esc 都攔下來，
+ *   從結果看不出它有沒有用到；章節裡有沒有同樣攔沒有查到，照同一個方式處理。
+ *
+ * @param {EventTarget} target 按鍵的目標
+ * @returns {boolean}
+ */
+const isUnclaimedEscape = (target) =>
+  target === document.body ||
+  target === document.documentElement ||
+  (isReaderSite() && !/^(input|textarea)$/i.test(target?.nodeName));
 
 /**
  * 浮在網頁上的面板開著時，按 Esc 關閉。劃詞翻譯框與頁面內的 Cocogo 面板共用。
  *
- * - 掛在 document 的冒泡階段：框裡的 MUI 下拉選單收到 Esc 會自己關閉並停止冒泡，
- *   這時只關選單、不連面板一起關。
- * - 不呼叫 preventDefault：網頁（例如 Kobo 閱讀器）照樣收得到這個 Esc。
- * - 網頁已經處理掉的 Esc（defaultPrevented）、輸入法選字中按的 Esc（isComposing）不算。
+ * 有的網頁在最外層接走 Esc，document 收不到：Kobo 閱讀器（v1.17.1）在 <html> 的冒泡階段對每一次
+ * Esc 都呼叫 stopPropagation 與 preventDefault，不管有沒有東西要關。所以看按鍵是在哪裡按的：
+ * - 在 Cocogo 自己的介面裡（點懸浮球打開面板，焦點就在球上）：按鍵從介面冒泡出來時就決定。
+ *   框裡的 MUI 下拉選單收到 Esc 會自己關閉並停止冒泡，這時只關選單、不連面板一起關。
+ * - 沒有按給網頁的任何東西（isUnclaimedEscape）：面板在最上層，按鍵往下傳到 <html> 時就決定。
+ * - 在網頁的元素上：等按鍵冒泡到 document。網頁自己用掉的（停止冒泡、defaultPrevented）不算。
+ *
+ * 網頁的對話框常在 window／document 的捕獲階段攔 Esc，三種都輪不到這裡，只關網頁的對話框。
+ *
+ * 另外：
+ * - 不呼叫 preventDefault：網頁照樣收得到這個 Esc。
+ * - 輸入法選字中按的 Esc（isComposing）不算。
  *   Safari 會先送 compositionend 再送 keydown，用來取消注音選字的 Esc 這時 isComposing
  *   已是 false、只剩 keyCode 229 看得出來，所以 229 也跳過（MUI Modal 也這樣判斷）。
  * - 只認使用者真的按下的鍵，網頁偽造的 keydown 關不掉面板。
@@ -31,8 +59,11 @@ export function useEscapeToClose(open, onClose) {
   useEffect(() => {
     if (!open) return undefined;
 
-    const handleKeyDown = (e) => {
+    // 同一個按鍵會經過好幾個監聽的地方，只關一次
+    let handledEvent = null;
+    const closeOnEscape = (e) => {
       if (
+        e === handledEvent ||
         e.key !== "Escape" ||
         e.isComposing ||
         e.keyCode === 229 ||
@@ -41,11 +72,34 @@ export function useEscapeToClose(open, onClose) {
         return;
       }
       if (!isTrustedEvent(e)) return;
+      handledEvent = e;
       onClose();
     };
 
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
+    // 監聽掛在 host 上，不是掛在 shadow root 裡：框裡的元件都處理完、按鍵要離開 Cocogo 時才輪到它。
+    // 懸浮球和面板是不同的 host，而且可能在面板打開之後才出現，所以按下 Esc 時才掛
+    const watchedHosts = new Set();
+    const handleCapture = (e) => {
+      if (e.key !== "Escape") return;
+      const { target } = e;
+      if (OWN_HOST_IDS.includes(target?.id)) {
+        watchedHosts.add(target);
+        target.addEventListener("keydown", closeOnEscape);
+      } else if (isUnclaimedEscape(target)) {
+        closeOnEscape(e);
+      }
+    };
+
+    const root = document.documentElement;
+    root.addEventListener("keydown", handleCapture, true);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      root.removeEventListener("keydown", handleCapture, true);
+      document.removeEventListener("keydown", closeOnEscape);
+      watchedHosts.forEach((host) =>
+        host.removeEventListener("keydown", closeOnEscape)
+      );
+    };
   }, [open, onClose]);
 }
 

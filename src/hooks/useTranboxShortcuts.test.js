@@ -22,6 +22,12 @@ jest.mock("./I18n", () => ({
   useLangMap: () => (key) => key,
 }));
 
+// 目前的頁面是不是閱讀器（Kobo）自己的網站；jsdom 不能換網域，由測試直接指定
+let mockReaderShell = false;
+jest.mock("../libs/readerPage", () => ({
+  isReaderSite: () => mockReaderShell,
+}));
+
 // jsdom 無法把事件設成 isTrusted，帶 mockTrusted 標記的事件視為使用者真實操作
 jest.mock("../libs/trustedEvent", () => {
   const actual = jest.requireActual("../libs/trustedEvent");
@@ -290,5 +296,155 @@ describe("useTranboxShortcuts Esc", () => {
     pressEscape();
 
     expect(setShowBox).not.toHaveBeenCalled();
+  });
+
+  // Kobo 閱讀器（v1.17.1）的外殼：<html> 的冒泡監聽對每一次 Esc 都停止冒泡、preventDefault，
+  // 只放過輸入欄位。document 收不到這個 Esc，面板以前就關不掉
+  describe("on a page that swallows every Esc", () => {
+    let stopSwallowing;
+
+    beforeEach(() => {
+      mockReaderShell = false;
+      const swallow = (e) => {
+        if (e.key !== "Escape") return;
+        if (/^(input|textarea)$/i.test(e.target.nodeName)) return;
+        e.stopPropagation();
+        e.preventDefault();
+      };
+      document.documentElement.addEventListener("keydown", swallow);
+      stopSwallowing = () =>
+        document.documentElement.removeEventListener("keydown", swallow);
+    });
+
+    afterEach(() => stopSwallowing());
+
+    // Cocogo 自己的介面：body 底下的 shadow host，裡面有一個可以有焦點的按鈕
+    const addOwnHost = (id) => {
+      const host = document.createElement("div");
+      host.id = id;
+      document.body.appendChild(host);
+      const button = document.createElement("button");
+      host.attachShadow({ mode: "open" }).appendChild(button);
+      return { host, button };
+    };
+    const addPageElement = (tagName) => {
+      const element = document.createElement(tagName);
+      document.body.appendChild(element);
+      return element;
+    };
+
+    test.each([["cocogo-fab"], ["cocogo-popup"], ["cocogo-box"]])(
+      "an Esc pressed inside Cocogo's own %s closes the box once",
+      (id) => {
+        const { setShowBox, view } = renderOpenBox();
+        const { button } = addOwnHost(id);
+
+        const event = pressEscape({ target: button });
+
+        expect(setShowBox).toHaveBeenCalledTimes(1);
+        expect(setShowBox).toHaveBeenCalledWith(false);
+        // 網頁照樣收到了（這裡的 preventDefault 是網頁叫的）
+        expect(event.defaultPrevented).toBe(true);
+        view.unmount();
+      }
+    );
+
+    test("an Esc pressed while nothing on the page has the focus closes the box", () => {
+      const { setShowBox, view } = renderOpenBox();
+
+      pressEscape({ target: document.body });
+
+      expect(setShowBox).toHaveBeenCalledTimes(1);
+      view.unmount();
+    });
+
+    test("an Esc pressed on a page control the page uses leaves the box open", () => {
+      const { setShowBox, view } = renderOpenBox();
+
+      pressEscape({ target: addPageElement("button") });
+
+      expect(setShowBox).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    // 點過閱讀區之後，焦點在閱讀器的容器上；用快速鍵打開面板時焦點不會移動
+    test("on a reader's own site, an Esc pressed outside its text fields closes the box", () => {
+      mockReaderShell = true;
+      const { setShowBox, view } = renderOpenBox();
+
+      pressEscape({ target: addPageElement("div") });
+
+      expect(setShowBox).toHaveBeenCalledTimes(1);
+      view.unmount();
+    });
+
+    test("on a reader's own site, an Esc its text field uses leaves the box open", () => {
+      mockReaderShell = true;
+      const { setShowBox, view } = renderOpenBox();
+      const field = addPageElement("input");
+      field.addEventListener("keydown", (e) => e.preventDefault());
+
+      pressEscape({ target: field });
+
+      expect(setShowBox).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("an Esc a menu inside Cocogo uses only closes the menu; the next one closes the box", () => {
+      const { setShowBox, view } = renderOpenBox();
+      const { button } = addOwnHost("cocogo-popup");
+      const closeMenu = (e) => e.stopPropagation();
+      button.addEventListener("keydown", closeMenu);
+
+      pressEscape({ target: button });
+      expect(setShowBox).not.toHaveBeenCalled();
+
+      button.removeEventListener("keydown", closeMenu);
+      pressEscape({ target: button });
+      expect(setShowBox).toHaveBeenCalledTimes(1);
+      view.unmount();
+    });
+
+    // 網頁開著對話框時，在 document 的捕獲階段就把 Esc 拿走（Kobo 的對話框也是這樣）
+    test.each([
+      ["inside Cocogo's own UI", () => addOwnHost("cocogo-fab").button],
+      ["while nothing has the focus", () => document.body],
+    ])("a page dialog takes an Esc pressed %s first", (_, getTarget) => {
+      const { setShowBox, view } = renderOpenBox();
+      const takeEscape = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      document.addEventListener("keydown", takeEscape, true);
+
+      pressEscape({ target: getTarget() });
+      document.removeEventListener("keydown", takeEscape, true);
+
+      expect(setShowBox).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("a page-forged Esc inside Cocogo's own UI does nothing", () => {
+      const { setShowBox, view } = renderOpenBox();
+
+      pressEscape({ trusted: false, target: addOwnHost("cocogo-fab").button });
+
+      expect(setShowBox).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("Cocogo's own UI is no longer watched after the box closed", () => {
+      const { setShowBox, view } = renderOpenBox();
+      const { host, button } = addOwnHost("cocogo-fab");
+      const removed = jest.spyOn(host, "removeEventListener");
+      pressEscape({ target: button });
+      expect(setShowBox).toHaveBeenCalledTimes(1);
+
+      view.unmount();
+      pressEscape({ target: button });
+
+      expect(setShowBox).toHaveBeenCalledTimes(1);
+      expect(removed).toHaveBeenCalledWith("keydown", expect.any(Function));
+    });
   });
 });

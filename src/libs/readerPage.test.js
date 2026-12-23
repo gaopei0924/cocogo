@@ -5,9 +5,24 @@
  * jsdom 沒有排版，用假的章節 window 測：頁寬 600（column-width 560 + column-gap 40），
  * body 左右各留 20（照閱讀器的多欄樣式，與 hostRelayout.test.js 相同）。
  */
-import { getReaderPageBounds } from "./readerPage";
+import { getReaderPageBounds, isReaderSite } from "./readerPage";
 
 const KOBO = "https://readnow.kobo.com";
+
+describe("isReaderSite", () => {
+  test.each([
+    ["Kobo 閱讀器", KOBO, true],
+    ["Kobo 商店", "https://www.kobo.com", false],
+    ["網域長得像的別的網站", "https://readnow.kobo.com.example.com", false],
+    ["沒有加密的連線", "http://readnow.kobo.com", false],
+  ])("%s", (_, origin, expected) => {
+    expect(isReaderSite({ location: { origin } })).toBe(expected);
+  });
+
+  test("沒有指定視窗時看目前的頁面", () => {
+    expect(isReaderSite()).toBe(false);
+  });
+});
 
 const fakeChapterWindow = ({
   parentOrigin = KOBO,
