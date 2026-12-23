@@ -252,6 +252,12 @@ describe("which part of the address a pattern is matched against", () => {
     "http://192.168.1.1:8080/a",
     "http://example.com:8080/a",
     "http://dev.example.com:8080/a",
+    "http://nas/photos",
+    "http://nas:8080/photos",
+    // 結尾多一個點是同一個網站
+    "https://www.example.com./a",
+    "http://example.com.:8080/a",
+    "http://nas./photos",
     "file:///C:/docs/article.txt",
   ])("%s is covered by every site option the panel offers", async (href) => {
     const options = getDomainOptions(href);
@@ -260,6 +266,51 @@ describe("which part of the address a pattern is matched against", () => {
       await expect(matched(href, [{ pattern }])).resolves.toBe(pattern);
     }
   });
+
+  // 面板給的每一個選項也都不能包含名字裡只是含有同一串字的網站：選了「一律翻譯」，那些網站會跟著送出去
+  test.each([
+    [
+      "https://example.com/a",
+      ["https://myexample.com/", "https://example.com.tw/"],
+    ],
+    [
+      "https://www.example.com/a",
+      ["https://www.example.com.tw/", "https://www.myexample.com/"],
+    ],
+    ["http://localhost:3000/a", ["http://mylocalhost:3000/"]],
+    // 結尾看不出有沒有寫完的，後面再接別的結尾一樣是別的網站
+    [
+      "https://notebooklm.google/",
+      [
+        "https://notebooklm.google.com/",
+        "https://www.notebooklm.google.example/",
+      ],
+    ],
+    [
+      "http://192.168.1.1:8080/a",
+      ["http://192.168.1.10:8080/", "http://192.168.1.1.example:8080/"],
+    ],
+    // 內網的主機名稱常常只有一個字
+    [
+      "http://nas/photos",
+      ["https://www.nasa.gov/", "https://example.com/nas", "http://nas2/"],
+    ],
+    [
+      "http://nas:8080/photos",
+      ["https://www.nasa.gov/", "https://example.com/nas", "http://nas2:8080/"],
+    ],
+  ])(
+    "no site option offered for %s covers sites that only look similar",
+    async (href, others) => {
+      for (const pattern of getDomainOptions(href)) {
+        for (const other of others) {
+          await expect(matched(other, [{ pattern }])).resolves.toBe(
+            GLOBLA_RULE.pattern
+          );
+        }
+      }
+    }
+  );
 
   test("a bare domain is offered once: it already covers its subdomains", async () => {
     expect(getDomainOptions("https://example.com/a")).toEqual(["example.com"]);
@@ -280,11 +331,34 @@ describe("which part of the address a pattern is matched against", () => {
       "https://news.example.com.tw/a",
       ["news.example.com.tw", "*.example.com.tw"],
     ],
+    ["https://foo.mil.tw/a", ["foo.mil.tw"]],
+    // 不是每個國家都這樣分的
+    ["https://foo.club.tw/a", ["foo.club.tw"]],
+    ["https://foo.gr.jp/a", ["foo.gr.jp"]],
+    ["https://foo.me.uk/a", ["foo.me.uk"]],
+    ["https://www.foo.me.uk/a", ["www.foo.me.uk", "*.foo.me.uk"]],
     // 結尾像，其實是一般網站
     ["https://foo.com.example/a", ["foo.com.example", "*.com.example"]],
     ["https://foo.telecom.tw/a", ["foo.telecom.tw", "*.telecom.tw"]],
+    ["https://foo.club.fr/a", ["foo.club.fr", "*.club.fr"]],
   ])("%s never offers a whole country suffix", (href, options) => {
     expect(getDomainOptions(href)).toEqual(options);
+  });
+
+  test("localhost is offered by name, a one-word intranet host by its address", () => {
+    expect(getDomainOptions("http://localhost/a")).toEqual(["localhost"]);
+    expect(getDomainOptions("http://nas/a")).toEqual(["http://nas/"]);
+    expect(getDomainOptions("https://nas/a")).toEqual(["https://nas/"]);
+    expect(getDomainOptions("http://nas:8080/a")).toEqual([
+      "nas:8080",
+      "nas:*",
+    ]);
+  });
+
+  test("a trailing dot in the address is not part of the site", () => {
+    expect(getDomainOptions("https://www.example.com./a")).toEqual(
+      getDomainOptions("https://www.example.com/a")
+    );
   });
 
   // 2.2.2 以前寫的規則：沒有斜線，但用 * 跨到路徑或查詢字串，升級後要照舊比對整串網址
@@ -348,6 +422,62 @@ describe("which part of the address a pattern is matched against", () => {
     await expect(
       matched("https://www.google.com/search?q=twitter.com", [{ pattern }])
     ).resolves.toBe(GLOBLA_RULE.pattern);
+  });
+
+  // 網域要一段一段比：在 x.com 打開「一律翻譯這個網站」，不能連 dropbox.com 都自動翻譯
+  test.each([
+    // 前面多了字
+    ["https://www.dropbox.com/home", "x.com"],
+    ["https://netflix.com/browse", "x.com"],
+    ["https://myexample.com/a", "example.com"],
+    ["https://my-example.com/a", "example.com"],
+    ["https://blog.myexample.com/a", "example.com"],
+    ["https://blog.myexample.com/a", "*.example.com"],
+    ["http://myexample.com:8080/a", "example.com:*"],
+    ["http://mylocalhost:3000/a", "localhost:3000"],
+    ["http://mynas:8080/a", "nas:8080"],
+    ["http://11.1.1.1/a", "1.1.1.1"],
+    // 後面多了字
+    ["https://www.example.com.tw/a", "example.com"],
+    ["https://www.example.com.tw/a", "*.example.com"],
+    ["https://www.example.com.proxy.example/a", "www.example.com"],
+    ["https://example.com/a", "example.co"],
+    ["https://example.community/a", "example.com"],
+    // 只寫了前半段的分不出是不是寫完了，一律當成寫完了
+    ["https://read.amazon.com/a", "read.amazon"],
+    ["http://192.168.1.20/a", "192.168"],
+    ["https://www.example.co.jp/a", "example.co"],
+    ["https://www.example.org.tw/a", "example.org"],
+    ["http://192.168.1.10/a", "192.168.1.1"],
+    ["http://192.168.1.1:8080/a", "192.168.1.1:80"],
+    ["https://localhost.example/a", "localhost"],
+  ])(
+    "%s does not match %s: the names only have some letters in common",
+    async (href, pattern) => {
+      await expect(matched(href, [{ pattern }])).resolves.toBe(
+        GLOBLA_RULE.pattern
+      );
+    }
+  );
+
+  test.each([
+    ["https://x.com/home", "x.com"],
+    ["https://mobile.x.com/home", "x.com"],
+    ["https://a.b.example.com/a", "*.example.com"],
+    ["https://www.example.com.tw/a", "example.com.tw"],
+    // 沒寫連接埠，就是每個連接埠都算
+    ["http://app.example.com:8080/a", "example.com"],
+    ["http://app.example.com:8080/a", "example.com:*"],
+    ["http://app.localhost:3000/a", "localhost"],
+    ["http://[::1]:8080/a", "[::1]"],
+    // 結尾多一個點是同一個網站
+    ["https://www.example.com./a", "example.com"],
+    ["http://www.example.com.:8080/a", "*.example.com:8080"],
+    // 整個內網、各國的 Amazon，寫成這樣才管得到
+    ["http://192.168.1.20:8080/a", "*://192.168.*"],
+    ["https://read.amazon.co.jp/a", "read.amazon.com, read.amazon.co.jp"],
+  ])("%s still matches %s", async (href, pattern) => {
+    await expect(matched(href, [{ pattern }])).resolves.toBe(pattern);
   });
 });
 
@@ -861,6 +991,94 @@ describe("saveRule from the Popup", () => {
       expect(stored).toEqual([{ ...book, transOnly: "*" }, GLOBAL]);
     });
 
+    // 比較小的範圍不管怎麼寫，都留在前面；不然它自己的設定就被新的這一條蓋掉了
+    test.each([
+      ["github.com*issues", "https://github.com/foo", "github.com"],
+      ["https://gist.github.com/", "https://github.com/foo", "github.com"],
+      ["*://*.gist.github.com/*", "https://github.com/foo", "github.com"],
+      [
+        "www.youtube.com/live_chat",
+        "https://www.youtube.com/watch?v=1",
+        "www.youtube.com",
+      ],
+      ["localhost:3000", "http://localhost:8080/a", "localhost"],
+      ["localhost:*", "http://localhost/a", "localhost"],
+      ["localhost:3000/docs", "http://localhost:8080/a", "localhost"],
+      ["192.168.1.1:8080", "http://192.168.1.1/a", "192.168.1.1"],
+      // 開頭是 *、://，或在 ?、# 的地方才接下去的
+      ["*github.com/*/issues*", "https://github.com/foo", "github.com"],
+      ["://github.com/foo", "https://github.com/bar", "github.com"],
+      ["http*github.com/foo", "https://github.com/bar", "github.com"],
+      ["*readnow.kobo.com*", "https://www.kobo.com/tw", "*.kobo.com"],
+      ["*www.dropbox.com*", "https://paper.dropbox.com/a", "*.dropbox.com"],
+      ["x.kobo.com*", "https://readnow.kobo.com/a", "*.kobo.com"],
+      ["github.com?tab=issues", "https://github.com/foo", "github.com"],
+      ["gist.github.com#top", "https://github.com/foo", "github.com"],
+      // 內網只有一個字的主機，選項是 http://nas/
+      ["nas/photos", "http://nas/a", "http://nas/"],
+      ["*://nas/photos*", "http://nas/a", "http://nas/"],
+      // 本機檔案照舊比對整串網址：article.txt 的規則連 my-article.txt 都會套用到
+      ["my-article.txt", "file:///books/article.txt", "article.txt"],
+      ["/books/article.txt", "file:///docs/article.txt", "article.txt"],
+    ])(
+      "a smaller range written as %s stays in front",
+      async (narrow, href, pattern) => {
+        const own = { ...DEFAULT_RULE, pattern: narrow, terms: "alpha,beta" };
+        getRulesWithDefault.mockResolvedValue([own]);
+
+        await saveRule({ href, pattern, values: { transOnly: "true" } });
+
+        const [saved] = setRules.mock.calls[0];
+        expect(saved.map((rule) => rule.pattern)).toEqual([narrow, pattern]);
+        expect(saved[0]).toEqual(own);
+      }
+    );
+
+    // 開頭是 * 的規則沒有認出來是比較小的範圍時，內容會整份複製給 github.com：整個網站都跟著自動翻譯
+    test("a rule for some pages of the site does not spread its automatic translation", async () => {
+      const issues = personal({
+        pattern: "*github.com/*/issues*",
+        transOpen: "true",
+        terms: "issue,議題",
+      });
+      stored = [issues, GLOBAL];
+
+      await saveRule({
+        href: "https://github.com/a/b/issues/1",
+        pattern: "github.com",
+        values: { transOnly: "true" },
+      });
+
+      const opens = async (href) => (await matchRule(href, SETTING)).transOpen;
+      expect(await opens("https://github.com/a/b/issues/2")).toBe("true");
+      expect(await opens("https://github.com/settings/profile")).toBe("false");
+    });
+
+    // 一樣大或更大的範圍不管怎麼寫，都排在新的這一條後面，剛存的才會生效；它自己一個字都不改
+    test.each([
+      ["*github.com*", "https://github.com/foo", "github.com"],
+      ["read.amazon.*", "https://read.amazon.com/a", "read.amazon.com"],
+      // *.com 不能當成 x.com 這個網站
+      ["*://*.com/*", "https://x.com/home", "x.com"],
+      ["*://nas/*", "http://nas/a", "http://nas/"],
+      ["nas", "http://nas/a", "http://nas/"],
+    ])(
+      "a range as large as the new one, or larger, written as %s goes behind it",
+      async (written, href, pattern) => {
+        const large = personal({ pattern: written, terms: "alpha,beta" });
+        stored = [large, GLOBAL];
+
+        await saveRule({ href, pattern, values: { transOnly: "true" } });
+
+        expect(patterns()).toEqual([pattern, written, "*"]);
+        expect(stored[0]).toMatchObject({
+          transOnly: "true",
+          terms: "alpha,beta",
+        });
+        expect(stored[1]).toBe(large);
+      }
+    );
+
     test("goes before an even broader rule and keeps that rule's other settings", async () => {
       const book = personal(BOOK_RULE);
       const broadest = personal({ pattern: "kobo.com", terms: "Kobo=樂天" });
@@ -1180,6 +1398,56 @@ describe("saveRule from the Popup", () => {
       expect((await getSiteRuleState(READER)).transOpen).toBe(false);
     });
 
+    // 以前 x.com 那條規則連 dropbox.com 都管：在 dropbox.com 看到的是「已經打開」，按下去改的也是 x.com 那一條
+    test("a rule for another site whose name only ends the same way is left alone", async () => {
+      const other = { ...DEFAULT_RULE, pattern: "x.com", transOpen: "true" };
+      const href = "https://www.dropbox.com/home";
+      getRulesWithDefault.mockResolvedValue([other]);
+      await expect(getSiteRuleState(href)).resolves.toEqual({
+        transOpen: false,
+        pattern: "",
+        autoPatterns: [],
+      });
+
+      await saveRule({
+        href,
+        pattern: "www.dropbox.com",
+        values: { transOpen: "true" },
+        inPlace: true,
+      });
+      const [saved] = setRules.mock.calls[0];
+      expect(saved).toHaveLength(2);
+      expect(saved).toContainEqual(other);
+      expect(saved.find((rule) => rule.pattern === "www.dropbox.com")).toEqual({
+        ...DEFAULT_RULE,
+        pattern: "www.dropbox.com",
+        transOpen: "true",
+      });
+    });
+
+    // 「有沒有被前面那一條蓋住」也要一段一段比：前面那一條裡的 x.com 沒有蓋住 *.dropbox.com
+    test("a rule for several sites is not mistaken for one that hides the rule behind it", async () => {
+      const several = {
+        ...DEFAULT_RULE,
+        pattern: "x.com, home.dropbox.com",
+        terms: "alpha,beta",
+      };
+      const whole = { ...DEFAULT_RULE, pattern: "*.dropbox.com", terms: "c,d" };
+      getRulesWithDefault.mockResolvedValue([several, whole]);
+
+      await saveRule({
+        href: "https://home.dropbox.com/a",
+        pattern: "*.dropbox.com",
+        values: { transOpen: "true" },
+        inPlace: true,
+      });
+
+      expect(setRules.mock.calls[0][0]).toEqual([
+        { ...several, transOpen: "true" },
+        whole,
+      ]);
+    });
+
     test("off with no personal rule and nothing to override stores nothing", async () => {
       const syncRules = jest.fn();
 
@@ -1316,6 +1584,23 @@ describe("saveRule from the Popup", () => {
         expect(stored).toEqual([GLOBAL]);
       });
 
+      // 2.3.x 的面板還存過兩種現在不給的寫法：http://nas/ 存成 nas（比對整串網址，連 nasa.gov 都算），
+      // foo.com.tw 可以選 *.com.tw。留下來的話，「隱藏原文」會跟著套用到那些網站
+      test.each([
+        ["nas", "http://nas/photos", "http://nas/"],
+        ["nas", "http://nas:8080/photos", "nas:8080"],
+        ["*.com.tw", "https://foo.com.tw/a", "foo.com.tw"],
+      ])(
+        "off also removes %s on %s, a rule only an older panel could save",
+        async (older, href, option) => {
+          stored = [personal({ pattern: older, ...ON }), GLOBAL];
+
+          await save({ transOpen: "false" }, href, option);
+
+          expect(stored).toEqual([GLOBAL]);
+        }
+      );
+
       test("changing one of them keeps the rest of the rule", async () => {
         await save(ON);
 
@@ -1354,6 +1639,20 @@ describe("saveRule from the Popup", () => {
         const result = await save({ transOpen: "false" });
 
         expect(result.removed).toBe(false);
+        expect(stored).toEqual([{ ...written, transOpen: "*" }, GLOBAL]);
+      });
+
+      // *.com 是全部的 .com 網站，面板從來寫不出來
+      test("off does not take back hide original from a rule the user wrote for every .com", async () => {
+        const written = personal({ pattern: "*.com", ...ON });
+        stored = [written, GLOBAL];
+
+        await save(
+          { transOpen: "false" },
+          "https://example.com/a",
+          "example.com"
+        );
+
         expect(stored).toEqual([{ ...written, transOpen: "*" }, GLOBAL]);
       });
 

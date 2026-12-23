@@ -18,6 +18,20 @@ export const isIPAddress = (hostname) => {
 };
 
 /**
+ * 拿掉網址裡的帳號密碼。分頁的網址（tab.url）會帶著它，網頁自己的 location.href 沒有：
+ * 不拿掉的話，在 http://admin:pw@nas/ 打開工具列面板，會認不出這個網站存過的 http://nas/
+ * @param {string} href - 完整 URL；不是字串時原樣回傳
+ * @returns {string}
+ * @example
+ * "http://admin:pw@nas/photos" -> "http://nas/photos"
+ * "https://example.com/@user" -> "https://example.com/@user"
+ */
+export const withoutLogin = (href) =>
+  typeof href === "string"
+    ? href.replace(/^(https?:\/\/)[^/?#]*@/i, "$1")
+    : href;
+
+/**
  * 中間截斷字串，保留頭尾
  * @param {string} str - 原始字串
  * @param {number} [maxLen=45] - 最大長度
@@ -81,9 +95,10 @@ const getFileOptions = (href) => {
   return options;
 };
 
-// 國家網域底下再分一層的結尾（com.tw、co.jp、org.uk…）：不屬於哪一個網站
+// 國家網域底下再分一層的結尾（com.tw、co.jp、org.uk…）：不屬於哪一個網站。
+// club.tw、gr.jp、me.uk 這幾種不是每個國家都這樣分，別的國家可能是一般的網站
 const SHARED_SUFFIX =
-  /^(ac|co|com|edu|go|gob|gov|idv|ne|net|or|org)\.[a-z]{2}$/;
+  /^(?:(?:ac|co|com|edu|go|gob|gov|idv|mil|ne|net|or|org)\.[a-z]{2}|(?:club|ebiz|game)\.tw|(?:ad|ed|gr|lg)\.jp|(?:ltd|me|plc|sch)\.uk)$/;
 
 /**
  * 從 hostname 生成通配符選項
@@ -94,8 +109,8 @@ const SHARED_SUFFIX =
  * "example.com" -> ["example.com"]
  * "example.com.tw" -> ["example.com.tw"]
  * "foo.example.com" -> ["foo.example.com", "*.example.com"]
- * "foo.bar.example.com" -> ["foo.bar.example.com", "*.bar.example.com", "*.*.example.com"]
- * "a.b.c.example.com" -> ["a.b.c.example.com", "*.b.c.example.com", "*.*.c.example.com", "*.*.*.example.com"]
+ * "foo.bar.example.com" -> ["foo.bar.example.com", "*.bar.example.com"]
+ * "a.b.c.example.com" -> ["a.b.c.example.com", "*.b.c.example.com", "*.*.c.example.com"]
  * "192.168.1.1" -> ["192.168.1.1"]
  */
 const getWildcardOptions = (hostname) => {
@@ -116,14 +131,14 @@ const getWildcardOptions = (hostname) => {
   }
 
   // 逐層往上替換成 *
-  // foo.bar.example.com -> [foo.bar.example.com, *.bar.example.com, *.*.example.com]
+  // a.b.c.example.com -> [a.b.c.example.com, *.b.c.example.com, *.*.c.example.com]
   const options = [hostname];
   const mainDomain = parts.slice(-2).join(".");
 
   for (let i = 1; i <= parts.length - 2; i++) {
     const wildcards = "*.".repeat(i);
     const remainingParts = parts.slice(i).join(".");
-    // 避免重複：*.example.com 與 *.*.example.com 不同
+    // 只剩主網域的（*.*.example.com）不列，除非上一層就是主網域（foo.example.com 的 *.example.com）
     if (remainingParts !== mainDomain || i === 1) {
       options.push(`${wildcards}${remainingParts}`);
     }
@@ -140,8 +155,10 @@ const getWildcardOptions = (hostname) => {
  * "https://example.com/page" -> ["example.com"]
  * "http://localhost:3000/" -> ["localhost:3000", "localhost:*", "localhost"]
  * "http://192.168.1.1:8080/" -> ["192.168.1.1:8080", "192.168.1.1:*", "192.168.1.1"]
- * "https://foo.bar.example.com/" -> ["foo.bar.example.com", "*.bar.example.com", "*.*.example.com"]
+ * "https://foo.bar.example.com/" -> ["foo.bar.example.com", "*.bar.example.com"]
  * "http://dev.example.com:8080/" -> ["dev.example.com:8080", "dev.example.com:*", "dev.example.com", "*.example.com"]
+ * "http://nas/photos" -> ["http://nas/"]
+ * "http://nas:8080/photos" -> ["nas:8080", "nas:*"]
  * "file:///C:/docs/article.txt" -> ["/C:/docs/article.txt", "/C:/docs/*", "*.txt", "article.txt"]
  * "chrome-extension://xxx/" -> []
  */
@@ -160,13 +177,24 @@ export const getDomainOptions = (href) => {
     }
 
     const url = new URL(href);
-    const { hostname, port, protocol } = url;
+    const { port, protocol, origin } = url;
+    // 結尾多一個點的（https://example.com./）是同一個網站
+    const hostname = url.hostname.replace(/\.$/, "");
     const defaultPort = protocol === "https:" ? "443" : "80";
+    const hasPort = Boolean(port) && port !== defaultPort;
+
+    // 內網的主機名稱可以只有一個字（http://nas/）。只存 nas 的話看不出是網域，會比對整串網址
+    // （見 libs/rules.js 的 HOST_ONLY_PATTERN_RE），連 nasa.gov 都算進去
+    if (/^[^.:]+$/.test(hostname) && hostname !== "localhost") {
+      return hasPort
+        ? [`${hostname}:${port}`, `${hostname}:*`]
+        : [`${origin}/`];
+    }
 
     const wildcardOptions = getWildcardOptions(hostname);
 
     // 非預設 port 時，加入 port 相關選項
-    if (port && port !== defaultPort) {
+    if (hasPort) {
       const host = wildcardOptions[0];
       return [
         `${host}:${port}`,

@@ -7,6 +7,7 @@
  */
 import { browser } from "./browser";
 import {
+  getCurTab,
   normalizeBgError,
   toBgMessageError,
   sendBgMsg,
@@ -28,6 +29,32 @@ const ARGS = { x: 1 };
 
 beforeEach(() => {
   browser.tabs.query.mockResolvedValue([{ id: 7 }]);
+});
+
+// 規則和黑名單會拿整串網址比：網頁自己看到的網址沒有帳號密碼，工具列面板看到的要一樣
+describe("getCurTab", () => {
+  test.each([
+    ["http://admin:pw@nas/photos", "http://nas/photos"],
+    ["https://user@www.example.com:8443/a", "https://www.example.com:8443/a"],
+    // 後面的 @ 是網址的一部分
+    ["https://example.com/@user", "https://example.com/@user"],
+    ["https://example.com?mail=a@b.c", "https://example.com?mail=a@b.c"],
+    ["file:///books/a@b/c.html", "file:///books/a@b/c.html"],
+  ])("%s 的網址是 %s", async (url, expected) => {
+    browser.tabs.query.mockResolvedValue([{ id: 7, url, title: "t" }]);
+
+    await expect(getCurTab()).resolves.toEqual({
+      id: 7,
+      url: expected,
+      title: "t",
+    });
+  });
+
+  test("沒有分頁、讀不到網址時照舊", async () => {
+    browser.tabs.query.mockResolvedValueOnce([]);
+    await expect(getCurTab()).resolves.toBeUndefined();
+    await expect(getCurTab()).resolves.toEqual({ id: 7 });
+  });
 });
 
 describe("sendTopFrameMsg", () => {

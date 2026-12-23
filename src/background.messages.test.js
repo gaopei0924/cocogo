@@ -208,6 +208,17 @@ describe("saving a site rule for the in-page panel", () => {
     );
   });
 
+  // 分頁的網址會帶著帳號密碼，網頁自己的 location.href 沒有
+  test("leaves the login out of the tab url", async () => {
+    await dispatch(
+      MSG_SAVE_RULE,
+      { pattern: "http://nas/", values: { transOpen: "true" }, inPlace: true },
+      { tab: { id: 3, url: "http://admin:pw@nas/photos" } }
+    );
+
+    expect(saveRule.mock.calls[0][0].href).toBe("http://nas/photos");
+  });
+
   test.each([
     ["another site", "evil.example"],
     ["every site", "*"],

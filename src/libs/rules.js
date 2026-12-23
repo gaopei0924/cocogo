@@ -143,17 +143,18 @@ function mergeSelectors(defaultStr, userStr) {
 // 開頭的 *. 後面至少要有兩段網域，* 也不能夾在字中間：*.pdf、github.com*issues 這種舊規則是要比對
 // 路徑或查詢字串，照 2.2.2 的做法比對整串網址，升級後才不會突然失效。
 // 沒有點、也沒有連接埠的單字（watch、issues、epub）也照 2.2.2 比對整串網址：看不出是網域還是路徑裡的字，
-// 以前寫這種規則多半是要比對路徑。代價是內網主機名（例如 http://nas/ 存的 nas）也比對整串網址，和 2.2.2 一樣；
-// localhost 一定是主機，仍只比對網域
+// 以前寫這種規則多半是要比對路徑。代價是只寫 nas 的規則（內網的 http://nas/）也比對整串網址，和 2.2.2 一樣；
+// 面板存的是 http://nas/（見 libs/url.js getDomainOptions）。localhost 一定是主機，仍只比對網域
 const HOST_ONLY_PATTERN_RE =
   /^(?:(?:(?:\*\.)+[a-z0-9_-]+(?:\.[a-z0-9_-]+)+|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+|\[[0-9a-f:.]+\])(?::(?:\d+|\*))?|[a-z0-9_-]+:(?:\d+|\*)|localhost)$/i;
 
-// http(s) 網址的主機名稱（含連接埠）；其他網址（file:// 等）或解析不了時是 null
+// http(s) 網址的主機名稱（含連接埠）；其他網址（file:// 等）或解析不了時是 null。
+// 結尾多一個點的（https://example.com./）是同一個網站，把點拿掉再比
 const httpHostOf = (href) => {
   try {
     const url = new URL(href);
     return url.protocol === "http:" || url.protocol === "https:"
-      ? url.host
+      ? url.host.replace(/\.(?=:|$)/, "")
       : null;
   } catch {
     return null;
@@ -161,12 +162,30 @@ const httpHostOf = (href) => {
 };
 
 /**
+ * 只寫網域的樣式管不管這個主機：網域要一段一段比，只有它自己和它的子網域才算。
+ * 以前只看有沒有含有同一串字：在 x.com 打開「一律翻譯這個網站」，dropbox.com、netflix.com 也會
+ * 自動翻譯；example.com 的規則也管到 myexample.com 和 example.com.tw。沒選的網站就這樣整頁送了出去。
+ * 沒寫連接埠，就是每個連接埠都算。網域一律當成寫完整了：只寫前半段的 read.amazon 不會管到
+ * read.amazon.com。替它開例外的話，在 notebooklm.google 打開開關，notebooklm.google.com 也會自動翻譯。
+ * @param {string} host 主機名稱，可以帶連接埠
+ * @param {string} pattern 符合 HOST_ONLY_PATTERN_RE 的樣式
+ * @returns {boolean}
+ */
+const isHostCovered = (host, pattern) => {
+  const hasPort = /:(?:\d+|\*)$/.test(pattern);
+  // 前後補上界線，isMatch 的子字串比對就不會從一段的中間開始或結束
+  const target = `.${hasPort ? host : host.replace(/:\d+$/, "")}/`;
+  return isMatch(target, `.${pattern}/`);
+};
+
+/**
  * 在给定的规则列表中，依据当前的 URL 匹配适合的规则
  *
- * 只寫網域的樣式（「一律翻譯這個網站」存的就是這種）只比對 http(s) 網址的主機名稱：
- * isMatch 是子字串比對，以前拿整串網址比，搜尋結果頁（?q=readnow.kobo.com）或別的網站的
+ * 只寫網域的樣式（「一律翻譯這個網站」存的就是這種）只比對 http(s) 網址的主機名稱，而且一段一段比
+ * （見 isHostCovered）。以前拿整串網址比，搜尋結果頁（?q=readnow.kobo.com）或別的網站的
  * /readnow.kobo.com 這種網址也會套用這條規則、自動把那一頁的內容送去翻譯。
- * 寫了路徑或查詢的樣式、看不出是網域的樣式（見 HOST_ONLY_PATTERN_RE）、http(s) 以外的網址照舊比對整串網址。
+ * 寫了路徑或查詢的樣式、看不出是網域的樣式（見 HOST_ONLY_PATTERN_RE）、http(s) 以外的網址照舊比對整串網址，
+ * 含有同一串字就算（見 isMatch）。
  * @param {Array<Object>} rules 待遍历的规则数组
  * @param {string} href 当前页面的完整 URL (如 location.href)
  * @returns {Object|undefined} 匹配到的首条规则，未匹配返回 undefined
@@ -178,9 +197,9 @@ const appliesTo = (href) => {
   const host = httpHostOf(href);
   const matches = (piece) => {
     const pattern = piece.trim();
-    const target =
-      host !== null && HOST_ONLY_PATTERN_RE.test(pattern) ? host : href;
-    return isMatch(target, pattern);
+    return host !== null && HOST_ONLY_PATTERN_RE.test(pattern)
+      ? isHostCovered(host, pattern)
+      : isMatch(href, pattern);
   };
   return (r) =>
     r.pattern !== GLOBAL_KEY &&
@@ -608,19 +627,44 @@ export const pickSiteRuleValues = (values) => {
 const hasPattern = (rule, pattern) =>
   typeof rule?.pattern === "string" && rule.pattern.trim() === pattern;
 
-// wide 涵不涵蓋 pattern 這個範圍：把 pattern 的萬用字元換成一個普通的字，再照比對網址的方式比
-const covers = (wide, pattern) => isMatch(pattern.replace(/\*/g, "x"), wide);
+// 樣式寫的是哪個主機：https:// 和路徑拿掉；開頭的 *. 換成不會有網站叫這個名字的 -.（*.kobo.com 是
+// -.kobo.com；換成 x 的話，*.com 會變成 x.com 這個真的網站），localhost:* 是 localhost:0；
+// 其他開頭的 * 拿掉就好（*github.com/foo、http*github.com/foo，比對時前後本來就會補 *）；
+// 夾在後面的 * 可能已經是路徑了（github.com*issues）。只寫路徑的（/issues/）得到的是路徑的第一段
+const hostInPattern = (pattern) =>
+  pattern
+    .replace(/^(?:(?:[\w*]*:)?\/\/|https?(?=\*))/, "")
+    .replace(/^(?:\*\.)+/, (dots) => dots.replace(/\*/g, "-"))
+    .replace(/^[*/]+/, "")
+    .replace(":*", ":0")
+    .split(/[/*?#]/)[0];
 
-// pattern 整個落在 wide 裡面，而且範圍比它小（readnow.kobo.com 在 *.kobo.com 裡面）
-const isNarrower = (pattern, wide) =>
-  covers(wide, pattern) && !covers(pattern, wide);
+// 在這個網址上，wide 涵不涵蓋 pattern 這個範圍：把 pattern 的萬用字元換成 -（理由同上），
+// 再照 appliesTo 比對網址的方式比
+const coversOn = (href) => {
+  const isWebPage = httpHostOf(href) !== null;
+  const [ownOption] = getDomainOptions(href);
+  return (wide, pattern) => {
+    if (isWebPage && HOST_ONLY_PATTERN_RE.test(wide)) {
+      return isHostCovered(hostInPattern(pattern), wide);
+    }
+    // 內網只有一個字的主機，選項是 http://nas/：管的是整個 nas，nas/photos 這種寫法也在裡面
+    if (isWebPage && wide === ownOption) {
+      return hostInPattern(pattern) === hostInPattern(wide);
+    }
+    return isMatch(pattern.replace(/\*/g, "-"), wide);
+  };
+};
 
-// 規則寫的網域裡，有哪些落在 wide 裡面：全部都是，或至少有一個
-const narrowerPieces = (rule, wide) => {
+// 規則寫的網域裡，有哪些整個落在 wide 裡面、而且範圍比它小（readnow.kobo.com 在 *.kobo.com 裡面）：
+// 全部都是，或至少有一個
+const narrowerPieces = (rule, wide, covers) => {
   const pieces = splitPattern(rule.pattern)
     .map((piece) => piece.trim())
     .filter(Boolean);
-  const inside = pieces.filter((piece) => isNarrower(piece, wide));
+  const inside = pieces.filter(
+    (piece) => covers(wide, piece) && !covers(piece, wide)
+  );
   return {
     all: pieces.length > 0 && inside.length === pieces.length,
     some: inside.length > 0,
@@ -634,13 +678,14 @@ const narrowerPieces = (rule, wide) => {
  * - 這個網址原本會套用的、範圍不比它小的規則要在它後面，剛存的才會生效。
  * @param {Array<Object>} rules 不含要放進去的那一條
  * @param {string} pattern 要放進去的那一條的網域
- * @param {(rule: Object) => boolean} applies 這個網址會不會套用某一條規則
+ * @param {string} href 頁面網址
  * @returns {number}
  */
-const findRuleIndex = (rules, pattern, applies) => {
+const findRuleIndex = (rules, pattern, href) => {
+  const [applies, covers] = [appliesTo(href), coversOn(href)];
   let index = 0;
   for (let i = 0; i < rules.length; i += 1) {
-    const { all, some } = narrowerPieces(rules[i], pattern);
+    const { all, some } = narrowerPieces(rules[i], pattern, covers);
     if (applies(rules[i]) && !all) break;
     if (some) index = i + 1;
   }
@@ -660,15 +705,23 @@ const inheritsEverything = (rule) =>
 
 // 這條個人規則是不是只靠面板的開關建立的：網域是面板寫得出來的那幾種，而且除了「一律翻譯這個網站」
 // 和跟著它記住的「隱藏原文」「滑鼠停留時顯示原文」，其他都是沿用值。
-// 使用者自己在設定頁寫的規則（例如一條管好幾個網站）網域對不上，不算
-const isMadeBySwitches = (rule, href) =>
-  getDomainOptions(href).includes(rule.pattern.trim()) &&
-  inheritsEverything({
-    ...rule,
-    transOpen: "",
-    transOnly: "",
-    transOnlyRevert: "",
-  });
+// 使用者自己在設定頁寫的規則，網域不是那幾種的（例如一條管好幾個網站）不算；寫得一模一樣的分不出來，也算
+const isMadeBySwitches = (rule, href) => {
+  // 2.3.x 的面板還存過兩種現在不給的寫法：foo.com.tw 可以選 *.com.tw（第一段換成 *），
+  // 內網只有一個字的主機存成 nas（沒有點，下面不會動到它）
+  const older = httpHostOf(href)
+    ?.replace(/:\d+$/, "")
+    .replace(/^[^.]+(?=\.[^.]+\.)/, "*");
+  return (
+    [...getDomainOptions(href), older].includes(rule.pattern.trim()) &&
+    inheritsEverything({
+      ...rule,
+      transOpen: "",
+      transOnly: "",
+      transOnlyRevert: "",
+    })
+  );
+};
 
 /**
  * 讀出一個網址目前的三層規則：
@@ -777,6 +830,7 @@ const writeSiteRule = async (
   }
 
   const { baseline, rules, matched } = await readSiteRuleLayers(href);
+  const [applies, covers] = [appliesTo(href), coversOn(href)];
   const samePattern = rules.find((rule) => hasPattern(rule, newPattern));
   // 這個網域已經有規則，卻被套用中的那一條整個蓋住，完全沒有作用
   const isHidden =
@@ -802,7 +856,6 @@ const writeSiteRule = async (
     return rule;
   };
 
-  const applies = appliesTo(href);
   const opensWith = (rule) => mergeRules(baseline, rule).transOpen;
 
   let nextRules;
@@ -853,10 +906,12 @@ const writeSiteRule = async (
     const others = rules.filter((rule) => rule !== samePattern);
     // 這個網址自己的規則範圍比較小：它會留在前面，所以也要改，這一頁才會照剛存的
     const own =
-      matched && narrowerPieces(matched, newPattern).all ? matched : null;
+      matched && narrowerPieces(matched, newPattern, covers).all
+        ? matched
+        : null;
     // 新存一條時的底：同網域但被蓋住的舊規則 > 原本套用的、範圍不比它小的個人規則 > 空白規則
     const wider = others.find(
-      (rule) => applies(rule) && !narrowerPieces(rule, newPattern).all
+      (rule) => applies(rule) && !narrowerPieces(rule, newPattern, covers).all
     );
     const nextRule = buildRule(samePattern || wider || {}, newPattern);
     if (isHidden && !picked.transOpen) {
@@ -872,7 +927,7 @@ const writeSiteRule = async (
       rule === own ? buildRule(own, own.pattern) : rule
     );
     if (!isUseless) {
-      nextRules.splice(findRuleIndex(others, newPattern, applies), 0, nextRule);
+      nextRules.splice(findRuleIndex(others, newPattern, href), 0, nextRule);
     }
     result = { pattern: newPattern, removed: false };
   }

@@ -1,7 +1,8 @@
 import { browser } from "./browser";
+import { withoutLogin } from "./url";
 
 /**
- * 获取当前用户正在浏览且聚焦的活跃标签页 (Tab) 信息。
+ * 获取当前用户正在浏览且聚焦的活跃标签页 (Tab) 信息。網址不帶帳號密碼（見 withoutLogin）。
  * @returns {Promise<Object|undefined>} 活跃的标签页对象
  */
 export const getCurTab = async () => {
@@ -9,7 +10,7 @@ export const getCurTab = async () => {
     active: true,
     lastFocusedWindow: true,
   });
-  return tab;
+  return tab && { ...tab, url: withoutLogin(tab.url) };
 };
 
 /**

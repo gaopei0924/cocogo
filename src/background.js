@@ -81,7 +81,7 @@ import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
 import { relayToFrames } from "./libs/frameRelay";
 import { pickFrameInheritPatch } from "./libs/ruleSecurity";
 import { buildOptionsPath } from "./libs/optionsLink";
-import { getDomainOptions } from "./libs/url";
+import { getDomainOptions, withoutLogin } from "./libs/url";
 import { createYouTubeCaptionHookSync } from "./subtitle/youtubeCaptionHook";
 
 globalThis.__KISS_CONTEXT__ = "background";
@@ -931,7 +931,7 @@ const queryTopFrameStateForSender = async (sender) => {
  * @returns {Promise<{pattern: string, removed: boolean}>}
  */
 const saveRuleForSender = async ({ pattern, values, inPlace } = {}, sender) => {
-  const href = sender?.tab?.url;
+  const href = withoutLogin(sender?.tab?.url);
   if (
     typeof href !== "string" ||
     typeof pattern !== "string" ||

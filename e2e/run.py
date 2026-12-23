@@ -9340,9 +9340,14 @@ async def scenario_panel_second_thoughts(playwright, opts):
         elif "filtered" in route.request.url:
             style = "<style>body{filter:brightness(0.98);min-height:3000px}</style>"
         body = pages.ARTICLE.replace("</head>", style + "</head>")
+        named = re.match(r"https://([\w.]*example\.com[\w.]*)/", route.request.url)
+        if named:
+            # 文章早就在快取裡：每個網站再加自己的一段，自動翻譯的話一定數得到請求
+            body = body.replace("</body>", f"<p>Opening hours of {named[1]} are on the door.</p></body>")
         await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=body)
 
-    await context.route(re.compile(r"https://\w+\.harbor\.example/"), serve)
+    # 後面那一段是名字裡都有 example.com 的四個網站：全部由這裡回應，不會連出去
+    await context.route(re.compile(r"https://(\w+\.harbor\.example|(www\.|my)?example\.com|www\.example\.com\.tw)/"), serve)
     await page.set_viewport_size({"width": 1280, "height": 900})
 
     async def layout():
@@ -9622,12 +9627,15 @@ async def scenario_panel_second_thoughts(playwright, opts):
         await switches_are(siteAuto=enabled)
         return await until(told, timeout=6)
 
-    async def garden_translates():
-        """打開另一個子網域，回傳有沒有自己翻譯、送出了幾個請求。"""
+    async def translates_itself(url):
+        """打開這個網址，回傳有沒有自己翻譯、送出了幾個請求。"""
         mock("/__reset")
-        await visit("https://garden.harbor.example/a")
+        await visit(url)
         await asyncio.sleep(1.5)
         return any("譯：" in text for text in await shown_texts()), len(mock("/__log"))
+
+    async def garden_translates():
+        return await translates_itself("https://garden.harbor.example/a")
 
     await toggle_panel(True)
     await open_more_options(page)
@@ -9645,6 +9653,36 @@ async def scenario_panel_second_thoughts(playwright, opts):
         and turned_on
         and turned_off == (False, 0),
         {"先記住": own, "提示": messages, "打開後的 garden": turned_on, "關掉後的 garden": turned_off},
+    )
+
+    # 「這個網站」是它自己和子網域：以前只看網址的網域有沒有同一串字，在 x.com 打開，dropbox.com 也會自動翻譯
+    async def switch_this_site(enabled):
+        await visit("https://example.com/a")
+        await toggle_panel(True)
+        await press_switch(page, "siteAuto")
+        await switches_are(siteAuto=enabled)
+        return await until(told, timeout=6)
+
+    async def own_paragraph_sent():
+        """這一頁自己多出來的那一段送出去了沒（文章其他段落在快取裡，早就有譯文）。"""
+        return any("Opening hours of example.com are" in text for entry in mock("/__log") for text in entry["texts"] or [])
+
+    turned_on = await switch_this_site(True)
+    # 等它送完才去看別的網站：比較晚到的話，會算到下一個網站頭上
+    await until(own_paragraph_sent, timeout=6)
+    others = {
+        url: await translates_itself(url + "/a")
+        for url in ("https://www.example.com", "https://myexample.com", "https://www.example.com.tw")
+    }
+    turned_off = await switch_this_site(False)
+    check(
+        "在 example.com 打開「一律翻譯」：子網域也自動翻譯；myexample.com、example.com.tw 不會，一個字都沒送出去",
+        turned_on == "之後打開 example.com 都會自動翻譯"
+        and others["https://www.example.com"] == (True, 1)
+        and others["https://myexample.com"] == (False, 0)
+        and others["https://www.example.com.tw"] == (False, 0)
+        and turned_off == "已取消自動翻譯：example.com",
+        {"提示": [turned_on, turned_off], "其他網站（有沒有自己翻、送了幾次）": others},
     )
 
     # --- 網頁用自己的樣式把整頁放大：面板跟著變大，但整個在視窗裡，「設定」按得到 ---

@@ -1443,7 +1443,10 @@ describe("Options Rules unsaved changes", () => {
     await reveal();
     await later(300);
     await answer("discard_changes");
-    await later(900);
+    // 收掉對話框、換好分頁才會標；電腦忙的時候要比較久
+    for (let i = 0; i < 25 && !marked(); i += 1) {
+      await later(200);
+    }
     expect(currentTab()).toBe("global_rule");
     expect(marked().contains($('main [name="aiTerms"]'))).toBe(true);
   });

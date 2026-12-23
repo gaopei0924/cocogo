@@ -17,9 +17,19 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 // 面板內容與主題、設定都換成最小替身，只留下顯示與否的狀態。
 // jest.mock 的工廠會被提升到 import 之前，裡面不能用 JSX（會參照尚未載入的 JSX runtime）
-jest.mock("../../hooks/Setting", () => ({
-  SettingProvider: ({ children }) => children,
-}));
+const mockReads = []; // 讀儲存的先後
+jest.mock("../../hooks/Setting", () => {
+  const React = require("react");
+  return {
+    // 和真的一樣，掛上之後在 effect 裡讀設定
+    SettingProvider: ({ children }) => {
+      React.useEffect(() => {
+        mockReads.push("設定");
+      }, []);
+      return children;
+    },
+  };
+});
 jest.mock(
   "../../hooks/Theme",
   () =>
@@ -71,6 +81,10 @@ const panel = () => container.querySelector('[data-testid="popup-panel"]');
 
 beforeEach(() => {
   rememberPanelPosition(null); // 拖過的位置留在模組裡，不要帶到下一個測試
+  mockReads.length = 0;
+  mockGetPanelState.mockImplementation(() => {
+    mockReads.push("更多選項");
+  });
   translator = { rule: {}, setting: {} };
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -156,9 +170,10 @@ describe("面板開著時，快速鍵、手勢改了翻譯", () => {
   });
 });
 
-// 等面板內容畫出來才讀的話，第一個畫面會先是收起的高度，再往上跳（見 Popup/useMoreOptions.js）
-test("「更多選項」上次展開還是收起：面板一掛上就先讀，不等內容", () => {
-  expect(mockGetPanelState).toHaveBeenCalledTimes(1);
+// 設定一讀到就會畫內容，瀏覽器照問的順序回答：後問的話，電腦忙的時候第一個畫面會先是收起的高度，
+// 再往上跳（見 Popup/useMoreOptions.js）
+test("「更多選項」上次展開還是收起：面板一掛上就先讀，而且比設定早", () => {
+  expect(mockReads).toEqual(["更多選項", "設定"]);
 });
 
 // 「設定」、頁尾的直達連結、「填入金鑰」都呼叫同一個（按鈕怎麼交出事件與頁面見 PopupFooter.test.js）
