@@ -214,6 +214,145 @@ describe("BilingualSubtitleManager", () => {
     }
   );
 
+  describe("while the mouse rests on the captions", () => {
+    // jsdom 不會真的播放：用一個變數記住暫停與否，play()、pause() 只改它
+    function makePlayable(videoEl, { paused = false, onPlay } = {}) {
+      let isPaused = paused;
+      Object.defineProperty(videoEl, "paused", {
+        get: () => isPaused,
+        configurable: true,
+      });
+      videoEl.pause = jest.fn(() => {
+        isPaused = true;
+      });
+      videoEl.play = jest.fn(() => {
+        isPaused = false;
+        return onPlay?.();
+      });
+    }
+
+    function startWithHoverLookup(options) {
+      const videoEl = createVideoElement();
+      makePlayable(videoEl, options);
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle, translation: "你好世界" }],
+        setting: {
+          ...setting,
+          hoverLookupMode: "on",
+          allowThirdPartyLookups: true,
+        },
+      });
+      manager.start();
+      const movePointer = (type) =>
+        document
+          .querySelector(".kiss-caption-window")
+          .dispatchEvent(new Event(type));
+      return { videoEl, manager, movePointer };
+    }
+
+    test("the video pauses, and plays on when the mouse leaves", () => {
+      const { videoEl, manager, movePointer } = startWithHoverLookup();
+
+      movePointer("pointerenter");
+      expect(videoEl.paused).toBe(true);
+      movePointer("pointerleave");
+      expect(videoEl.paused).toBe(false);
+
+      manager.destroy();
+      expect(videoEl.play).toHaveBeenCalledTimes(1);
+    });
+
+    // 換影片、關掉 CC 時字幕框直接拿掉，不會有 pointerleave
+    test("the video plays on when the captions are removed under the mouse", () => {
+      const { videoEl, manager, movePointer } = startWithHoverLookup();
+      movePointer("pointerenter");
+
+      manager.destroy();
+
+      expect(videoEl.play).toHaveBeenCalledTimes(1);
+      expect(videoEl.paused).toBe(false);
+    });
+
+    test("the video stays paused when the captions are removed because the page left it", () => {
+      const { videoEl, manager, movePointer } = startWithHoverLookup();
+      movePointer("pointerenter");
+
+      manager.destroy({ resumePlayback: false });
+
+      expect(videoEl.play).not.toHaveBeenCalled();
+    });
+
+    test("a video that is no longer on the page is not played", () => {
+      const { videoEl, manager, movePointer } = startWithHoverLookup();
+      movePointer("pointerenter");
+      videoEl.remove();
+
+      manager.destroy();
+
+      expect(videoEl.play).not.toHaveBeenCalled();
+    });
+
+    test("a video the user had paused stays paused", () => {
+      const { videoEl, manager, movePointer } = startWithHoverLookup({
+        paused: true,
+      });
+      movePointer("pointerenter");
+      expect(videoEl.pause).not.toHaveBeenCalled();
+
+      manager.destroy();
+
+      expect(videoEl.play).not.toHaveBeenCalled();
+    });
+
+    // 停在字幕上時按播放鍵繼續看，之後自己又按了暫停：移開滑鼠、關掉 CC 都不該把影片打開
+    test.each([
+      ["the mouse leaves", ({ movePointer }) => movePointer("pointerleave")],
+      ["the captions are removed", ({ manager }) => manager.destroy()],
+    ])(
+      "a video the user played and paused again stays paused when %s",
+      (_, end) => {
+        const context = startWithHoverLookup();
+        const { videoEl, manager, movePointer } = context;
+        movePointer("pointerenter");
+        videoEl.play();
+        videoEl.dispatchEvent(new Event("play"));
+        videoEl.pause();
+        videoEl.play.mockClear();
+
+        end(context);
+
+        expect(videoEl.play).not.toHaveBeenCalled();
+        manager.destroy();
+      }
+    );
+
+    // 換影片時在 YouTube 上量到的順序：新影片先播，滑鼠碰到舊字幕框、Cocogo 暫停，play 事件這時才到
+    test("a play event that arrives after the pause does not count as the user's", () => {
+      const { videoEl, manager, movePointer } = startWithHoverLookup();
+      movePointer("pointerenter");
+      videoEl.dispatchEvent(new Event("play"));
+
+      manager.destroy();
+
+      expect(videoEl.play).toHaveBeenCalledTimes(1);
+      expect(videoEl.paused).toBe(false);
+    });
+
+    // 影片正在換來源時 play() 會 reject（AbortError），不處理的話主控台會多一個錯誤
+    test("an interrupted play() is not reported as an error", () => {
+      const interrupted = { catch: jest.fn() };
+      const { manager, movePointer } = startWithHoverLookup({
+        onPlay: () => interrupted,
+      });
+      movePointer("pointerenter");
+
+      manager.destroy();
+
+      expect(interrupted.catch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test("renders translation before original when display order is translation first", () => {
     const videoEl = createVideoElement();
     const manager = new BilingualSubtitleManager({

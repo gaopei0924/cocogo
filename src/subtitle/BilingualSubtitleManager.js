@@ -117,7 +117,7 @@ export class BilingualSubtitleManager {
   #translationPaused = false; // 連續失敗太多，暫時不送新的句子
   #keyErrorStreak = 0; // 連續幾句（各自第一次送出）遇到金鑰、額度這類錯誤，任何一句成功就歸零
   #translationBlocked = false; // 金鑰、額度這類錯誤：這個管理器不再送出任何句子
-  #wasPlayingBeforeHover = false; // 记录鼠标 hover 单词前视频是否原本处于播放状态，用于离开时恢复播放
+  #wasPlayingBeforeHover = false; // 记录鼠标 hover 单词前视频是否原本处于播放状态，用于离开时恢复播放；停著的時候使用者自己按了播放就清掉
   #hoverTarget = null;
   #playerControlBarObserver = null; // 监听播放器底部控制条显隐突变的 MutationObserver
   #syncPaperBottomAfterDrag = null; // 拖拽结束后按当前控制条状态修正字幕位置
@@ -151,6 +151,7 @@ export class BilingualSubtitleManager {
     this.onTimeUpdate = this.onTimeUpdate.bind(this);
     this.onSeeking = this.onSeeking.bind(this);
     this.onSeek = this.onSeek.bind(this);
+    this.onPlay = this.onPlay.bind(this);
 
     // 对预翻译机制进行节流控制，以 (setting.throttleTrans 缺省 30秒) 为步长触发，防止频繁向服务端发送翻译请求
     this.#throttledTriggerTranslations = throttle((currentTimeMs) => {
@@ -205,8 +206,11 @@ export class BilingualSubtitleManager {
 
   /**
    * 销毁当前实例，全面清理 DOM 元素、未决请求、事件监听以及轮询定时器，防止内存泄漏
+   *
+   * @param {Object} [options]
+   * @param {boolean} [options.resumePlayback] 滑鼠還停在字幕上時，要不要把暫停的影片接著播
    */
-  destroy() {
+  destroy({ resumePlayback = true } = {}) {
     logger.info("Bilingual Subtitle Manager: Destroying...");
     this.#translationSessionId += 1; // 递增会话 ID，使当前在途的异步请求回调全部失效
     this.#abortController?.abort(); // 中止未返回的底层请求
@@ -235,6 +239,13 @@ export class BilingualSubtitleManager {
     }
     // 移除字幕渲染容器
     this.#captionWindowEl?.parentElement?.parentElement?.remove();
+    // 滑鼠還停在字幕上時影片是這裡暫停的。字幕框拿掉之後不會再有 pointerleave，要在這裡接著播：
+    // 換影片時字幕框剛好在滑鼠底下的話，新影片就會一直停在開頭
+    if (resumePlayback) {
+      this.#resumeAfterHover();
+    } else {
+      this.#wasPlayingBeforeHover = false;
+    }
     // 释放 MutationObserver 监听器
     this.#playerControlBarObserver?.disconnect();
     this.#playerControlBarObserver = null;
@@ -447,14 +458,7 @@ export class BilingualSubtitleManager {
 
       this.#captionWindowEl.addEventListener("pointerleave", (e) => {
         if (e.target === this.#captionWindowEl) {
-          if (
-            this.#wasPlayingBeforeHover &&
-            this.#videoEl &&
-            this.#videoEl.paused
-          ) {
-            this.#videoEl.play();
-          }
-          this.#wasPlayingBeforeHover = false;
+          this.#resumeAfterHover();
           this.#hoverTarget = null;
         }
       });
@@ -462,6 +466,28 @@ export class BilingualSubtitleManager {
 
     // 6. 开启底部控制栏显隐监听
     this.#observePlayerControlBar();
+  }
+
+  /**
+   * 滑鼠還停在字幕上，影片又播起來了（使用者按了播放鍵）：之後停或播都是他自己決定的，
+   * 移開滑鼠、關掉 CC 時不再替他接著播。
+   * 要看 paused：換影片時 YouTube 先播、滑鼠碰到字幕框再由 Cocogo 暫停，play 事件這時才到（12/15 量過），
+   * 影片已經是暫停的，不能清掉，否則新影片會停在開頭。
+   */
+  onPlay() {
+    if (!this.#videoEl.paused) this.#wasPlayingBeforeHover = false;
+  }
+
+  /**
+   * 滑鼠停在字幕上而暫停的影片接著播；原本就暫停的、或使用者已經自己按了播放的不動。
+   */
+  #resumeAfterHover() {
+    const videoEl = this.#videoEl;
+    const shouldPlay =
+      this.#wasPlayingBeforeHover && videoEl?.isConnected && videoEl.paused;
+    this.#wasPlayingBeforeHover = false;
+    // 影片正在換來源時 play() 會被中斷而 reject，之後由 YouTube 自己播放，不必處理
+    if (shouldPlay) videoEl.play()?.catch?.(() => {});
   }
 
   /**
@@ -581,6 +607,7 @@ export class BilingualSubtitleManager {
     this.#videoEl.addEventListener("timeupdate", this.onTimeUpdate);
     this.#videoEl.addEventListener("seeking", this.onSeeking);
     this.#videoEl.addEventListener("seeked", this.onSeek);
+    this.#videoEl.addEventListener("play", this.onPlay);
   }
 
   /**
@@ -590,6 +617,7 @@ export class BilingualSubtitleManager {
     this.#videoEl.removeEventListener("timeupdate", this.onTimeUpdate);
     this.#videoEl.removeEventListener("seeking", this.onSeeking);
     this.#videoEl.removeEventListener("seeked", this.onSeek);
+    this.#videoEl.removeEventListener("play", this.onPlay);
   }
 
   /**

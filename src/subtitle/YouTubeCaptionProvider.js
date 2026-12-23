@@ -100,6 +100,11 @@ class YouTubeCaptionProvider {
   #playerUi = null;
   // YouTube 底部控制条原生字幕激活状态的 DOM 监听器
   #ytSubtitleStateObserver = null;
+  // 上面那個監聽器正在看的字幕按鈕
+  #observedSubtitleBtn = null;
+  // YouTube 字幕（CC）關著時收到的字幕 { url, response }：先留著不處理，使用者打開 CC 才處理。
+  // 只留目前這部影片最後收到的一份，換影片時清掉（見 #receiveTimedText）
+  #pendingTimedText = null;
 
   // 挂载在视频右侧/下方的双语字幕列表面板管理器实例
   #subtitleListManager = null;
@@ -191,7 +196,7 @@ class YouTubeCaptionProvider {
     window.addEventListener("message", (event) => {
       const message = parseTimedTextMessage(event);
       if (message) {
-        this.#handleInterceptedRequest(message.url, message.response);
+        this.#receiveTimedText(message.url, message.response);
       }
     });
 
@@ -220,6 +225,7 @@ class YouTubeCaptionProvider {
       this.#aiSegmenting = false;
       this.#provisionalCues = null;
       this.#errorNotices.clear();
+      this.#pendingTimedText = null;
       this.#subtitleAbortController?.abort();
       this.#subtitleAbortController = null;
       this.#playerUi.updateMenuProps();
@@ -267,6 +273,39 @@ class YouTubeCaptionProvider {
   }
 
   /**
+   * 收到頁面送來的字幕：CC 開著才處理，關著時先留著，等使用者打開 CC。
+   *
+   * CC 關著也會收到字幕：滑鼠停在縮圖上時，YouTube 的預覽播放器不管 CC 有沒有開都會去要那部影片的
+   * 字幕；點進影片之後，攔截器把那一份重送過來，網址的影片 ID 又對得上。以前收到就處理：
+   * 使用者沒開字幕，也會把字幕送去 AI 斷句、產生上下文。
+   *
+   * 留著而不是丟掉：播放器已經拿到的字幕不會再要一次，丟掉的話打開 CC 會一直停在「等待字幕中」。
+   *
+   * @private
+   * @param {string} url timedtext 請求的網址。
+   * @param {string} response 請求的回應文字。
+   * @returns {void}
+   */
+  #receiveTimedText(url, response) {
+    if (this.#isYtSubtitleEnabled()) {
+      this.#pendingTimedText = null;
+      this.#handleInterceptedRequest(url, response);
+      return;
+    }
+
+    // 別部影片的不留：預覽縮圖的字幕會蓋掉這部影片的
+    if (new URL(url).searchParams.get("v") !== this.#videoId) return;
+
+    logger.debug("Youtube Provider: CC is off, keep timedtext for later");
+    this.#pendingTimedText = { url, response };
+    // 之後靠字幕按鈕的狀態知道 CC 打開了，所以要確定看的是現在這一顆
+    const ytSubtitleBtn = document.querySelector(YT_SUBTITLE_BUTTON_SELECTOR);
+    if (ytSubtitleBtn && ytSubtitleBtn !== this.#observedSubtitleBtn) {
+      this.#observeYtSubtitleState(ytSubtitleBtn);
+    }
+  }
+
+  /**
    * 讀出存下來的字幕框位置，交給現在的管理器（如果已經建立）與之後建立的管理器。
    * 沒存過、存的不是數字或讀取失敗都不處理，字幕框留在預設位置。
    *
@@ -307,6 +346,7 @@ class YouTubeCaptionProvider {
    * @returns {void}
    */
   #observeYtSubtitleState(ytSubtitleBtn) {
+    this.#observedSubtitleBtn = ytSubtitleBtn;
     this.#ytSubtitleStateObserver?.disconnect();
     this.#ytSubtitleStateObserver = new MutationObserver(() => {
       this.#syncYtSubtitleState(ytSubtitleBtn);
@@ -320,24 +360,33 @@ class YouTubeCaptionProvider {
 
   /**
    * 同步本插件的双语字幕状态至原生的字幕开关属性。
+   * 打開 CC 時，關著的期間收到的字幕從這裡開始處理。
    *
    * @private
    * @param {HTMLButtonElement} ytSubtitleBtn YouTube 原生字幕按钮 DOM。
    * @returns {void}
    */
   #syncYtSubtitleState(ytSubtitleBtn) {
-    if (ytSubtitleBtn.getAttribute("aria-pressed") === "true") {
-      this.#startManager();
-    } else {
+    if (ytSubtitleBtn.getAttribute("aria-pressed") !== "true") {
       this.#destroyManager();
+      return;
     }
+
+    const pending = this.#pendingTimedText;
+    if (pending) {
+      this.#pendingTimedText = null;
+      this.#handleInterceptedRequest(pending.url, pending.response);
+      // 已經開始處理：處理完會自己啟動管理器，這裡不必再顯示「等待字幕中」
+      if (this.#processingId) return;
+    }
+    this.#startManager();
   }
 
   /**
    * 检测当前 YouTube 视频上原生字幕按钮是否处于开启状态。
    *
    * @private
-   * @returns {boolean} 开启返回 true，未开启或找不到按钮返回 false。
+   * @returns {boolean} 开启返回 true，未开启返回 false；找不到按鈕時當作開著（不能因為按鈕換了寫法就不顯示字幕）。
    */
   #isYtSubtitleEnabled() {
     const ytSubtitleBtn = document.querySelector(YT_SUBTITLE_BUTTON_SELECTOR);
@@ -394,7 +443,9 @@ class YouTubeCaptionProvider {
 
           if (node.matches(adLayoutSelector)) {
             logger.debug("Youtube Provider: Ad ends!");
-            if (!this.#setting.showOrigin) {
+            // 播完廣告後再藏一次 YouTube 自己的字幕，免得和雙語字幕疊在一起。Cocogo 沒有字幕可顯示時
+            // 不藏（影片本來就是目標語言、字幕載入失敗、還在等 AI），否則畫面上什麼字幕都沒有
+            if (this.#managerInstance) {
               this.#playerUi.hideYtCaption();
             }
             if (videoEl && skipAd) {
@@ -1161,6 +1212,7 @@ class YouTubeCaptionProvider {
     this.#playerUi.showNotification(this.#i18n("starting_reprocess_events"));
 
     const processingVersion = (this.#processingVersion += 1);
+    this.#processingId = null; // 還沒跑完的那一輪作廢了，它結束時不會自己清掉
     this.#subtitleAbortController?.abort();
     this.#subtitleAbortController = new AbortController();
     this.#aiChunkScheduler = null;
@@ -1258,6 +1310,7 @@ class YouTubeCaptionProvider {
     if (!videoId || !flatEvents.length) return;
 
     const processingVersion = (this.#processingVersion += 1);
+    this.#processingId = null; // 還沒跑完的那一輪作廢了，它結束時不會自己清掉
     this.#subtitleAbortController?.abort();
     this.#subtitleAbortController = new AbortController();
     this.#aiChunkScheduler = null;
@@ -1378,7 +1431,8 @@ class YouTubeCaptionProvider {
     logger.info("Youtube Provider: Destroying manager...");
 
     this.#managerInstance.onSubtitleUpdate = null;
-    this.#managerInstance.destroy();
+    // 已經離開影片頁（網址沒有影片）時不接著播放：畫面上沒有播放器，只會聽到聲音
+    this.#managerInstance.destroy({ resumePlayback: Boolean(this.#videoId) });
     this.#managerInstance = null;
 
     if (this.#subtitleListManager) {

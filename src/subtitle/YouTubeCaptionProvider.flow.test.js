@@ -104,6 +104,7 @@ jest.mock("./youtubePlayerUi.js", () => ({
       this.notifications = [];
       this.hiddenAt = [];
       this.menuUpdates = 0;
+      this.ytCaptionHidden = false; // YouTube 自己的字幕有沒有被藏起來
       mockUi = this;
     }
 
@@ -122,9 +123,13 @@ jest.mock("./youtubePlayerUi.js", () => ({
 
     injectToggleButton() {}
 
-    hideYtCaption() {}
+    hideYtCaption() {
+      this.ytCaptionHidden = true;
+    }
 
-    showYtCaption() {}
+    showYtCaption() {
+      this.ytCaptionHidden = false;
+    }
   },
 }));
 jest.mock("./youtubeCaptionTracks.js", () => ({
@@ -231,14 +236,14 @@ const waitForSeekSettle = async () => {
   await flush();
 };
 
-function setupPlayerDom({ withCcButton = false } = {}) {
+function setupPlayerDom({ withCcButton = false, ccOn = true } = {}) {
   document.body.innerHTML = `
     <div id="container">
       <div class="html5-video-player">
         <div class="html5-video-container"><video></video></div>
         ${
           withCcButton
-            ? '<div class="ytp-right-controls"><button class="ytp-subtitles-button" aria-pressed="true"></button></div>'
+            ? `<div class="ytp-right-controls"><button class="ytp-subtitles-button" aria-pressed="${ccOn}"></button></div>`
             : ""
         }
       </div>
@@ -273,7 +278,7 @@ async function startProvider(setting = {}) {
   };
 }
 
-function postTimedText(lines = LINES) {
+function postTimedText(lines = LINES, videoId = VIDEO_ID) {
   const response = JSON.stringify({
     events: lines.map(([tStartMs, dDurationMs, utf8]) => ({
       tStartMs,
@@ -285,7 +290,7 @@ function postTimedText(lines = LINES) {
     new MessageEvent("message", {
       data: {
         type: MSG_XHR_DATA_YOUTUBE,
-        url: `https://www.youtube.com/api/timedtext?v=${VIDEO_ID}&lang=en&fmt=json3`,
+        url: `https://www.youtube.com/api/timedtext?v=${videoId}&lang=en&fmt=json3`,
         response,
       },
       source: window,
@@ -344,6 +349,246 @@ afterEach(() => {
     window.removeEventListener(type, listener, options)
   );
   document.body.innerHTML = "";
+});
+
+// 使用者按 YouTube 的字幕按鈕
+function setCc(on) {
+  document
+    .querySelector("button.ytp-subtitles-button")
+    .setAttribute("aria-pressed", String(on));
+}
+
+// 站內換頁：網址先換，YouTube 再送出 yt-navigate-finish
+function navigateTo(path) {
+  window.history.replaceState({}, "", path);
+  window.dispatchEvent(new Event("yt-navigate-finish"));
+}
+
+// 滑鼠停在縮圖上時，YouTube 的預覽播放器不管 CC 有沒有開都會要字幕；點進影片後那一份會再送過來。
+// 使用者沒開字幕，Cocogo 就不該處理，更不該把字幕送去 AI 斷句、產生上下文
+describe("captions that arrive while YouTube's CC is off", () => {
+  const AI_SETTING = { segSlug: "openai", aiContextSlug: "openai" };
+  const notices = (ui) => ui.notifications.map((item) => item.message);
+
+  test("are left alone: no AI request, no notice, no captions", async () => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    const { ui } = await startProvider(AI_SETTING);
+
+    postTimedText();
+    await flush();
+
+    expect(mockApiSubtitle).not.toHaveBeenCalled();
+    expect(mockApiSummarizeContext).not.toHaveBeenCalled();
+    expect(mockApiTranslate).not.toHaveBeenCalled();
+    expect(ui.notifications).toEqual([]);
+    expect(getCaptionLines()).toEqual([]);
+  });
+
+  test("are shown once CC is turned on, without asking YouTube again", async () => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    const { ui } = await startProvider();
+    postTimedText();
+    await flush();
+
+    setCc(true);
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+    // 字幕已經在手上，不該先說「等待字幕中」
+    expect(notices(ui)).toEqual([
+      i18n("starting_to_process_subtitle"),
+      i18n("subtitle_load_succeed"),
+    ]);
+  });
+
+  test("are only kept for the video being watched, not for a preview of another one", async () => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    await startProvider();
+    postTimedText();
+    postTimedText([[0, 2000, "Preview of another video."]], "xyz789");
+    await flush();
+
+    setCc(true);
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+  });
+
+  test("are dropped when moving to another video", async () => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    const { ui } = await startProvider();
+    postTimedText();
+    await flush();
+
+    navigateTo("/watch?v=xyz789");
+    setCc(true);
+    await flush();
+
+    expect(getCaptionLines()).toEqual([]);
+    expect(notices(ui)).toEqual([i18n("waitting_for_subtitle")]);
+  });
+
+  test("are still noticed after YouTube replaced its CC button", async () => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    await startProvider();
+    const oldButton = document.querySelector("button.ytp-subtitles-button");
+    oldButton.replaceWith(oldButton.cloneNode());
+
+    postTimedText();
+    await flush();
+    expect(getCaptionLines()).toEqual([]);
+    setCc(true);
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+  });
+
+  test("do not disturb captions that were already processed before CC was turned off", async () => {
+    setupPlayerDom({ withCcButton: true });
+    const { ui } = await startProvider();
+    postTimedText();
+    await flush();
+    setCc(false);
+    await flush();
+
+    postTimedText();
+    await flush();
+    expect(getCaptionLines()).toEqual([]);
+    setCc(true);
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+    expect(
+      notices(ui).filter((m) => m === i18n("starting_to_process_subtitle"))
+    ).toHaveLength(1);
+  });
+
+  // 內容分析還在跑的時候改 AI 選項，原本那一輪就作廢了。「處理中」的記號沒有跟著清掉的話，
+  // 之後打開 CC 會以為還在處理，雙語字幕不出來
+  test.each(["aiContextSlug", "segSlug"])(
+    "come back after quick CC switches when %s was changed while the video was being analysed",
+    async (name) => {
+      const analysis = createDeferred();
+      mockApiSummarizeContext = jest.fn(() => analysis.promise);
+      // 內容分析至少要 200 個字的逐字稿才會啟動
+      const lines = [
+        [0, 2000, "Hello world."],
+        [2000, 2000, `${"word ".repeat(60)}end.`],
+      ];
+      setupPlayerDom({ withCcButton: true });
+      const { updateSetting } = await startProvider(AI_SETTING);
+      postTimedText(lines);
+      await flush();
+      expect(mockApiSummarizeContext).toHaveBeenCalledTimes(1);
+
+      updateSetting(name, "-");
+      analysis.resolve("summary");
+      await flush();
+      setCc(false);
+      await flush();
+      // 打開 CC，播放器去要字幕；還沒回來就又關掉，所以回來時 CC 是關著的
+      setCc(true);
+      setCc(false);
+      await flush();
+      postTimedText(lines);
+      await flush();
+      setCc(true);
+      await flush();
+
+      expect(getCaptionLines()[0]).toBe("Hello world.");
+    }
+  );
+});
+
+// 廣告播完時 Cocogo 會再把 YouTube 自己的字幕藏起來，免得和雙語字幕疊在一起
+describe("YouTube's own captions after an ad", () => {
+  async function startWithAds(setting) {
+    setupPlayerDom({ withCcButton: true });
+    const ads = document.createElement("div");
+    ads.className = "video-ads";
+    document.querySelector(".html5-video-player").append(ads);
+    const provider = await startProvider(setting);
+    postTimedText();
+    await flush();
+    return provider;
+  }
+
+  async function playAd() {
+    const layout = document.createElement("div");
+    layout.className = "ytp-ad-player-overlay-layout";
+    document.querySelector(".video-ads").append(layout);
+    await flush();
+    layout.remove();
+    await flush();
+  }
+
+  test("are hidden again while Cocogo shows its own", async () => {
+    const { ui } = await startWithAds();
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+    ui.ytCaptionHidden = false; // YouTube 播廣告時重建了字幕，位置回到原處
+
+    await playAd();
+
+    expect(ui.ytCaptionHidden).toBe(true);
+  });
+
+  test("stay on screen when Cocogo has none to show (the video is already in the target language)", async () => {
+    const { ui } = await startWithAds({ toLang: "en" });
+    expect(getCaptionLines()).toEqual([]);
+
+    await playAd();
+
+    expect(ui.ytCaptionHidden).toBe(false);
+  });
+});
+
+// 滑鼠停在字幕上時影片會暫停，方便查單字。換影片時字幕框直接拿掉、等不到滑鼠離開，
+// 以前新影片就停在開頭不播
+describe("moving on while the mouse rests on the captions", () => {
+  async function hoverCaptions() {
+    const video = setupPlayerDom();
+    let paused = false;
+    Object.defineProperty(video, "paused", {
+      get: () => paused,
+      configurable: true,
+    });
+    video.pause = jest.fn(() => {
+      paused = true;
+    });
+    video.play = jest.fn(() => {
+      paused = false;
+      return Promise.resolve();
+    });
+    await startProvider({
+      hoverLookupMode: "on",
+      allowThirdPartyLookups: true,
+    });
+    postTimedText();
+    await flush();
+    document
+      .querySelector(".kiss-caption-window")
+      .dispatchEvent(new Event("pointerenter"));
+    expect(video.paused).toBe(true);
+    return video;
+  }
+
+  test("to another video plays it", async () => {
+    const video = await hoverCaptions();
+
+    navigateTo("/watch?v=xyz789");
+
+    expect(video.play).toHaveBeenCalledTimes(1);
+    expect(video.paused).toBe(false);
+  });
+
+  // 離開影片頁時播放器還沒清掉，這時播放只會聽到聲音
+  test("to a page without a video does not start playing", async () => {
+    const video = await hoverCaptions();
+
+    navigateTo("/results?search_query=harbor");
+
+    expect(video.play).not.toHaveBeenCalled();
+  });
 });
 
 describe("a line that is being translated", () => {
@@ -1884,6 +2129,28 @@ describe("captions the player asked for before Cocogo started listening", () => 
 
     expect(getCaptionLines()).toEqual(["Next video.", "..."]);
     expect(requests).toHaveLength(2);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-19 在真的 YouTube 上看到的順序：首頁就有藏起來的播放器（CC 關著），滑鼠停在縮圖上時
+  // 預覽播放器要了那部影片的字幕；點進去之後播放器自己沒有要字幕，攔截器把預覽的那一份重送過來
+  test("a thumbnail preview's captions are not processed after clicking into the video with CC off", async () => {
+    window.history.replaceState({}, "", "/");
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    const { ui } = await startProvider();
+    playerLoadsCaptions(VIDEO_ID);
+    await flush();
+
+    navigateTo(`/watch?v=${VIDEO_ID}`);
+    await flush();
+    expect(ui.notifications).toEqual([]);
+    expect(mockApiTranslate).not.toHaveBeenCalled();
+
+    // 之後打開 CC 就用那一份
+    setCc(true);
+    await flush();
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+    expect(requests).toHaveLength(1);
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
