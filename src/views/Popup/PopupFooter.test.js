@@ -24,9 +24,13 @@ function render(ui) {
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => root.render(ui));
+  const all = () => [...container.querySelectorAll("button")];
+  const isLink = (button) => button.classList.contains("MuiLink-root");
   return {
     container,
-    buttons: () => [...container.querySelectorAll("button")],
+    // 「設定」這一列的按鈕，不含上面的直達連結
+    buttons: () => all().filter((button) => !isLink(button)),
+    links: () => all().filter(isLink),
     unmount: () => {
       act(() => root.unmount());
       container.remove();
@@ -120,9 +124,8 @@ describe("PopupFooter", () => {
       />
     );
 
-    expect(getComputedStyle(view.container.firstChild).justifyContent).toBe(
-      "space-between"
-    );
+    const row = view.buttons()[0].parentElement;
+    expect(getComputedStyle(row).justifyContent).toBe("space-between");
     view.unmount();
   });
 
@@ -179,6 +182,86 @@ describe("PopupFooter", () => {
     const view = render(<PopupFooter reviewUrl="" supportUrl={SUPPORT_URL} />);
 
     expect(textOf(view.buttons())).toEqual(["appreciate_support"]);
+    expect(view.links()).toEqual([]);
+    view.unmount();
+  });
+});
+
+// 使用者要改翻譯服務、AI 字典、YouTube 字幕時，不必先開設定頁再從選單裡找
+describe("PopupFooter 的直達連結", () => {
+  const API_LINK = 0;
+  const DICT_LINK = 1;
+  const SUBTITLE_LINK = 2;
+
+  test("排在「設定」上面，念得出是同一組", () => {
+    const view = render(
+      <PopupFooter reviewUrl="" supportUrl="" onOpenSetting={jest.fn()} />
+    );
+
+    expect(textOf(view.links())).toEqual([
+      "translate_service",
+      "ai_dict",
+      "popup_link_subtitle",
+    ]);
+    view.links().forEach((link) => {
+      expect(link.type).toBe("button"); // 不是送出表單的按鈕
+      expect(
+        link.compareDocumentPosition(view.buttons()[0]) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+    });
+    const group = view.links()[0].closest('[role="group"]');
+    expect(group.contains(view.links()[2])).toBe(true);
+    expect(group.contains(view.buttons()[0])).toBe(false);
+    const title = document.getElementById(
+      group.getAttribute("aria-labelledby")
+    );
+    expect(title.textContent).toBe("popup_quick_settings");
+    view.unmount();
+  });
+
+  test.each([
+    ["翻譯服務", API_LINK, { path: "/apis", apiSlug: "OpenAI" }],
+    ["AI 字典", DICT_LINK, { path: "/tranbox", focus: "aiDictApiSlug" }],
+    ["YouTube 字幕", SUBTITLE_LINK, { path: "/subtitle" }],
+  ])("「%s」打開那一頁，點擊事件一起交出去", (_, index, target) => {
+    const onOpenSetting = jest.fn();
+    const view = render(
+      <PopupFooter
+        reviewUrl=""
+        supportUrl=""
+        onOpenSetting={onOpenSetting}
+        apiSlug="OpenAI"
+      />
+    );
+
+    act(() => view.links()[index].click());
+
+    // 網頁面板要看事件是不是使用者真的點的（見 Action/index.js），所以事件不能漏掉
+    expect(onOpenSetting).toHaveBeenCalledTimes(1);
+    expect(onOpenSetting).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "click", isTrusted: false }),
+      expect.objectContaining(target)
+    );
+    view.unmount();
+  });
+
+  test("「設定」不帶頁面，打開一般的設定頁", () => {
+    const onOpenSetting = jest.fn();
+    const view = render(
+      <PopupFooter
+        reviewUrl=""
+        supportUrl=""
+        onOpenSetting={onOpenSetting}
+        apiSlug="OpenAI"
+      />
+    );
+
+    act(() => view.buttons()[0].click());
+
+    const [event, target] = onOpenSetting.mock.calls[0];
+    expect(event.type).toBe("click");
+    expect(target).toBeUndefined();
     view.unmount();
   });
 });

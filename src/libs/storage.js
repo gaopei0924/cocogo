@@ -8,6 +8,7 @@ import {
   STOKEY_FAB,
   STOKEY_TRANBOX,
   STOKEY_SUBTITLE_POS,
+  STOKEY_PANEL,
   STOKEY_SYNC,
   STOKEY_BDAUTH,
   STOKEY_RULESCACHE_PREFIX,
@@ -402,20 +403,40 @@ export const putFab = (obj) => putObj(STOKEY_FAB, obj);
 
 // --- 交互翻译框 (TranBox UI) 位置与大小存取 ---
 export const getTranBox = () => getObj(STOKEY_TRANBOX);
-export const putTranBox = (obj) => putObj(STOKEY_TRANBOX, obj);
-// 节流处理高频更新的 TranBox 位置写入。
-// 視窗大小一變就會寫一次，沒有人等結果：擴充功能更新後舊分頁寫不進去時安靜略過（見 runDetached）
-export const debouncePutTranBox = debounce(
-  (obj) => runDetached(() => putTranBox(obj)),
-  300
-);
+// 給的是使用者剛剛動過的：大小 { w, h }、位置 { x, y, vh }，或兩樣都有。沒給的那一樣，存著的不變：
+// 同時開著好幾個分頁時，比較早打開的那一頁記著的是舊的，不能拿來蓋掉他後來在別頁調好的。
+// 他自己放過的位置（own）也不會被別的分頁蓋掉：那一頁比他放的時候更早打開，框還在預設的地方，
+// 在那裡拉左邊、上面時位置會跟著變，一樣只寫大小
+export const putTranBox = ({ w, h, ...place }) =>
+  updateObj(STOKEY_TRANBOX, (cur) => ({
+    ...cur,
+    ...(w > 0 && h > 0 && { w, h }),
+    ...(cur?.own && !place.own ? null : place),
+  }));
+// 拖動時一路上會呼叫很多次，停下來 0.3 秒才寫一次；這段時間裡動過的都留著，先拖再拉大小兩樣都存得到。
+// 使用者拖動框時會寫，沒有人等結果：擴充功能更新後舊分頁寫不進去時安靜略過（見 runDetached）
+let tranBoxChange = null;
+const writeTranBoxChange = debounce(() => {
+  const change = tranBoxChange;
+  tranBoxChange = null;
+  runDetached(() => putTranBox(change));
+}, 300);
+export const debouncePutTranBox = (change) => {
+  tranBoxChange = { ...tranBoxChange, ...change };
+  writeTranBoxChange();
+};
 
-// --- 影片字幕框位置存取（{ bottomRatio }：距離播放器底部的高度比例）---
+// --- 影片字幕框的位置與大小存取（{ bottomRatio, zoom }：距離播放器底部的高度比例、倍率）---
 export const getSubtitlePos = () => getObj(STOKEY_SUBTITLE_POS);
-// 舊分頁在擴充功能更新後寫不進去會丟錯；位置沒存到不影響使用，所以吞掉
+// 位置與大小各自寫自己的那一項，排隊一次寫一件：拖完馬上連按「＋」時才不會讀到舊的，把剛選好的大小蓋回去。
+// 舊分頁在擴充功能更新後寫不進去會丟錯；沒存到不影響使用，所以吞掉
 export const putSubtitlePos = (obj) =>
-  putObj(STOKEY_SUBTITLE_POS, obj).catch(() => {});
+  updateObj(STOKEY_SUBTITLE_POS, (cur) => ({ ...cur, ...obj })).catch(() => {});
 export const debouncePutSubtitlePos = debounce(putSubtitlePos, 300);
+
+// --- Cocogo 面板的狀態存取（{ moreOptions }：「更多選項」是不是展開的）---
+export const getPanelState = () => getObj(STOKEY_PANEL);
+export const putPanelState = (obj) => putObj(STOKEY_PANEL, obj);
 
 // --- 云同步元数据 (Sync Settings & Timestamps) 存取 ---
 export const getSync = () => getObj(STOKEY_SYNC);

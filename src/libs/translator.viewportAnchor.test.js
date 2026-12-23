@@ -13,7 +13,7 @@ jest.mock("./log", () => ({
 
 const { apiTranslate } = require("../apis");
 const { Translator } = require("./translator");
-const { DEFAULT_API_LIST, OPT_TRANS_OPENAI } = require("../config");
+const { APP_CONSTS, DEFAULT_API_LIST, OPT_TRANS_OPENAI } = require("../config");
 
 const baseApi = {
   ...DEFAULT_API_LIST.find((api) => api.apiType === OPT_TRANS_OPENAI),
@@ -75,6 +75,8 @@ describe("Translator measures the viewport once per batch of changes", () => {
     anchor.getBoundingClientRect = () => ({ top: 10, width: 100, height: 20 });
     document.elementFromPoint = jest.fn(() => anchor);
     window.scrollBy = jest.fn();
+    // 已經往下捲了一段：停在最上面時不量（見最後一組測試）
+    document.documentElement.scrollTop = 500;
 
     apiTranslate.mockImplementation(({ text }) =>
       Promise.resolve({ trText: `譯文 ${text}`, isSame: false })
@@ -101,6 +103,7 @@ describe("Translator measures the viewport once per batch of changes", () => {
     global.IntersectionObserver = originalIntersectionObserver;
     global.CSSStyleSheet = originalCSSStyleSheet;
     delete document.elementFromPoint;
+    document.documentElement.scrollTop = 0;
     jest.runOnlyPendingTimers();
     jest.useRealTimers();
     jest.clearAllMocks();
@@ -183,6 +186,138 @@ describe("Translator measures the viewport once per batch of changes", () => {
 
     expect(textOf(0)).toBe("譯文 One");
     expect(document.elementFromPoint).toHaveBeenCalledTimes(1);
+  });
+
+  // 這個元素（沒給就是畫面中間的段落）被前面的譯文往下推了多少
+  const pushDown = (distance, element = document.getElementById("anchor")) => {
+    Object.defineProperty(document.documentElement, "scrollHeight", {
+      value: 5000,
+      configurable: true,
+    });
+    Object.defineProperty(document.documentElement, "clientHeight", {
+      value: 600,
+      configurable: true,
+    });
+    element.getBoundingClientRect = () => ({
+      top: 300 + (wrappers().length ? distance : 0),
+      width: 100,
+      height: 20,
+    });
+  };
+
+  afterEach(() => {
+    delete document.documentElement.scrollHeight;
+    delete document.documentElement.clientHeight;
+  });
+
+  describe("停在網頁最上面（剛打開就翻譯）", () => {
+    test("不捲動，標題留在畫面上", async () => {
+      document.documentElement.scrollTop = 0;
+      pushDown(180);
+
+      createTranslator();
+      await flushAsync();
+
+      expect(wrappers()).toHaveLength(PARAGRAPHS.length);
+      expect(window.scrollBy).not.toHaveBeenCalled();
+      expect(document.elementFromPoint).not.toHaveBeenCalled();
+    });
+
+    test("往下捲過之後才翻譯：照舊把正在讀的那一段留在原位", async () => {
+      document.documentElement.scrollTop = 500;
+      pushDown(180);
+
+      createTranslator();
+      await flushAsync();
+
+      expect(wrappers()).toHaveLength(PARAGRAPHS.length);
+      // 馬上到位：網頁設了平滑捲動時，照網頁的設定捲會打斷讀者正在捲的那一下
+      expect(window.scrollBy.mock.calls).toEqual([
+        [{ top: 180, behavior: "instant" }],
+      ]);
+    });
+
+    test("頂端被拉過頭（觸控板回彈，位置是負的）也算在最上面", async () => {
+      document.documentElement.scrollTop = -20;
+      pushDown(180);
+
+      createTranslator();
+      await flushAsync();
+
+      expect(window.scrollBy).not.toHaveBeenCalled();
+    });
+  });
+
+  // 窄視窗裡面板會蓋住畫面正中央。它的 host 排在網頁最底下，整頁多了多少譯文它就移多少：
+  // 拿它當基準的話，讀到一半按「翻譯」「隱藏原文」，頁面會自己跳走好幾段
+  describe("Cocogo 自己的介面蓋在畫面正中央", () => {
+    const cover = (id) => {
+      const host = document.createElement("div");
+      host.id = id;
+      document.body.appendChild(host);
+      pushDown(180);
+      pushDown(4388, host);
+      return host;
+    };
+    const anchorEl = () => document.getElementById("anchor");
+
+    afterEach(() => {
+      delete document.elementsFromPoint;
+    });
+
+    test.each([
+      ["面板", APP_CONSTS.popupID],
+      ["懸浮球", APP_CONSTS.fabID],
+      ["翻譯框", APP_CONSTS.boxID],
+    ])("%s：照底下正在讀的那一段補償", async (_, id) => {
+      const host = cover(id);
+      document.elementFromPoint.mockImplementation(() => host);
+      document.elementsFromPoint = jest.fn(() => [
+        host,
+        anchorEl(),
+        document.body,
+      ]);
+
+      createTranslator();
+      await flushAsync();
+
+      expect(wrappers()).toHaveLength(PARAGRAPHS.length);
+      expect(window.scrollBy.mock.calls).toEqual([
+        [{ top: 180, behavior: "instant" }],
+      ]);
+    });
+
+    test.each([
+      ["底下沒有網頁的元素", (host) => jest.fn(() => [host])],
+      ["瀏覽器沒有 elementsFromPoint", () => undefined],
+    ])("%s：換下一個點，不拿自己的介面當基準", async (_, listAt) => {
+      const host = cover(APP_CONSTS.popupID);
+      const center = Math.floor(window.innerHeight * 0.5);
+      document.elementFromPoint.mockImplementation((x, y) =>
+        y === center ? host : anchorEl()
+      );
+      document.elementsFromPoint = listAt(host);
+
+      createTranslator();
+      await flushAsync();
+
+      expect(window.scrollBy.mock.calls).toEqual([
+        [{ top: 180, behavior: "instant" }],
+      ]);
+    });
+
+    test("沒被蓋住時和以前一樣，每次只問一個元素", async () => {
+      cover(APP_CONSTS.popupID);
+      document.elementsFromPoint = jest.fn(() => []);
+
+      createTranslator();
+      await flushAsync();
+
+      expect(window.scrollBy.mock.calls).toEqual([
+        [{ top: 180, behavior: "instant" }],
+      ]);
+      expect(document.elementsFromPoint).not.toHaveBeenCalled();
+    });
   });
 
   test("整批工作裡沒有任何變動就完全不量", async () => {

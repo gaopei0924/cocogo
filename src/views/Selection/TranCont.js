@@ -1,4 +1,3 @@
-import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import CircularProgress from "@mui/material/CircularProgress";
 import Stack from "@mui/material/Stack";
@@ -18,13 +17,9 @@ import { useSetting } from "../../hooks/Setting";
 import { fromGoogle2Text, toGoogle2Text } from "../../libs/google2Text";
 import { TRANBOX_RESULT_PROPS } from "../../libs/tranboxResult";
 import { kissLog } from "../../libs/log";
-import {
-  formatServiceErrorLog,
-  formatServiceErrorText,
-} from "../../libs/pageErrorText";
-import { canRetryServiceError } from "../../libs/serviceRetry";
+import { formatServiceErrorLog } from "../../libs/pageErrorText";
 import CopyBtn from "./CopyBtn";
-import RetryBtn from "./RetryBtn";
+import ServiceError from "./ServiceError";
 
 /**
  * 判断划词翻译结果是否允许进行可见的流式渲染。
@@ -188,6 +183,8 @@ function TranslationText({ text, lang }) {
  * @param {string} props.apiSlug 选用的翻译 API 唯一标识。
  * @param {Array<Object>} props.transApis 可用翻译 API 配置列表。
  * @param {boolean} [props.simpleStyle=false] 是否使用极简文本样式渲染。
+ * @param {boolean} [props.showCopy=false] 精簡樣式也留著「複製」：框太矮自動收起選單時用，
+ *   使用者自己選的精簡模式照舊只有譯文。
  * @returns {JSX.Element|null} 单个翻译服务商的结果视图。
  */
 export default function TranCont({
@@ -197,6 +194,7 @@ export default function TranCont({
   apiSlug,
   transApis,
   simpleStyle = false,
+  showCopy = false,
 }) {
   const i18n = useI18n();
   const { setting } = useSetting();
@@ -213,22 +211,12 @@ export default function TranCont({
     () => transApis.find((api) => api.apiSlug === apiSlug),
     [transApis, apiSlug]
   );
-  // 🔒 翻譯框在網頁讀得到的 open shadow root 裡：error 存原始錯誤，畫面只顯示狀態碼與簡短說明
-  const errorText = error
-    ? formatServiceErrorText(error, { i18n, apiSetting })
-    : "";
-  const retryButton =
-    error && canRetryServiceError(error) ? (
-      <RetryBtn
-        serviceName={apiSetting?.apiName}
-        onRetry={() => {
-          // 同一次渲染就收起按鈕、顯示載入中：連按兩下也只會再送一次
-          setError("");
-          setLoading(true);
-          setRetryNonce((nonce) => nonce + 1);
-        }}
-      />
-    ) : null;
+  const handleRetry = () => {
+    // 同一次渲染就收起按鈕、顯示載入中：連按兩下也只會再送一次
+    setError("");
+    setLoading(true);
+    setRetryNonce((nonce) => nonce + 1);
+  };
 
   // 送出前就決定會不會改用 Google 翻譯（與 apiTranslate 同一個判斷），
   // 文字一送出就往 Google 去了，載入中與翻譯失敗時也要標出實際送往的服務
@@ -360,7 +348,10 @@ export default function TranCont({
                 sx={{ flex: "0 0 auto", mt: "0.45em" }} // 對齊 1.75 行高的第一行中線
               />
             )}
-            <TranslationText text={trText} lang={toLang} />
+            <Box sx={{ flex: "1 1 auto", minWidth: 0 }}>
+              <TranslationText text={trText} lang={toLang} />
+            </Box>
+            {showCopy && <CopyBtn text={trText} title={i18n("copy")} />}
           </Stack>
         ) : loading ? (
           <CircularProgress size={16} />
@@ -376,11 +367,14 @@ export default function TranCont({
           </Typography>
         )}
         {error && (
-          <Alert severity="error" sx={{ mt: trText ? 1 : 0 }}>
-            {errorText}
-          </Alert>
+          <ServiceError
+            error={error}
+            apiSetting={apiSetting}
+            serviceName={apiSetting.apiName}
+            onRetry={handleRetry}
+            sx={{ mt: trText ? 1 : 0 }}
+          />
         )}
-        {retryButton}
       </Box>
     );
   }
@@ -427,11 +421,14 @@ export default function TranCont({
 
       {trText && <TranslationText text={trText} lang={toLang} />}
       {error && (
-        <Alert severity="error" sx={{ py: 0, mt: trText ? 1 : 0 }}>
-          {errorText}
-        </Alert>
+        <ServiceError
+          error={error}
+          apiSetting={apiSetting}
+          serviceName={apiSetting.apiName}
+          onRetry={handleRetry}
+          sx={{ py: 0, mt: trText ? 1 : 0 }}
+        />
       )}
-      {retryButton}
     </Box>
   );
 }

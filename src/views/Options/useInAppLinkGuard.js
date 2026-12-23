@@ -39,8 +39,8 @@ const findInAppHashLink = (target) => {
  * 所以在 document 的捕獲階段先攔下點擊，確認之後再重新點一次同一個連結，
  * 讓 NavLink 照原本的方式切換頁面。瀏覽器的上一頁按鈕不在攔截範圍內。
  *
- * @param {(proceed: () => void) => boolean} guard 回傳 true 表示要攔下；
- *   之後由 guard 決定要不要呼叫 proceed 繼續前往連結
+ * @param {(proceed: () => void, href: string) => boolean} guard 回傳 true 表示要攔下；
+ *   之後由 guard 決定要不要呼叫 proceed 繼續前往連結。href 是連結要去的地方（`#/rules?focus=…`）
  */
 export default function useInAppLinkGuard(guard) {
   const guardRef = useRef(guard);
@@ -70,7 +70,7 @@ export default function useInAppLinkGuard(guard) {
         }
       };
 
-      if (guardRef.current(proceed)) {
+      if (guardRef.current(proceed, anchor.getAttribute("href"))) {
         event.preventDefault();
         event.stopPropagation();
       }

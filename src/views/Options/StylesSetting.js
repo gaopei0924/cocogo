@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from "react";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import CodeField from "./CodeField";
+import RefreshHint from "./RefreshHint";
 import Button from "@mui/material/Button";
 import { useI18n } from "../../hooks/I18n";
 import Typography from "@mui/material/Typography";
@@ -346,6 +347,8 @@ export default function StylesSetting() {
   return (
     <Box>
       <Stack spacing={3}>
+        <RefreshHint kind="save" />
+
         {/* 新增样式按钮 */}
         <Box>
           <Button

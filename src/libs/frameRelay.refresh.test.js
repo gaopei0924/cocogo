@@ -55,6 +55,23 @@ describe("重新翻譯畫面上的段落（MSG_TRANS_REFRESH）", () => {
     });
   });
 
+  test("把 iframe 回報的段數交回給發起的面板；🔒 只交回段數，不照轉其他內容", async () => {
+    const relay = (reply) =>
+      relayToFrames(
+        { action: MSG_TRANS_REFRESH },
+        { tab: { id: 7 }, frameId: 0 },
+        jest.fn().mockResolvedValue(reply)
+      );
+
+    await expect(
+      relay({ retranslated: 3, setting: { key: "secret" } })
+    ).resolves.toEqual({ retranslated: 3 });
+    // 沒有 frame 重送時沒有人回覆；看不懂的回覆當成沒有
+    await expect(relay(undefined)).resolves.toBe(true);
+    await expect(relay({ retranslated: 0 })).resolves.toBe(true);
+    await expect(relay({ retranslated: "many" })).resolves.toBe(true);
+  });
+
   test("不走油猴模式的 postMessage", () => {
     expect(isPostMessageRelayAction(MSG_TRANS_REFRESH)).toBe(false);
   });

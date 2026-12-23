@@ -1,8 +1,9 @@
 /**
- * Popup 與網頁面板的「重新翻譯畫面上的段落」按鈕（在「清除全部快取」下面）。
+ * Popup 與網頁面板的「重新翻譯畫面上的段落」按鈕。
  *
  * - 翻譯關著時不能按
  * - 工具列 Popup 用 sendTabMsg 送到分頁的每個 frame；網頁面板交給管理器（processActions）
+ * - 有真的重送才說「已要求」；一段都沒送（畫面上沒有翻好的段落、剛按過還在等回應）時照實說
  * - 說明寫出會重新送出、AI 服務會再計費、譯文可能一樣，螢幕閱讀器經 aria-describedby 念得到
  */
 import { act } from "react";
@@ -44,6 +45,13 @@ jest.mock("../../hooks/CustomStyles", () => ({
 
 jest.mock("../../libs/cache", () => ({
   tryClearCaches: jest.fn(() => Promise.resolve(true)),
+}));
+
+// 「更多選項」展開還是收起存在儲存裡（libs/storage.js 會連帶載入擴充功能 API）。
+// 這裡要看的東西多半在裡面，當成使用者上次留著展開；收起時的樣子見 PopupCont.moreOptions.test.js
+jest.mock("../../libs/storage", () => ({
+  getPanelState: async () => ({ moreOptions: true }),
+  putPanelState: async () => {},
 }));
 
 // rules.js 連帶載入儲存與擴充功能 API，這裡只留 PopupCont 用到的（同 PopupCont.test.js）
@@ -129,7 +137,7 @@ describe("PopupCont re-translate the paragraphs on screen", () => {
     getSiteRuleState.mockResolvedValue({ transOpen: false, pattern: "" });
   });
 
-  test("the clear-cache confirmation stays right under its own button, above this one", async () => {
+  test("the clear-cache confirmation stays right under its own button, away from this one", async () => {
     const view = await render();
     const clearButton = [...view.container.querySelectorAll("button")].find(
       (b) => b.textContent === "clear_all_cache"
@@ -141,19 +149,17 @@ describe("PopupCont re-translate the paragraphs on screen", () => {
 
     const alert = view.container.querySelector('[role="alertdialog"]');
     expect(alert).not.toBeNull();
-    // DOCUMENT_POSITION_FOLLOWING：確認訊息在「清除全部快取」之後、「重新翻譯畫面上的段落」之前
+    // DOCUMENT_POSITION_FOLLOWING：「重新翻譯畫面上的段落」在上面，確認訊息緊跟在「清除全部快取」後面
     expect(
-      clearButton.compareDocumentPosition(alert) &
+      view.button().compareDocumentPosition(clearButton) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
-    expect(
-      alert.compareDocumentPosition(view.button()) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
+    expect(clearButton.parentElement.nextElementSibling).toBe(alert);
     view.unmount();
   });
 
   test("the toolbar popup sends it to every frame of the tab", async () => {
+    sendTabMsg.mockResolvedValue({ retranslated: 3 });
     const view = await render();
 
     await view.click();
@@ -163,16 +169,47 @@ describe("PopupCont re-translate the paragraphs on screen", () => {
     view.unmount();
   });
 
-  test("the in-page panel hands it to the page's manager", async () => {
-    const processActions = jest.fn();
-    const view = await render({ isContent: true, processActions });
+  // 沒有 frame 回覆時是 undefined（見 libs/translatorManager.js 的 #handleBrowserMessage）
+  test("the toolbar popup says so when no frame had anything to send", async () => {
+    const view = await render();
 
     await view.click();
 
-    expect(processActions).toHaveBeenCalledWith({ action: MSG_TRANS_REFRESH });
-    expect(sendTabMsg).not.toHaveBeenCalledWith(MSG_TRANS_REFRESH);
+    expect(sendTabMsg).toHaveBeenCalledWith(MSG_TRANS_REFRESH);
+    expect(view.container.textContent).toContain("popup_retranslate_none");
+    expect(view.container.textContent).not.toContain("popup_retranslate_sent");
     view.unmount();
   });
+
+  test.each([
+    ["the page itself re-sent some", { retranslated: 2 }, "sent"],
+    [
+      "a chapter frame re-sent some",
+      Promise.resolve({ retranslated: 1 }),
+      "sent",
+    ],
+    ["nothing was re-sent", Promise.resolve({ retranslated: 0 }), "none"],
+  ])(
+    "the in-page panel asks the page's manager: %s",
+    async (_name, reply, shown) => {
+      const processActions = jest.fn(() => reply);
+      const view = await render({ isContent: true, processActions });
+
+      await view.click();
+
+      expect(processActions).toHaveBeenCalledWith({
+        action: MSG_TRANS_REFRESH,
+      });
+      expect(sendTabMsg).not.toHaveBeenCalledWith(MSG_TRANS_REFRESH);
+      expect(view.container.textContent).toContain(
+        `popup_retranslate_${shown}`
+      );
+      expect(view.container.textContent).not.toContain(
+        `popup_retranslate_${shown === "sent" ? "none" : "sent"}`
+      );
+      view.unmount();
+    }
+  );
 
   test("cannot be pressed while translation is off", async () => {
     const view = await render({ transOpen: "false" });
@@ -200,7 +237,7 @@ describe("PopupCont re-translate the paragraphs on screen", () => {
     await view.click();
 
     expect(kissLog).toHaveBeenCalledWith("retranslate visible", error);
-    expect(view.container.textContent).not.toContain("popup_retranslate_sent");
+    expect(view.container.textContent).not.toContain("popup_retranslate_");
     view.unmount();
   });
 });

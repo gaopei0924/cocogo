@@ -3,6 +3,12 @@ import { apiMicrosoftDict } from "../apis/index.js";
 import { getSettingWithDefault } from "../libs/storage.js";
 import { BRAND_COLOR, BRAND_COLOR_STRONG } from "../config/brand";
 import { publishAddWord, subscribeAddWord } from "../libs/addWordChannel";
+import {
+  moveMouseBy,
+  moveMouseOnto,
+  sendMouse,
+  slideUnderMouse,
+} from "./mouse.testUtils";
 
 jest.mock("../libs/storage.js", () => ({
   getSettingWithDefault: jest.fn(() => Promise.resolve({ darkMode: "light" })),
@@ -21,12 +27,6 @@ jest.mock("../libs/trustedEvent", () => {
       event?.mockTrusted === true || actual.isTrustedEvent(event),
   };
 });
-
-const realPointerEnter = () => {
-  const event = new Event("pointerenter");
-  event.mockTrusted = true;
-  return event;
-};
 
 function createVideoElement({ playerHeight = 360 } = {}) {
   document.body.innerHTML = '<div id="secondary-inner"></div>';
@@ -47,6 +47,11 @@ function createVideoElement({ playerHeight = 360 } = {}) {
   });
   Object.defineProperty(video, "play", {
     value: jest.fn(() => Promise.resolve()),
+    configurable: true,
+  });
+  Object.defineProperty(video, "readyState", {
+    value: 4,
+    writable: true,
     configurable: true,
   });
   Object.defineProperty(video, "__setPlayerHeight", {
@@ -118,6 +123,27 @@ describe("YouTubeSubtitleList", () => {
     manager.destroy();
   });
 
+  // 選單上就有「字幕大小 200%」，清單標題還寫著 [100%] 的話，看起來像字幕大小
+  test("標題只在還在處理時寫百分比，處理完就只寫「雙語字幕」", async () => {
+    const i18n = (key) => ({ bilingual_subtitles: "雙語字幕" })[key] || "";
+    const manager = new YouTubeSubtitleList(createVideoElement(), i18n);
+    const title = () => manager.subtitleTabEl.textContent;
+
+    manager.initialize([subtitle], [], 0);
+    expect(title()).toBe("雙語字幕 [0%]");
+    manager.setBilingualSubtitles([subtitle], 99);
+    expect(title()).toBe("雙語字幕 [99%]");
+    manager.setBilingualSubtitles([subtitle], 100);
+    expect(title()).toBe("雙語字幕");
+    // 換了影片、重新處理：又寫上
+    manager.setBilingualSubtitles([subtitle], 40);
+    expect(title()).toBe("雙語字幕 [40%]");
+
+    await Promise.resolve();
+    await Promise.resolve();
+    manager.destroy();
+  });
+
   test("matches the subtitle panel height to the YouTube player", async () => {
     const videoEl = createVideoElement({ playerHeight: 420 });
     const manager = new YouTubeSubtitleList(videoEl);
@@ -181,9 +207,7 @@ describe("YouTubeSubtitleList", () => {
       100
     );
     renderVisibleSubtitleItems(manager);
-    document
-      .querySelector(".kiss-subtitle-word")
-      .dispatchEvent(realPointerEnter());
+    moveMouseOnto(document.querySelector(".kiss-subtitle-word"));
     jest.advanceTimersByTime(300);
     await apiMicrosoftDict.mock.results[0].value;
     await Promise.resolve();
@@ -220,7 +244,7 @@ describe("YouTubeSubtitleList", () => {
     renderVisibleSubtitleItems(manager);
     const word = document.querySelector(".kiss-subtitle-word");
 
-    word.dispatchEvent(realPointerEnter());
+    moveMouseOnto(word);
     jest.advanceTimersByTime(300);
     await apiMicrosoftDict.mock.results[0].value;
     await Promise.resolve();
@@ -237,22 +261,1113 @@ describe("YouTubeSubtitleList", () => {
     manager.destroy();
   });
 
-  test("jumps only when clicking the time label", async () => {
-    const videoEl = createVideoElement();
-    const manager = new YouTubeSubtitleList(videoEl);
+  // 以前只有前面那個小小的時間標籤按得到，整句滑過去會變亮、按了卻沒有反應
+  describe("點清單裡的句子", () => {
+    // 60 句，每句 3 秒；畫面上每一列高 72（加上間距 4），清單可見的範圍高 300
+    const LINES = Array.from({ length: 60 }, (_, index) => ({
+      start: index * 3000,
+      end: index * 3000 + 2800,
+      text: `line number ${index}`,
+      translation: `第 ${index} 句`,
+    }));
+    let videoEl;
+    let manager;
 
-    manager.initialize([{ ...subtitle, start: 33000 }], [], 100);
-    renderVisibleSubtitleItems(manager);
+    const openList = async (options) => {
+      videoEl = createVideoElement();
+      manager = new YouTubeSubtitleList(videoEl, () => "", options);
+      manager.initialize(
+        LINES.map((line) => ({ ...line })),
+        [],
+        100
+      );
+      renderVisibleSubtitleItems(manager);
+      manager._renderVirtualSubtitles(true);
+      // 面板的主題色是讀完設定後才非同步寫入
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const row = (index) =>
+      document.querySelector(`.kiss-youtube-item[data-index="${index}"]`);
+    const textOf = (index) =>
+      row(index).querySelector(".kiss-youtube-original");
+    const timeOf = (index) => row(index).querySelector("button");
+    const activeRow = () =>
+      document.querySelector(".kiss-youtube-item.active-subtitle")?.dataset
+        .index;
 
-    document.querySelector(".kiss-youtube-original").click();
-    expect(videoEl.currentTime).toBe(0);
+    /** 滑鼠按一下：按下去、放開；moved 是放開時離按下去的地方多遠，times 是連點的第幾下。 */
+    const mouseClick = (element, { moved = 0, times = 1 } = {}) => {
+      const at = { bubbles: true, cancelable: true, clientX: 50, clientY: 50 };
+      const down = new MouseEvent("mousedown", { ...at, detail: times });
+      element.dispatchEvent(down);
+      element.dispatchEvent(
+        new MouseEvent("click", { ...at, clientX: 50 + moved, detail: times })
+      );
+      return down;
+    };
+    const selectText = (element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+    };
+    // 連點兩下是選一個字：要等這麼久才知道是不是只點一下
+    const settleClick = () => jest.advanceTimersByTime(300);
 
-    document.querySelector(".kiss-youtube-item span").click();
-    expect(videoEl.currentTime).toBe(33);
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest
+        .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+        .mockImplementation(function height() {
+          return this.classList.contains("kiss-youtube-item") ? 72 : 0;
+        });
+    });
 
-    await Promise.resolve();
-    await Promise.resolve();
-    manager.destroy();
+    afterEach(() => {
+      manager?.destroy();
+      window.getSelection().removeAllRanges();
+      jest.restoreAllMocks();
+    });
+
+    test("按句子的任何地方：影片跳到那一句的開始、接著播，那一句標示起來", async () => {
+      await openList();
+
+      mouseClick(textOf(3));
+      settleClick();
+      expect(videoEl.currentTime).toBe(9);
+      expect(videoEl.play).toHaveBeenCalledTimes(1);
+      expect(activeRow()).toBe("3");
+
+      // 譯文、句子旁邊的空白也一樣
+      mouseClick(row(2).querySelector(".kiss-youtube-translation"));
+      settleClick();
+      expect(videoEl.currentTime).toBe(6);
+      mouseClick(row(4));
+      settleClick();
+      expect(videoEl.currentTime).toBe(12);
+    });
+
+    test("看得出來可以按：整列的游標是手指，按下去馬上換底色，跳過去之後恢復", async () => {
+      await openList();
+      expect(row(3).style.cursor).toBe("pointer");
+      // jsdom 不收 var()，讀不回來，改看寫進去的是什麼
+      const background = jest.spyOn(
+        Object.getPrototypeOf(row(3).style),
+        "backgroundColor",
+        "set"
+      );
+
+      mouseClick(textOf(3));
+      expect(background).toHaveBeenLastCalledWith("var(--kt-active-bg)");
+      settleClick();
+      expect(background).toHaveBeenLastCalledWith("");
+    });
+
+    test("有選取文字時不跳", async () => {
+      await openList();
+
+      selectText(textOf(3));
+      textOf(3).click();
+      settleClick();
+
+      expect(videoEl.currentTime).toBe(0);
+    });
+
+    test("清單裡有選取的文字時，按一下只是取消選取；再按才跳", async () => {
+      await openList();
+      selectText(textOf(3));
+      // 瀏覽器在按下去的那一刻就清掉選取，等到 click 已經看不出來了
+      const clearSelection = () => window.getSelection().removeAllRanges();
+      document.body.addEventListener("mousedown", clearSelection);
+
+      mouseClick(textOf(4));
+      settleClick();
+      expect(videoEl.currentTime).toBe(0);
+
+      mouseClick(textOf(4));
+      settleClick();
+      expect(videoEl.currentTime).toBe(12);
+      document.body.removeEventListener("mousedown", clearSelection);
+    });
+
+    test("別的地方有選取的文字（例如影片說明），點清單照樣跳", async () => {
+      await openList();
+      const description = document.createElement("p");
+      description.textContent = "video description";
+      document.body.appendChild(description);
+      selectText(description);
+      const clearSelection = () => window.getSelection().removeAllRanges();
+      document.body.addEventListener("mousedown", clearSelection);
+
+      mouseClick(textOf(4));
+      settleClick();
+
+      expect(videoEl.currentTime).toBe(12);
+      document.body.removeEventListener("mousedown", clearSelection);
+    });
+
+    test.each([
+      [3, 9],
+      [5, 0],
+    ])("按下到放開移動 %s px", async (moved, currentTime) => {
+      await openList();
+
+      mouseClick(textOf(3), { moved });
+      settleClick();
+
+      expect(videoEl.currentTime).toBe(currentTime);
+    });
+
+    test("連點兩下是選一個字，不跳；清單也不會在兩下之間捲走", async () => {
+      await openList();
+      const { scrollTop } = manager.subtitleScrollContainer;
+
+      mouseClick(textOf(10));
+      jest.advanceTimersByTime(150);
+      expect(manager.subtitleScrollContainer.scrollTop).toBe(scrollTop);
+      mouseClick(textOf(10), { times: 2 });
+      settleClick();
+
+      expect(videoEl.currentTime).toBe(0);
+      expect(videoEl.play).not.toHaveBeenCalled();
+    });
+
+    test("時間標籤是真的按鈕：按一下馬上跳，而且只跳一次", async () => {
+      await openList();
+      const jump = jest.spyOn(manager, "jumpToTime");
+      expect(timeOf(3).type).toBe("button");
+      expect(timeOf(3).textContent.trim()).toBe("0:09");
+      // 螢幕閱讀器念得出這是哪一句
+      expect(
+        document.getElementById(timeOf(3).getAttribute("aria-describedby"))
+          .textContent
+      ).toBe("line number 3");
+
+      mouseClick(timeOf(3));
+      expect(videoEl.currentTime).toBe(9);
+      settleClick();
+      expect(jump).toHaveBeenCalledTimes(1);
+
+      // 連點兩下的第二下：清單已經捲過去，滑鼠下面換成別句了
+      mouseClick(timeOf(5), { times: 2 });
+      expect(videoEl.currentTime).toBe(9);
+    });
+
+    // 按鈕留著焦點的話，接下來按空白鍵想暫停，會變成又跳回這一句
+    test("用滑鼠按時間標籤不會把鍵盤焦點留在上面", async () => {
+      await openList();
+
+      expect(mouseClick(timeOf(3)).defaultPrevented).toBe(true);
+      // 文字上不能擋：擋了就選不了字
+      expect(mouseClick(textOf(3)).defaultPrevented).toBe(false);
+    });
+
+    test("在時間標籤上按 Enter、空白鍵由按鈕自己處理，不會傳出去變成播放或暫停", async () => {
+      await openList();
+      const youtube = jest.fn();
+      document.addEventListener("keydown", youtube);
+      document.addEventListener("keyup", youtube);
+
+      ["Enter", " "].forEach((key) =>
+        ["keydown", "keyup"].forEach((type) => {
+          const event = new KeyboardEvent(type, {
+            key,
+            bubbles: true,
+            cancelable: true,
+          });
+          timeOf(3).dispatchEvent(event);
+          expect(event.defaultPrevented).toBe(false);
+        })
+      );
+      expect(youtube).not.toHaveBeenCalled();
+      // 瀏覽器接著送出的 click（detail 是 0），頁面上有選取的文字也照樣跳
+      selectText(textOf(3));
+      timeOf(3).click();
+      expect(videoEl.currentTime).toBe(9);
+
+      // 其他快速鍵照常給 YouTube
+      timeOf(3).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", bubbles: true })
+      );
+      expect(youtube).toHaveBeenCalledTimes(1);
+      document.removeEventListener("keydown", youtube);
+      document.removeEventListener("keyup", youtube);
+    });
+
+    // 幾百句的影片，每一句都要按一次 Tab 的話，走不到清單下面的推薦影片
+    test("整張清單只佔一個 Tab 停留點（正在播的那一句），上下鍵換句", async () => {
+      await openList();
+      const tabStops = () =>
+        Array.from(document.querySelectorAll(".kiss-youtube-item"))
+          .filter((li) => li.querySelector("button").tabIndex === 0)
+          .map((li) => li.dataset.index);
+      const press = (key) => {
+        const event = new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+        });
+        document.activeElement.dispatchEvent(event);
+        return event;
+      };
+      expect(tabStops()).toEqual(["0"]);
+      manager._setActiveSubtitle(4);
+      expect(tabStops()).toEqual(["4"]);
+
+      timeOf(4).focus();
+      expect(press("ArrowDown").defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(timeOf(5));
+      expect(tabStops()).toEqual(["5"]);
+      press("ArrowUp");
+      press("ArrowUp");
+      expect(document.activeElement).toBe(timeOf(3));
+
+      // 第一句再往上：留在原地
+      timeOf(0).focus();
+      press("ArrowUp");
+      expect(document.activeElement).toBe(timeOf(0));
+    });
+
+    test("一直按下鍵可以走到還沒畫出來的句子", async () => {
+      await openList();
+      expect(row(40)).toBeNull();
+      timeOf(0).focus();
+
+      for (let i = 0; i < 40; i++) {
+        document.activeElement.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })
+        );
+        // 瀏覽器會把焦點所在的那一句捲進來；jsdom 不會捲，照瀏覽器的結果補上
+        const { offsetTop, scroll } = {
+          offsetTop: parseFloat(row(i + 1).style.top),
+          scroll: manager.subtitleScrollContainer,
+        };
+        scroll.scrollTop = Math.max(0, offsetTop - 200);
+        manager._renderVirtualSubtitles();
+      }
+
+      expect(document.activeElement).toBe(timeOf(40));
+    });
+
+    // 以前每次重畫都把整批列丟掉重建：正在按的那一下、選到一半的文字、鍵盤焦點都跟著不見
+    describe("重畫時沿用還在畫面上的列", () => {
+      test("翻譯回來、跳過去之後，還是同一列、同一顆按鈕，焦點也還在", async () => {
+        await openList();
+        const before = row(3);
+        timeOf(3).focus();
+
+        manager.updateSingleSubtitle({ start: 9000, translation: "新的譯文" });
+        jest.runOnlyPendingTimers();
+        manager.jumpToTime(9000, 3);
+        manager._renderVirtualSubtitles(true);
+
+        expect(row(3)).toBe(before);
+        expect(document.activeElement).toBe(timeOf(3));
+        expect(
+          before.querySelector(".kiss-youtube-translation").textContent
+        ).toBe("新的譯文");
+        expect(activeRow()).toBe("3");
+      });
+
+      test("捲到別的地方：離開範圍的列拿掉，新的列照順序補上；停著焦點的那一列留著", async () => {
+        await openList();
+        timeOf(2).focus();
+
+        manager.subtitleScrollContainer.scrollTop = 40 * 76;
+        manager._renderVirtualSubtitles();
+        const indexes = Array.from(
+          document.querySelectorAll(".kiss-youtube-item"),
+          (li) => Number(li.dataset.index)
+        );
+        expect(indexes).toEqual([...indexes].sort((a, b) => a - b));
+        expect(indexes).toContain(2);
+        expect(indexes).not.toContain(3);
+        expect(indexes).toContain(40);
+        expect(document.activeElement).toBe(timeOf(2));
+
+        // 焦點離開之後就不用留了
+        timeOf(2).blur();
+        manager.subtitleScrollContainer.scrollTop = 41 * 76;
+        manager._renderVirtualSubtitles(true);
+        expect(row(2)).toBeNull();
+      });
+
+      test("字幕換了內容（AI 斷句重排），那一列就重建", async () => {
+        await openList();
+        const before = row(3);
+
+        manager.setBilingualSubtitles(
+          LINES.map((line, index) => ({ ...line, text: `new ${index}` }))
+        );
+        manager._renderVirtualSubtitles(true);
+
+        expect(row(3)).not.toBe(before);
+        expect(textOf(3).textContent).toBe("new 3");
+        expect(document.querySelectorAll('[data-index="3"]')).toHaveLength(1);
+      });
+
+      test("停著鍵盤焦點的那一句換了內容：焦點接到新的按鈕上", async () => {
+        await openList();
+        const before = timeOf(3);
+        before.focus();
+
+        manager.setBilingualSubtitles(
+          LINES.map((line, index) => ({ ...line, text: `new ${index}` }))
+        );
+        manager._renderVirtualSubtitles(true);
+
+        expect(timeOf(3)).not.toBe(before);
+        expect(document.activeElement).toBe(timeOf(3));
+      });
+    });
+
+    test("鍵盤停到的那一句和滑鼠移到的一樣變亮", async () => {
+      await openList();
+      expect(row(3).style.opacity).toBe("0.6");
+
+      timeOf(3).focus();
+      expect(row(3).style.opacity).toBe("1");
+      timeOf(3).blur();
+      expect(row(3).style.opacity).toBe("0.6");
+    });
+
+    test("停留查字開著時，按單字也照樣跳；排著的查詢取消，說明不會跳出來", async () => {
+      await openList({ enableHoverLookup: true });
+      const word = textOf(3).querySelector(".kiss-subtitle-word");
+
+      moveMouseOnto(word);
+      jest.advanceTimersByTime(100);
+      mouseClick(word);
+      jest.advanceTimersByTime(1000);
+
+      expect(videoEl.currentTime).toBe(9);
+      expect(apiMicrosoftDict).not.toHaveBeenCalled();
+      expect(document.querySelector(".kiss-word-tooltip")).toBeNull();
+    });
+
+    test("按下去之後清單馬上關掉（換影片），不會再跳", async () => {
+      await openList();
+
+      mouseClick(textOf(3));
+      manager.destroy();
+      settleClick();
+
+      expect(videoEl.currentTime).toBe(0);
+    });
+  });
+
+  // 以前只有播放中每 200 毫秒對一次：暫停時拖時間軸、按左右鍵，清單還停在原來那一句；
+  // 插播廣告時又會跟著廣告的時間跑回開頭
+  describe("影片跳到別的時間，清單跟到那一句", () => {
+    const LINES = Array.from({ length: 60 }, (_, index) => ({
+      start: index * 3000,
+      end: index * 3000 + 2800,
+      text: `line number ${index}`,
+      translation: `第 ${index} 句`,
+    }));
+    const VIEW = 300; // 清單可見範圍的高度
+    let videoEl;
+    let manager;
+    let rowHeight; // (index) => 這一列真正的高度；第一次畫之前清單只能用估的（76）
+
+    const frames = (count = 5) => jest.advanceTimersByTime(16 * count);
+    const openList = async (subtitles = LINES, options) => {
+      videoEl = createVideoElement();
+      manager = new YouTubeSubtitleList(videoEl, () => "", options);
+      manager.initialize(
+        subtitles.map((line) => ({ ...line })),
+        [],
+        100
+      );
+      renderVisibleSubtitleItems(manager);
+      frames();
+      // 面板的主題色是讀完設定後才非同步寫入
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const setPlaying = (playing) => {
+      Object.defineProperty(videoEl, "paused", {
+        value: !playing,
+        configurable: true,
+      });
+      videoEl.dispatchEvent(new Event(playing ? "play" : "pause"));
+    };
+    const seekTo = (seconds) => {
+      videoEl.currentTime = seconds;
+      videoEl.dispatchEvent(new Event("seeked"));
+      frames();
+    };
+    const list = () => manager.subtitleScrollContainer;
+    const active = () =>
+      document.querySelector(".kiss-youtube-item.active-subtitle");
+    const activeIndex = () => active() && Number(active().dataset.index);
+    /** 標示著的那一句，中間離清單可見範圍的中間差多少 px。 */
+    const offCenter = () => {
+      const top = parseFloat(active().style.top);
+      const middle = top + rowHeight(activeIndex()) / 2;
+      return Math.round(middle - (list().scrollTop + VIEW / 2));
+    };
+    /** 使用者用滾輪捲到某個位置。 */
+    const userScroll = (scrollTop) => {
+      list().scrollTop = scrollTop;
+      list().dispatchEvent(new Event("scroll"));
+      frames();
+    };
+    /** 播到這個時間（清單自己每 200 毫秒對一次播放位置）。 */
+    const playTo = (seconds) => {
+      videoEl.currentTime = seconds;
+      jest.advanceTimersByTime(200);
+      frames();
+    };
+    // 滑鼠真的移到清單上（mouseenter），或離開（mouseleave）
+    const pointer = (type) => {
+      if (type === "mouseenter") {
+        moveMouseOnto(manager.container, { kind: "mouse" });
+      } else sendMouse(manager.container, type);
+    };
+    // 滑鼠本來就在清單上，使用者又移動它
+    const moveOnList = () =>
+      moveMouseBy(manager.container, 20, { kind: "mouse" });
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      rowHeight = () => 72;
+      jest
+        .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+        .mockImplementation(function height() {
+          return this.classList.contains("kiss-youtube-item")
+            ? rowHeight(Number(this.dataset.index))
+            : 0;
+        });
+    });
+
+    afterEach(() => {
+      manager?.destroy();
+      jest.restoreAllMocks();
+    });
+
+    test("暫停時跳到別的時間：標示換成那一句，而且捲到中間", async () => {
+      await openList();
+
+      seekTo(121);
+
+      expect(activeIndex()).toBe(40);
+      expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+    });
+
+    // 跳到還沒載入的地方：seeked 要等影片載入才來
+    test("影片還在載入，清單就先到那一句", async () => {
+      await openList();
+
+      videoEl.currentTime = 121;
+      videoEl.dispatchEvent(new Event("seeking"));
+      frames();
+
+      expect(activeIndex()).toBe(40);
+    });
+
+    test("清單捲走之後，在同一句裡跳也會捲回來；跳到第一句之前就回到最上面", async () => {
+      await openList(LINES.slice(1));
+      seekTo(61);
+      expect(activeIndex()).toBe(19);
+      userScroll(0);
+
+      seekTo(62);
+      expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+
+      seekTo(0);
+      expect(active()).toBeNull();
+      expect(list().scrollTop).toBe(0);
+    });
+
+    // 秒換算成毫秒會差一點點（1.005 秒算出來是 1004.9999999999999）
+    test("跳到一句的開頭，標示的是那一句，不是上一句", async () => {
+      await openList([
+        { ...subtitle, start: 0, end: 1005 },
+        { ...subtitle, start: 1005, end: 2000 },
+      ]);
+
+      seekTo(1.005);
+
+      expect(activeIndex()).toBe(1);
+    });
+
+    test("暫停的那一刻也對一次：剛換句就暫停，標示不會停在上一句", async () => {
+      await openList();
+      setPlaying(true);
+      videoEl.currentTime = 3.05;
+
+      setPlaying(false);
+
+      expect(activeIndex()).toBe(1);
+    });
+
+    // 從右邊欄點一部推薦影片、手沒動：新影片的清單就出現在滑鼠底下。以前被當成「正在看清單」，
+    // 一直停在最上面那幾句，看不到正在播的那一句
+    describe("清單自己跑到沒有動的滑鼠底下", () => {
+      const slideListUnderMouse = () =>
+        slideUnderMouse(manager.container, { kind: "mouse" });
+
+      test("照樣跟著播放捲；使用者移動滑鼠才停下來，移開再跟上", async () => {
+        await openList();
+        slideListUnderMouse();
+        setPlaying(true);
+
+        playTo(31);
+        expect(activeIndex()).toBe(10);
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+
+        moveOnList();
+        const { scrollTop } = list();
+        playTo(61);
+        expect(activeIndex()).toBe(20);
+        expect(list().scrollTop).toBe(scrollTop);
+
+        pointer("mouseleave");
+        frames();
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+      });
+
+      test("滑鼠不動、直接用滾輪捲清單：是在看清單，播到下一句不會拉回去", async () => {
+        await openList();
+        slideListUnderMouse();
+        setPlaying(true);
+        playTo(31);
+
+        sendMouse(manager.container, "wheel");
+        userScroll(1200);
+        playTo(34);
+
+        expect(activeIndex()).toBe(11);
+        expect(list().scrollTop).toBe(1200);
+      });
+    });
+
+    // 點句子就是要從那裡接著看。以前滑鼠還停在清單上，就一直當成「正在看清單」：
+    // 播了幾句，正在播的那一句就捲出畫面；捲動時滑鼠底下換成別句的字，還會自己查那個字
+    describe("點一句跳過去，手不動", () => {
+      const itemAt = (index) =>
+        document.querySelector(`.kiss-youtube-item[data-index="${index}"]`);
+      const clickOn = (element) => {
+        element.click();
+        jest.advanceTimersByTime(300); // 點句子要等一下才跳：怕是連點兩下選字
+        frames();
+      };
+
+      test.each([
+        ["句子", ".kiss-youtube-original"],
+        ["時間標籤", ".kiss-youtube-time"],
+      ])(
+        "點%s：清單接著跟播放捲；手抖一下也照跟，使用者再移動滑鼠才停下來，移開再跟上",
+        async (_name, selector) => {
+          await openList();
+          setPlaying(true);
+          pointer("mouseenter");
+
+          clickOn(itemAt(2).querySelector(selector));
+          expect(videoEl.currentTime).toBe(6);
+          moveMouseBy(manager.container, 2, { kind: "mouse" });
+          playTo(31);
+          expect(activeIndex()).toBe(10);
+          expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+
+          moveOnList();
+          const { scrollTop } = list();
+          playTo(61);
+          expect(activeIndex()).toBe(20);
+          expect(list().scrollTop).toBe(scrollTop);
+
+          pointer("mouseleave");
+          frames();
+          expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+        }
+      );
+
+      test("清單捲過去，滑鼠底下換成別句的字：不查，清單也繼續跟", async () => {
+        apiMicrosoftDict.mockResolvedValue(null);
+        await openList(LINES, { enableHoverLookup: true });
+        setPlaying(true);
+        const wordIn = (index) =>
+          itemAt(index).querySelector(".kiss-subtitle-word");
+        pointer("mouseenter");
+        moveMouseOnto(wordIn(3));
+
+        clickOn(wordIn(3));
+        sendMouse(wordIn(3), "pointerleave");
+        slideUnderMouse(wordIn(2));
+        jest.advanceTimersByTime(5000);
+
+        expect(apiMicrosoftDict).not.toHaveBeenCalled();
+        expect(document.querySelector(".kiss-word-tooltip")).toBeNull();
+        playTo(31);
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+      });
+
+      test("播廣告時點了沒有跳：還是算在看清單", async () => {
+        await openList();
+        setPlaying(true);
+        pointer("mouseenter");
+        manager._isAdShowing = () => true;
+        clickOn(itemAt(2).querySelector(".kiss-youtube-original"));
+        manager._isAdShowing = () => false;
+
+        const { scrollTop } = list();
+        playTo(31);
+        expect(activeIndex()).toBe(10);
+        expect(list().scrollTop).toBe(scrollTop);
+      });
+    });
+
+    // 一次捲動（尤其是觸控板的餘勢）還沒停下來滑鼠就離開清單，瀏覽器會繼續把滾輪送到清單上。
+    // 以前這樣又算成「正在看清單」，而且不會再有「離開」：清單之後就一直停在那裡
+    test("滑鼠已經離開，滾輪的餘勢才到：清單照樣跟著播放捲", async () => {
+      await openList();
+      setPlaying(true);
+      pointer("mouseenter");
+      sendMouse(manager.container, "wheel");
+      userScroll(1200);
+
+      pointer("mouseleave");
+      sendMouse(manager.container, "wheel");
+      userScroll(1260);
+      playTo(31);
+
+      expect(activeIndex()).toBe(10);
+      expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+    });
+
+    // 換影片、關掉字幕時清單會重建：監聽留著的話會越積越多
+    test("銷毀時，清單外框上的監聽都拿掉", async () => {
+      await openList();
+      const { container } = manager;
+      slideUnderMouse(container, { kind: "mouse" });
+      const remove = jest.spyOn(container, "removeEventListener");
+
+      manager.destroy();
+
+      const removed = new Set(remove.mock.calls.map(([type]) => type));
+      expect([...removed].sort()).toEqual([
+        "mouseenter",
+        "mouseleave",
+        "mousemove",
+        "wheel",
+      ]);
+      ["mousemove", "wheel"].forEach((type) => sendMouse(container, type));
+      expect(manager._pointerInside).toBe(false);
+    });
+
+    describe("滑鼠停在清單上：只換標示，不捲動", () => {
+      test("跳到別的時間；滑鼠移開才捲過去", async () => {
+        await openList();
+        seekTo(30);
+        const { scrollTop } = list();
+        pointer("mouseenter");
+
+        seekTo(36);
+        expect(activeIndex()).toBe(12);
+        expect(list().scrollTop).toBe(scrollTop);
+
+        pointer("mouseleave");
+        frames();
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+      });
+
+      test("停著的時候換過句、又有譯文回來撐高了列：移開還是捲到現在這一句", async () => {
+        await openList();
+        seekTo(30);
+        pointer("mouseenter");
+        seekTo(36);
+
+        rowHeight = (index) => (index < 12 ? 118 : 72);
+        manager._renderVirtualSubtitles(true);
+        frames();
+        pointer("mouseleave");
+        frames();
+
+        expect(activeIndex()).toBe(12);
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+      });
+
+      describe("停在單字上查字", () => {
+        const word = (index) =>
+          document.querySelector(
+            `.kiss-youtube-item[data-index="${index}"] .kiss-subtitle-word`
+          );
+        const tooltip = () => document.querySelector(".kiss-word-tooltip");
+        const leave = (element) =>
+          element.dispatchEvent(new Event("pointerleave"));
+        const row = (index) =>
+          document.querySelector(`.kiss-youtube-item[data-index="${index}"]`);
+        // 停在第 index 句的第一個字上，直到說明打開；說明放在清單外面，所以滑鼠移過去就離開清單了
+        const openTooltip = async (index) => {
+          apiMicrosoftDict.mockResolvedValue(null);
+          await openList(LINES, { enableHoverLookup: true });
+          seekTo(30);
+          pointer("mouseenter");
+          moveMouseOnto(word(index));
+          jest.advanceTimersByTime(300);
+          expect(tooltip()).not.toBeNull();
+        };
+        const moveIntoTooltip = (index) => {
+          leave(word(index));
+          leave(row(index));
+          pointer("mouseleave");
+          jest.advanceTimersByTime(500);
+          tooltip().dispatchEvent(new Event("pointerenter"));
+        };
+
+        test("滑鼠移進說明裡看：清單不捲，說明關了才跟上", async () => {
+          await openTooltip(10);
+          const { scrollTop } = list();
+          moveIntoTooltip(10);
+
+          seekTo(36);
+          expect(activeIndex()).toBe(12);
+          expect(list().scrollTop).toBe(scrollTop);
+          expect(tooltip()).not.toBeNull();
+
+          leave(tooltip());
+          jest.advanceTimersByTime(1000);
+          expect(tooltip()).toBeNull();
+          expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+        });
+
+        test("離開單字、還在這一句上（看譯文）：說明留著；移到別句才關", async () => {
+          await openTooltip(10);
+
+          leave(word(10));
+          jest.advanceTimersByTime(5000);
+          expect(tooltip()).not.toBeNull();
+
+          leave(row(10));
+          moveMouseOnto(row(11));
+          jest.advanceTimersByTime(1000);
+          expect(tooltip()).toBeNull();
+        });
+
+        test("清單自己動了（譯文回來撐高前面的列）：滑鼠在說明裡看的不會被關掉", async () => {
+          await openTooltip(10);
+          moveIntoTooltip(10);
+
+          list().dispatchEvent(new Event("scroll"));
+
+          expect(tooltip()).not.toBeNull();
+        });
+
+        // 列整個換掉時，原來那個字不會收到「滑鼠離開」：說明留著的話，清單會以為還有人在看，再也不跟
+        test("那一句被換掉（AI 斷句重排）：說明關掉，清單照常跟上", async () => {
+          await openTooltip(10);
+          pointer("mouseleave");
+
+          manager.setBilingualSubtitles(
+            LINES.map((line) => ({ ...line, text: `new ${line.text}` }))
+          );
+          frames();
+          jest.advanceTimersByTime(1000);
+          expect(tooltip()).toBeNull();
+
+          seekTo(60);
+          expect(activeIndex()).toBe(20);
+          expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+        });
+
+        test("說明開著時收起清單、換影片：說明一起拿掉，不會出錯", async () => {
+          await openTooltip(10);
+          moveIntoTooltip(10);
+          seekTo(36);
+
+          manager.hide();
+          expect(tooltip()).toBeNull();
+
+          manager.show();
+          frames();
+          moveMouseOnto(word(12));
+          jest.advanceTimersByTime(300);
+          expect(tooltip()).not.toBeNull();
+          expect(() => manager.destroy()).not.toThrow();
+          expect(tooltip()).toBeNull();
+        });
+      });
+
+      test("播放中換句，按播放鍵開始播也一樣", async () => {
+        await openList();
+        pointer("mouseenter");
+        const { scrollTop } = list();
+        setPlaying(true);
+
+        videoEl.currentTime = 7;
+        jest.advanceTimersByTime(200);
+        expect(activeIndex()).toBe(2);
+        videoEl.currentTime = 31;
+        jest.advanceTimersByTime(200);
+        expect(activeIndex()).toBe(10);
+        expect(list().scrollTop).toBe(scrollTop);
+
+        pointer("mouseleave");
+        frames();
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+      });
+
+      test("暫停著、沒有換句：滑鼠離開後，自己捲到的位置不動", async () => {
+        await openList();
+        seekTo(30);
+        pointer("mouseenter");
+        userScroll(2000);
+        pointer("mouseleave");
+        frames();
+
+        expect(list().scrollTop).toBe(2000);
+      });
+    });
+
+    describe("列高量到之後和估的不一樣", () => {
+      test("前面幾列比較高：不只補一次，量到都對為止", async () => {
+        rowHeight = (index) => (index % 3 === 0 ? 140 : 60);
+        await openList();
+
+        seekTo(90);
+
+        expect(activeIndex()).toBe(30);
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+      });
+
+      test("譯文一句一句回來、列跟著變高：正在播的那一句還在中間", async () => {
+        let translated = -1;
+        rowHeight = (index) => (index <= translated ? 118 : 72);
+        await openList();
+        seekTo(60);
+        expect(activeIndex()).toBe(20);
+
+        for (translated = 10; translated < 24; translated += 1) {
+          manager.updateSingleSubtitle({
+            start: translated * 3000,
+            translation: "比較長的譯文，會折成兩行",
+          });
+          frames(1);
+        }
+        frames();
+
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+      });
+
+      test("使用者自己捲走之後，列高再變也不拉回來", async () => {
+        await openList();
+        seekTo(60);
+        userScroll(400);
+
+        rowHeight = () => 118;
+        manager._renderVirtualSubtitles(true);
+        frames();
+
+        expect(list().scrollTop).toBe(400);
+      });
+
+      test("量到的高度一直變，也不會沒完沒了", async () => {
+        let taller = false;
+        await openList();
+        rowHeight = () => (taller ? 118 : 72);
+        const redraw = jest
+          .spyOn(manager, "_syncSubtitleItems")
+          .mockImplementation(function flip(...args) {
+            taller = !taller;
+            return YouTubeSubtitleList.prototype._syncSubtitleItems.apply(
+              this,
+              args
+            );
+          });
+
+        seekTo(60);
+        frames(300);
+
+        expect(redraw.mock.calls.length).toBeLessThan(100);
+      });
+    });
+
+    describe("播廣告時影片的時間是廣告的", () => {
+      const setAd = (showing) =>
+        videoEl.parentElement.classList.toggle("ad-showing", showing);
+
+      test("清單不動；廣告結束後照常跟著影片", async () => {
+        await openList();
+        seekTo(30);
+        const { scrollTop } = list();
+        setPlaying(true);
+
+        setAd(true);
+        videoEl.currentTime = 1;
+        videoEl.dispatchEvent(new Event("seeked"));
+        jest.advanceTimersByTime(1000);
+        expect(activeIndex()).toBe(10);
+        expect(list().scrollTop).toBe(scrollTop);
+
+        setAd(false);
+        videoEl.currentTime = 33.5;
+        jest.advanceTimersByTime(300);
+        expect(activeIndex()).toBe(11);
+      });
+
+      test("點句子也不跳：跳的會是廣告", async () => {
+        await openList();
+        setAd(true);
+
+        manager.jumpToTime(30000, 10);
+
+        expect(videoEl.currentTime).toBe(0);
+        expect(videoEl.play).not.toHaveBeenCalled();
+      });
+
+      // 插播廣告換影片來源時，時間會先歸零，廣告的標記可能晚一點才加上
+      test("影片來源剛換、還沒載入：清單不動", async () => {
+        await openList();
+        seekTo(30);
+        setPlaying(true);
+
+        videoEl.readyState = 0;
+        videoEl.currentTime = 0;
+        jest.advanceTimersByTime(300);
+
+        expect(activeIndex()).toBe(10);
+      });
+    });
+
+    test("一打開清單就標示正在播的那一句，暫停著也一樣", async () => {
+      videoEl = createVideoElement();
+      videoEl.currentTime = 31;
+      manager = new YouTubeSubtitleList(videoEl);
+      manager.initialize(LINES, [], 100);
+      renderVisibleSubtitleItems(manager);
+      frames();
+
+      expect(activeIndex()).toBe(10);
+    });
+
+    test("播放器變小（劇院模式、縮放視窗）：清單跟著變矮，正在播的那一句還在中間", async () => {
+      await openList();
+      seekTo(90);
+      Object.defineProperty(list(), "clientHeight", {
+        value: 200,
+        configurable: true,
+      });
+
+      videoEl.__setPlayerHeight(260);
+      window.dispatchEvent(new Event("resize"));
+      frames();
+
+      const middle = parseFloat(active().style.top) + 36;
+      expect(Math.abs(middle - (list().scrollTop + 100))).toBeLessThanOrEqual(
+        2
+      );
+    });
+
+    test("停在生詞本時跳到別的時間：切回字幕就在那一句", async () => {
+      await openList();
+      const [subtitleTab, vocabularyTab] =
+        manager.container.querySelectorAll("button");
+      pointer("mouseenter");
+      vocabularyTab.click();
+
+      seekTo(90);
+      subtitleTab.click();
+      frames();
+
+      expect(activeIndex()).toBe(30);
+      expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+    });
+
+    test("AI 斷句補上句子之後，暫停著也標示對的那一句，並留在中間", async () => {
+      // 一開始只有前 20 句，跳到還沒斷好的地方
+      await openList(LINES.slice(0, 20));
+      seekTo(90);
+      expect(activeIndex()).toBe(19);
+
+      manager.setBilingualSubtitles(LINES);
+      frames();
+
+      expect(activeIndex()).toBe(30);
+      expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+    });
+
+    test("滑鼠停在清單上時，前面補上句子：眼前那一句留在原地", async () => {
+      await openList(LINES.slice(10));
+      seekTo(60);
+      pointer("mouseenter");
+      const before = active();
+      const place = () => parseFloat(row("60000").style.top) - list().scrollTop;
+      const row = (time) =>
+        document.querySelector(`.kiss-youtube-item[data-time="${time}"]`);
+      const wasAt = place();
+
+      manager.setBilingualSubtitles(LINES);
+      frames();
+
+      expect(before.dataset.time).toBe("60000");
+      expect(activeIndex()).toBe(20);
+      expect(Math.abs(place() - wasAt)).toBeLessThanOrEqual(2);
+    });
+
+    describe("用鍵盤在清單裡換句", () => {
+      const press = (key) =>
+        document.activeElement.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
+        );
+      const timeOf = (index) =>
+        document.querySelector(`[data-index="${index}"] button`);
+
+      test("播放位置不會把清單拉走；離開清單才跟上", async () => {
+        await openList();
+        setPlaying(true);
+        timeOf(0).focus();
+        press("ArrowDown");
+        const { scrollTop } = list();
+
+        videoEl.currentTime = 31;
+        jest.advanceTimersByTime(300);
+        expect(activeIndex()).toBe(10);
+        expect(list().scrollTop).toBe(scrollTop);
+
+        document.activeElement.blur();
+        frames();
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+      });
+
+      test("按 Enter 跳過去之後，清單繼續跟著播放，焦點還留在按的那一句", async () => {
+        await openList();
+        setPlaying(true);
+        timeOf(2).focus();
+        timeOf(2).click(); // 按 Enter 時瀏覽器送出的 click
+
+        videoEl.currentTime = 61;
+        jest.advanceTimersByTime(300);
+
+        expect(activeIndex()).toBe(20);
+        expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+        expect(document.activeElement).toBe(timeOf(2));
+      });
+    });
+
+    test("收起來時不動；再打開就在那一句", async () => {
+      await openList();
+      manager.hide();
+      seekTo(90);
+      expect(activeIndex()).not.toBe(30);
+
+      manager.show();
+      frames();
+      expect(activeIndex()).toBe(30);
+      expect(Math.abs(offCenter())).toBeLessThanOrEqual(2);
+    });
+
+    test("銷毀之後不再回應影片跳轉", async () => {
+      await openList();
+      manager.destroy();
+      const follow = jest.spyOn(manager, "_setActiveSubtitle");
+
+      seekTo(90);
+      videoEl.dispatchEvent(new Event("seeking"));
+
+      expect(follow).not.toHaveBeenCalled();
+    });
   });
 
   describe("added words", () => {
@@ -445,6 +1560,27 @@ describe("YouTubeSubtitleList", () => {
     manager.destroy();
   });
 
+  // 中文沒有斜體字形，瀏覽器只會硬把字壓斜；音標照舊用斜體
+  test("生詞本的中文例句不用斜體", async () => {
+    const manager = new YouTubeSubtitleList(createVideoElement());
+    manager.initialize([subtitle], [], 100);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const card = manager._createVocabItemElement({
+      word: "hello",
+      phonetic: "həˈloʊ",
+      examples: [{ eng: "Hello there.", chs: "你好。" }],
+    });
+
+    const slanted = Array.from(card.querySelectorAll("*"))
+      .filter((element) => element.style.fontStyle === "italic")
+      .map((element) => element.textContent);
+    expect(card.textContent).toContain("你好。");
+    expect(slanted).toEqual(["[həˈloʊ]"]);
+    manager.destroy();
+  });
+
   test("生詞本的匯出按鈕與空白提示都走 i18n", async () => {
     const videoEl = createVideoElement();
     const i18n = (key) =>
@@ -620,6 +1756,20 @@ describe("YouTubeSubtitleList", () => {
       expect(getContainer()).not.toBeNull();
       expect(document.querySelectorAll(".kiss-youtube-item")).toHaveLength(2);
       await settle();
+      manager.destroy();
+    });
+
+    test("一開始就收起來、面板還沒建立過：跳轉訊息照樣能跳", () => {
+      const videoEl = createVideoElement();
+      const manager = new YouTubeSubtitleList(videoEl, () => "", {
+        hidden: true,
+      });
+      manager.initialize([subtitle, second], [], 100);
+
+      manager.jumpToTime(1000);
+
+      expect(videoEl.currentTime).toBe(1);
+      expect(getContainer()).toBeNull();
       manager.destroy();
     });
 

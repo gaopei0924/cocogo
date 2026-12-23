@@ -66,6 +66,10 @@ describe("isTransientTranslateError", () => {
       httpError(429, { error: { type: "insufficient_quota" } }),
     ],
     [
+      "HTTP 429, account not active",
+      httpError(429, { error: { code: "billing_not_active" } }),
+    ],
+    [
       "missing API key",
       Object.assign(new Error("no key"), { name: MISSING_API_KEY_ERROR }),
     ],

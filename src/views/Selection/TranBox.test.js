@@ -28,6 +28,8 @@ jest.mock("./DraggableResizable", () => {
       size,
       setSize,
       setPosition,
+      maxHeight,
+      onResizeHeight,
       autoHeight,
       ...props
     }) => React.createElement("div", props, header, children),
@@ -48,8 +50,12 @@ jest.mock("../../hooks/I18n", () => ({
   useI18n: () => (key) => key,
 }));
 
+const mockToggleDarkMode = jest.fn();
 jest.mock("../../hooks/ColorMode", () => ({
-  useDarkMode: () => ({ darkMode: "light", toggleDarkMode: jest.fn() }),
+  useDarkMode: () => ({
+    darkMode: "light",
+    toggleDarkMode: mockToggleDarkMode,
+  }),
 }));
 
 jest.mock("../../libs/msg.js", () => ({
@@ -206,6 +212,15 @@ describe("TranBoxHeader", () => {
     sendBgMsg.mockReset();
   });
 
+  // 算位置用的是 36px（libs/tranboxPosition.js）；網頁沒有設 border-box 時內距會把它撐成 45px，框就超出視窗
+  test("標題列的高度不受網頁的 box-sizing 影響", () => {
+    rendered = renderHeader();
+
+    expect(
+      getComputedStyle(rendered.container.firstElementChild)
+    ).toMatchObject({ height: "36px", boxSizing: "border-box" });
+  });
+
   test("標頭不再顯示版本號", () => {
     rendered = renderHeader();
 
@@ -290,6 +305,56 @@ describe("TranBoxHeader", () => {
     expect(lockUpdater(false)).toBe(true);
     expect(pinUpdater(false)).toBe(true);
     expect(compactUpdater(true)).toBe(false);
+  });
+
+  // 框開在字的下面時，標題列的按鈕剛好疊在翻譯按鈕原本的位置
+  describe("在翻譯按鈕上連點兩下的第二下", () => {
+    const press = (button, detail) =>
+      act(() => {
+        button.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, detail })
+        );
+      });
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    // 框本來就開著、換查下一個字時，標題列早就在畫面上了：看的是上一次擺框的時間
+    test("框剛擺好就落在標題列上：不關框、不改設定、不開獨立視窗", () => {
+      jest.setSystemTime(100000);
+      rendered = renderHeader({ openedAt: 100000 });
+      const { container, setters } = rendered;
+
+      jest.advanceTimersByTime(150);
+      container.querySelectorAll("button").forEach((button) => {
+        press(button, 2);
+      });
+
+      Object.values(setters).forEach((setter) => {
+        expect(setter).not.toHaveBeenCalled();
+      });
+      expect(mockToggleDarkMode).not.toHaveBeenCalled();
+      expect(sendBgMsg).not.toHaveBeenCalled();
+    });
+
+    test("單擊、鍵盤（detail 是 0）馬上就能用；過一會兒之後連點也照常", () => {
+      rendered = renderHeader({ openedAt: Date.now() });
+      const { container, setters } = rendered;
+
+      press(getButton(container, "tranbox_lock"), 1);
+      press(getButton(container, "tranbox_pin"), 0);
+      expect(setters.setHideClickAway).toHaveBeenCalledTimes(1);
+      expect(setters.setFollowSelection).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(1000);
+      press(getButton(container, "tranbox_compact"), 1);
+      press(getButton(container, "tranbox_compact"), 2);
+      expect(setters.setSimpleStyle).toHaveBeenCalledTimes(2);
+    });
   });
 
   test("關閉鈕與獨立視窗鈕維持原本行為", () => {
@@ -482,6 +547,68 @@ describe("TranBox 的鍵盤焦點", () => {
 
     expect(lastTranFormProps().autoFocus).toBe(true);
 
+    act(() => root.unmount());
+  });
+});
+
+// 框為了避開選取的字而暫時縮矮時（hooks/useTranBoxState.js 的 shownBox.tight），
+// 上方的選單與原文欄位佔掉大半，字典的解釋要捲動才看得到：先用精簡模式打開
+describe("TranBox 縮矮時自動用精簡模式", () => {
+  const lastTranFormProps = () =>
+    mockTranFormProps[mockTranFormProps.length - 1];
+  const pressed = (container) =>
+    getButton(container, "tranbox_compact").getAttribute("aria-pressed");
+
+  beforeEach(() => {
+    mockTranFormProps.length = 0;
+    document.body.innerHTML = "";
+  });
+
+  test("矮框用精簡模式，標題列的按鈕也看得出來；放得下時照一般模式", () => {
+    const short = renderTranBox({ boxTight: true });
+    expect(lastTranFormProps()).toMatchObject({
+      simpleStyle: true,
+      autoCompact: true,
+    });
+    expect(pressed(short.container)).toBe("true");
+    act(() => short.root.unmount());
+
+    const roomy = renderTranBox({ boxTight: false });
+    expect(lastTranFormProps()).toMatchObject({
+      simpleStyle: false,
+      autoCompact: false,
+    });
+    expect(pressed(roomy.container)).toBe("false");
+    act(() => roomy.root.unmount());
+  });
+
+  test("使用者按了精簡模式：展開選單與原文欄位，之後不再自動收起來", () => {
+    const setSimpleStyle = jest.fn();
+    const { container, root } = renderTranBox({
+      boxTight: true,
+      setSimpleStyle,
+    });
+
+    act(() => {
+      getButton(container, "tranbox_compact").click();
+    });
+
+    // 看到的是精簡模式，按一下就是關掉它
+    expect(setSimpleStyle).toHaveBeenCalledWith(false);
+    expect(lastTranFormProps()).toMatchObject({
+      simpleStyle: false,
+      autoCompact: false,
+    });
+    act(() => root.unmount());
+  });
+
+  test("使用者本來就選精簡模式：不算自動收起來的", () => {
+    const { root } = renderTranBox({ boxTight: true, simpleStyle: true });
+
+    expect(lastTranFormProps()).toMatchObject({
+      simpleStyle: true,
+      autoCompact: false,
+    });
     act(() => root.unmount());
   });
 });

@@ -14,6 +14,7 @@ const ZDIC_KEYS = [
   "zdic_de",
   "zdic_fr",
 ];
+const DICT_NAME_KEYS = ["dict_name_bing", "dict_name_youdao", "dict_name_zdic"];
 const NEW_KEYS = [
   "tranbox_text_size",
   "tranbox_text_size_helper",
@@ -23,6 +24,8 @@ const NEW_KEYS = [
   "tranbox_text_size_xlarge",
   "dict_not_found",
   "dict_lookup_failed",
+  "dict_source_failed",
+  ...DICT_NAME_KEYS,
   "tranbox_retry",
   "input_trans_same_lang",
   "input_trans_write_failed",
@@ -60,14 +63,17 @@ describe("選取文字翻譯框與輸入框翻譯新增的 i18n 文字", () => {
     });
   });
 
-  test.each(ZDIC_KEYS)("%s 每個語言都只有一個 {0}", (key) => {
-    UI_LANG_CODES.forEach((lang) => {
-      expect([lang, I18N[key][lang].split("{0}").length - 1]).toEqual([
-        lang,
-        1,
-      ]);
-    });
-  });
+  test.each(["dict_source_failed", ...ZDIC_KEYS])(
+    "%s 每個語言都只有一個 {0}",
+    (key) => {
+      UI_LANG_CODES.forEach((lang) => {
+        expect([lang, I18N[key][lang].split("{0}").length - 1]).toEqual([
+          lang,
+          1,
+        ]);
+      });
+    }
+  );
 
   test("每個 key 只定義一次（重複的 key 會讓後面那個悄悄蓋掉前面的）", () => {
     const fs = require("fs");
@@ -84,6 +90,13 @@ describe("選取文字翻譯框與輸入框翻譯新增的 i18n 文字", () => {
     expect(i18n("tranbox_retry")).toBe("重試");
     expect(i18n("dict_not_found")).toBe("查不到這個字。");
     expect(i18n("dict_lookup_failed")).toBe("查詢失敗，請稍候再試。");
+    const failed = (name) => i18n("dict_source_failed").replace("{0}", name);
+    expect(DICT_NAME_KEYS.map((key) => failed(i18n(key)))).toEqual([
+      "Bing 字典查詢失敗。",
+      "有道字典查詢失敗。",
+      "漢典查詢失敗。",
+    ]);
+    expect(failed(i18n("english_suggest"))).toBe("英文建議查詢失敗。");
     expect(i18n("zdic_wubi")).toBe("五筆：{0}");
   });
 });

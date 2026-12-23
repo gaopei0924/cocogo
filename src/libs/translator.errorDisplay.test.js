@@ -238,7 +238,8 @@ describe("Translator error display", () => {
     createTranslator();
     await flushAsync();
     const panel = openRetryPanel();
-    panel.querySelector("button").click();
+    // 金鑰不對時「複製」前面還有一顆「打開 API 設定」
+    [...panel.querySelectorAll("button")].pop().click();
     await Promise.resolve();
 
     expect(writeText).toHaveBeenCalledWith(

@@ -2,7 +2,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expectFillLayout } from "./fillViewport.testUtils";
 import { Simulate } from "react-dom/test-utils";
-import { HashRouter, NavLink, Route, Routes } from "react-router-dom";
+import {
+  HashRouter,
+  Link,
+  NavLink,
+  Route,
+  Routes,
+  useLocation,
+} from "react-router-dom";
 import Apis from "./Apis";
 import {
   DEFAULT_API_LIST,
@@ -856,6 +863,163 @@ describe("Apis unsaved changes", () => {
       await clickLink(addSidebarLink());
 
       expect(followedLinks).toEqual(["#/rules"]);
+    });
+  });
+
+  // 頁首搜尋到的翻譯服務（SettingsSearch.js）：人已經在這一頁，又點了 ?api= 的連結
+  describe("following a ?api= link while already on this page", () => {
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const originalGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const scrollIntoView = jest.fn();
+
+    beforeEach(() => {
+      window.location.hash = "#/apis?api=OpenAI";
+      HTMLElement.prototype.scrollIntoView = function (options) {
+        scrollIntoView(this, options);
+      };
+    });
+
+    afterEach(() => {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      HTMLElement.prototype.getBoundingClientRect = originalGetRect;
+      window.location.hash = "";
+    });
+
+    function ApisRoute() {
+      return <Apis location={useLocation()} />;
+    }
+
+    async function renderWithLinks() {
+      const view = await renderTwoApis();
+      await act(async () => {
+        view.root.render(
+          <HashRouter>
+            {["OpenAI", "DeepSeek", "Gone"].map((apiSlug) => (
+              <Link key={apiSlug} to={`/apis?api=${apiSlug}`}>
+                {`link ${apiSlug}`}
+              </Link>
+            ))}
+            <Routes>
+              <Route path="/apis" element={<ApisRoute />} />
+            </Routes>
+          </HashRouter>
+        );
+      });
+      await flushEffects();
+      scrollIntoView.mockClear();
+      return view;
+    }
+
+    async function follow(view, apiSlug) {
+      const link = Array.from(view.container.querySelectorAll("a")).find(
+        (node) => node.textContent === `link ${apiSlug}`
+      );
+      await act(async () => {
+        link.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, cancelable: true })
+        );
+      });
+      await flushEffects();
+    }
+
+    const apiName = (view) => getInput(view.container, "apiName").value;
+
+    test("switches to that service", async () => {
+      const view = await renderWithLinks();
+      expect(apiName(view)).toBe("OpenAI");
+
+      await follow(view, "DeepSeek");
+
+      expect(getDialog()).toBeNull();
+      expect(apiName(view)).toBe("DeepSeek");
+      view.unmount();
+    });
+
+    test("a service that is not in the list changes nothing", async () => {
+      const view = await renderWithLinks();
+      await follow(view, "Gone");
+
+      expect(apiName(view)).toBe("OpenAI");
+      view.unmount();
+    });
+
+    test("asks once about unsaved edits, then switches", async () => {
+      const view = await renderWithLinks();
+      await editApiName(view.container, "My OpenAI");
+      await follow(view, "DeepSeek");
+      expect(getDialog()).not.toBeNull();
+      expect(apiName(view)).toBe("My OpenAI");
+
+      await act(async () => {
+        Simulate.click(getDialogButton("discard_changes"));
+      });
+      await flushEffects();
+
+      expect(window.location.hash).toBe("#/apis?api=DeepSeek");
+      expect(apiName(view)).toBe("DeepSeek");
+      // 對話框正在淡出，沒有又跳出「換一個服務」那一版
+      expect(getDialog()?.textContent || "").not.toContain("save_and_switch");
+      expect(view.update).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("cancel keeps the service and the edits", async () => {
+      const view = await renderWithLinks();
+      await editApiName(view.container, "My OpenAI");
+      await follow(view, "DeepSeek");
+      await act(async () => {
+        Simulate.click(getDialogButton("cancel"));
+      });
+
+      expect(window.location.hash).toBe("#/apis?api=OpenAI");
+      expect(apiName(view)).toBe("My OpenAI");
+      view.unmount();
+    });
+
+    test("discarding edits of the service being edited really drops them", async () => {
+      const view = await renderWithLinks();
+      await follow(view, "DeepSeek");
+      await clickListItem(view.container, "OpenAI");
+      await editApiName(view.container, "My OpenAI");
+      await follow(view, "OpenAI");
+      await act(async () => {
+        Simulate.click(getDialogButton("discard_changes"));
+      });
+      await flushEffects();
+
+      expect(apiName(view)).toBe("OpenAI");
+      view.unmount();
+    });
+
+    test("scrolls to the form only when it sits below the list", async () => {
+      let listBottom = 400;
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        return this.matches('[data-setting="apiList"]')
+          ? { top: 300, bottom: listBottom }
+          : { top: 500, bottom: 900 };
+      };
+      const scrolledTo = () =>
+        scrollIntoView.mock.calls.map(([element, { block }]) =>
+          element.hasAttribute("data-api-slug")
+            ? `${element.getAttribute("data-api-slug")}:${block}`
+            : `form:${block}`
+        );
+      const view = await renderWithLinks();
+
+      // 視窗窄：表單在清單下面
+      await follow(view, "DeepSeek");
+      expect(scrolledTo()).toEqual(["DeepSeek:nearest", "form:start"]);
+      // 本來就選著它，一樣帶人過去
+      scrollIntoView.mockClear();
+      await follow(view, "DeepSeek");
+      expect(scrolledTo()).toEqual(["DeepSeek:nearest", "form:start"]);
+
+      // 視窗寬：清單和表單並排，捲清單就好
+      listBottom = 1200;
+      scrollIntoView.mockClear();
+      await follow(view, "OpenAI");
+      expect(scrolledTo()).toEqual(["OpenAI:nearest"]);
+      view.unmount();
     });
   });
 

@@ -490,6 +490,16 @@ describe("stream errors that a non-stream retry cannot fix", () => {
       },
     ],
     [
+      "an account that is not active yet",
+      429,
+      { error: { message: "Not active", code: "billing_not_active" } },
+    ],
+    [
+      "a reached spending limit",
+      400,
+      { error: { message: "Reached", code: "billing_hard_limit_reached" } },
+    ],
+    [
       "a 400 about the API key",
       400,
       { error: { message: "API key not valid. Please pass a valid API key." } },

@@ -57,6 +57,8 @@ jest.mock("./DictCont", () => {
   return () => React.createElement("div", { "data-testid": "default-dict" });
 });
 
+// 收藏按鈕會讀寫儲存，收的是哪個字在 TranForm.favorite.test.js 測
+jest.mock("./FavBtn", () => () => null);
 jest.mock("./Zdic", () => () => null);
 jest.mock("./SugCont", () => {
   const React = require("react");
@@ -1082,6 +1084,28 @@ describe("TranForm keyboard focus when it opens", () => {
     act(() => root.unmount());
   });
 
+  // 框太矮時自動用精簡模式（見 TranBox.js），平常會收起原文欄位；從鍵盤開的要留著，焦點才有地方去
+  test("a short box in automatic compact mode keeps the field only when it was opened from the keyboard", async () => {
+    const compact = { text: "library", simpleStyle: true, autoCompact: true };
+    const byMouse = await mount({ ...compact, autoFocus: false });
+    expect(byMouse.textarea).toBeNull();
+    act(() => byMouse.root.unmount());
+
+    const byKeyboard = await mount({ ...compact, autoFocus: true });
+    expect(byKeyboard.textarea.value).toBe("library");
+    expect(document.activeElement).toBe(byKeyboard.textarea);
+    act(() => byKeyboard.root.unmount());
+
+    // 使用者自己選的精簡模式照舊沒有原文欄位
+    const chosen = await mount({
+      text: "library",
+      simpleStyle: true,
+      autoFocus: true,
+    });
+    expect(chosen.textarea).toBeNull();
+    act(() => chosen.root.unmount());
+  });
+
   test("an empty box is focused even with autoFocus off, so the user can type", async () => {
     const { root, textarea } = await mount({ text: "", autoFocus: false });
 
@@ -1153,7 +1177,10 @@ describe("TranForm text size", () => {
     const css = formCss(container);
     expect(css).toMatch(/>:not\(\[data-tranform-head\]\)\{zoom:1\.15;?\}/);
     // 字典分頁列縮回原大小，MUI 量到的底線位置才不會被放大兩次
-    expect(css).toMatch(/\.MuiTabs-root\{zoom:0\.869/);
+    expect(css).toMatch(/\[data-dict-tabs\]\{zoom:0\.869/);
+    expect(
+      dictBlock.querySelector('[data-dict-tabs] [role="tablist"]')
+    ).not.toBeNull();
 
     act(() => root.unmount());
   });

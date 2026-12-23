@@ -828,6 +828,23 @@ describe("opening the settings page", () => {
     }
   );
 
+  // 面板的「選字翻譯與 AI 字典」「YouTube 字幕」：直接打開那一頁，還可以標出某一格
+  test("opens the lookup and subtitle pages, optionally pointing at a field", async () => {
+    await dispatch(MSG_OPEN_OPTIONS, {
+      path: "/tranbox",
+      focus: "aiDictApiSlug",
+    });
+    await dispatch(MSG_OPEN_OPTIONS, { path: "/subtitle" });
+    await dispatch(MSG_OPEN_OPTIONS, { path: "/tranbox", focus: "x&y=1" });
+
+    expect(browser.tabs.create.mock.calls.map(([args]) => args.url)).toEqual([
+      "chrome-extension://cocogo/options.html#/tranbox?focus=aiDictApiSlug",
+      "chrome-extension://cocogo/options.html#/subtitle",
+      "chrome-extension://cocogo/options.html#/tranbox",
+    ]);
+    expect(browser.runtime.openOptionsPage).not.toHaveBeenCalled();
+  });
+
   test.each([
     [undefined],
     [{ path: "https://evil.example/" }],

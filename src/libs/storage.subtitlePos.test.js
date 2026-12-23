@@ -1,5 +1,5 @@
 /**
- * 影片字幕框位置的存取：只存在這台裝置、自己一個鍵，不放進會同步的設定。
+ * 影片字幕框位置與大小的存取：只存在這台裝置、自己一個鍵，不放進會同步的設定。
  */
 import { STOKEY_SUBTITLE_POS, STOKEY_SETTING } from "../config";
 import {
@@ -66,6 +66,17 @@ describe("subtitle caption position storage", () => {
 
     expect(setItem).toHaveBeenCalledTimes(1);
     expect(readStored()).toEqual({ bottomRatio: 0.3 });
+  });
+
+  // 大小和位置存在同一筆，各寫各的：同時讀到舊的那一份再寫回去的話，先寫的那一項就不見了
+  test("dragging and changing the size right after each other keeps both", async () => {
+    await Promise.all([
+      putSubtitlePos({ bottomRatio: 0.35 }),
+      putSubtitlePos({ zoom: 1.15 }),
+      putSubtitlePos({ zoom: 1.3 }),
+    ]);
+
+    expect(readStored()).toEqual({ bottomRatio: 0.35, zoom: 1.3 });
   });
 
   // 擴充功能更新後，舊分頁寫儲存空間會丟錯：位置沒存到不影響看影片，不能冒出沒人接的錯誤

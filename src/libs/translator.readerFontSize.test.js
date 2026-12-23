@@ -13,7 +13,10 @@ jest.mock("./log", () => ({
 }));
 
 // CRA 的 Jest 設定 resetMocks: true，每個測試前會清掉 mock 的實作，所以在 beforeEach 裡重設
-jest.mock("./readerPage", () => ({ isReaderSite: jest.fn() }));
+jest.mock("./readerPage", () => ({
+  ...jest.requireActual("./readerPage"),
+  isReaderSite: jest.fn(),
+}));
 
 const { apiTranslate } = require("../apis");
 const { isReaderSite } = require("./readerPage");

@@ -17,11 +17,16 @@ const sectionBorderSx = {
  *
  * @param {object} props
  * @param {string} props.title 段落標題
+ * @param {string} [props.anchor] 整個段落的固定代號，讓搜尋可以跳到這裡（見 settingsIndex.js）
  * @param {React.ReactNode} props.children 段落內的欄位
  */
-export function ApiFormSection({ title, children }) {
+export function ApiFormSection({ title, anchor, children }) {
   return (
-    <Box component="section" sx={{ ...sectionBorderSx, p: 2 }}>
+    <Box
+      component="section"
+      data-setting={anchor}
+      sx={{ ...sectionBorderSx, p: 2 }}
+    >
       <Typography
         variant="subtitle2"
         component="h3"
@@ -61,7 +66,11 @@ export function ApiFormAccordion({
       TransitionProps={{ unmountOnExit }}
       sx={{ ...sectionBorderSx, "&:before": { display: "none" } }}
     >
-      <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+      {/* 收合時沒有渲染內容的，要先打開才找得到裡面的欄位（見 revealSetting.js） */}
+      <AccordionSummary
+        expandIcon={<ExpandMoreIcon />}
+        data-setting-gate={unmountOnExit ? "" : undefined}
+      >
         <Typography variant="subtitle2" component="h3" color="text.secondary">
           {title}
         </Typography>

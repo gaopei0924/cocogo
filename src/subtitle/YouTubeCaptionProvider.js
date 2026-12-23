@@ -15,7 +15,11 @@ import {
 import { newI18n } from "../config";
 import { DEFAULT_UI_LANG } from "../libs/uiLanguage.js";
 import { getDocInfo } from "../libs/docInfo.js";
-import { getSubtitlePos, debouncePutSubtitlePos } from "../libs/storage.js";
+import {
+  getSubtitlePos,
+  putSubtitlePos,
+  debouncePutSubtitlePos,
+} from "../libs/storage.js";
 import {
   collectConfiguredKeys,
   formatPageErrorText,
@@ -28,6 +32,7 @@ import {
   getCaptionTracks,
   getInterceptedSourceUrl,
   getSubtitleEvents,
+  isChatCaptionTrack,
   isSameLang,
 } from "./youtubeCaptionTracks.js";
 import { eventsToSubtitles } from "./youtubeAiSegmentation.js";
@@ -49,6 +54,21 @@ import {
   YouTubePlayerUi,
   waitForElement,
 } from "./youtubePlayerUi.js";
+import { normalizeCaptionZoom } from "./captionZoom.js";
+import {
+  CAPTION_CC_OFF,
+  CAPTION_FAILED,
+  CAPTION_NONE,
+  CAPTION_PROCESSING,
+  CAPTION_READY,
+  CAPTION_SAME_LANG,
+  CAPTION_STOPPED,
+  CAPTION_WAITING,
+  YT_CC_NONE,
+  YT_CC_OFF,
+  getCaptionLangName,
+  readYtCcState,
+} from "./captionStatus.js";
 
 // 錯誤說明在播放器上停留的時間：比一般通知（2 秒）久，才來得及讀完原因
 const ERROR_NOTICE_DURATION_MS = 8000;
@@ -120,11 +140,18 @@ class YouTubeCaptionProvider {
   #aiSegmenting = false;
   // AI 斷句還沒處理到的區段先顯示用的內建斷句結果；用到時才算，換影片、換字幕軌、重新處理時清掉
   #provisionalCues = null;
+  // 這部影片的字幕處理到哪裡、為什麼停下來（處理中、已經是目標語言、載入失敗），選單最下面那一行用。
+  // null 表示還沒收到字幕；收到新的字幕、換影片時重來
+  #captionState = null;
   // 使用者拖好的字幕框位置（離播放器底部的距離佔播放器高度的比例）；null 表示用預設位置。
   // 記在 provider，換影片、重開字幕時新的管理器直接沿用，不必再讀一次儲存空間
   #captionBottomRatio = null;
   // 這個分頁拖過字幕框之後，晚一步才讀到的儲存位置就不再套用
   #captionDragged = false;
+  // 使用者在選單選的字幕大小（倍率，見 captionZoom.js）；一樣記在 provider，換影片直接沿用
+  #captionZoom = 1;
+  // 這個分頁調過大小之後，晚一步才讀到的儲存值就不再套用
+  #captionZoomChosen = false;
 
   /**
    * 创建 YouTube 字幕处理器实例，并初始化用户配置、国际化和播放器 UI 管理器。
@@ -188,8 +215,8 @@ class YouTubeCaptionProvider {
    * @returns {void}
    */
   initialize() {
-    // 讀出上次拖好的字幕位置。讀取是非同步的：讀到之前建立的管理器先用預設位置，讀到後再補上
-    this.#loadCaptionPosition();
+    // 讀出上次拖好的字幕位置與選的字幕大小。讀取是非同步的：讀到之前建立的管理器先用預設值，讀到後再補上
+    this.#loadCaptionLayout();
 
     // 🔒 只收同一個視窗、格式正確的攔截資料；網頁仍能偽造同視窗訊息，
     //    殘留風險與影響範圍見 youtubeMessages.js
@@ -225,6 +252,7 @@ class YouTubeCaptionProvider {
       this.#aiSegmenting = false;
       this.#provisionalCues = null;
       this.#errorNotices.clear();
+      this.#captionState = null;
       this.#pendingTimedText = null;
       this.#subtitleAbortController?.abort();
       this.#subtitleAbortController = null;
@@ -306,21 +334,23 @@ class YouTubeCaptionProvider {
   }
 
   /**
-   * 讀出存下來的字幕框位置，交給現在的管理器（如果已經建立）與之後建立的管理器。
-   * 沒存過、存的不是數字或讀取失敗都不處理，字幕框留在預設位置。
+   * 讀出存下來的字幕框位置與字幕大小，交給現在的管理器（如果已經建立）與之後建立的管理器。
+   * 沒存過、存的值不能用或讀取失敗都不處理，字幕框留在預設的位置與大小。
    *
    * @private
    * @returns {Promise<void>}
    */
-  async #loadCaptionPosition() {
+  async #loadCaptionLayout() {
     try {
-      const ratio = (await getSubtitlePos())?.bottomRatio;
-      // 讀到之前使用者已經拖過：以他剛拖的位置為準
-      if (this.#captionDragged || typeof ratio !== "number") return;
-      this.#captionBottomRatio = ratio;
-      this.#managerInstance?.setCaptionBottomRatio(ratio);
+      const saved = await getSubtitlePos();
+      // 讀到之前使用者已經拖過、調過：各自以他剛做的為準
+      if (!this.#captionDragged && typeof saved?.bottomRatio === "number") {
+        this.#captionBottomRatio = saved.bottomRatio;
+        this.#managerInstance?.setCaptionBottomRatio(saved.bottomRatio);
+      }
+      if (!this.#captionZoomChosen) this.#setCaptionZoom(saved?.zoom);
     } catch (error) {
-      logger.debug("Youtube Provider: load caption position", error);
+      logger.debug("Youtube Provider: load caption layout", error);
     }
   }
 
@@ -336,6 +366,29 @@ class YouTubeCaptionProvider {
     this.#captionDragged = true;
     this.#captionBottomRatio = ratio;
     debouncePutSubtitlePos({ bottomRatio: ratio });
+  }
+
+  /**
+   * 使用者在選單按了「字幕大小」的 − 或 ＋：畫面上的字幕馬上變，並存起來給之後的影片與分頁用。
+   * 和位置存在同一筆，但不用位置那個延遲寫入：它只留最後一次給的內容，
+   * 拖完馬上改大小的話，先給的位置就不見了。
+   *
+   * @private
+   * @param {number} zoom 倍率（見 captionZoom.js）。
+   * @returns {void}
+   */
+  #saveCaptionZoom(zoom) {
+    this.#captionZoomChosen = true;
+    this.#setCaptionZoom(zoom);
+    putSubtitlePos({ zoom: this.#captionZoom });
+  }
+
+  #setCaptionZoom(value) {
+    const zoom = normalizeCaptionZoom(value);
+    if (zoom === this.#captionZoom) return;
+    this.#captionZoom = zoom;
+    this.#managerInstance?.setCaptionZoom(zoom);
+    this.#playerUi.updateMenuProps();
   }
 
   /**
@@ -367,6 +420,9 @@ class YouTubeCaptionProvider {
    * @returns {void}
    */
   #syncYtSubtitleState(ytSubtitleBtn) {
+    // 選單最下面那一行跟著換成「CC 沒開」或字幕的進度
+    this.#playerUi.updateMenuProps();
+
     if (ytSubtitleBtn.getAttribute("aria-pressed") !== "true") {
       this.#destroyManager();
       return;
@@ -393,6 +449,25 @@ class YouTubeCaptionProvider {
     return (
       !ytSubtitleBtn || ytSubtitleBtn.getAttribute("aria-pressed") === "true"
     );
+  }
+
+  /**
+   * 使用者在選單上按了「CC 字幕沒開，按這裡打開」：替他按一下 YouTube 的 CC 按鈕，
+   * 接下來和自己按 CC 完全一樣（播放器去要字幕、或用關著的期間收到的那一份）。
+   * 已經開著就不按：連按兩下會把它又關掉。
+   *
+   * @private
+   * @returns {void}
+   */
+  #turnOnYtCc() {
+    const ytSubtitleBtn = document.querySelector(YT_SUBTITLE_BUTTON_SELECTOR);
+    if (readYtCcState(ytSubtitleBtn) !== YT_CC_OFF) return;
+
+    // 之後靠字幕按鈕的狀態知道 CC 打開了，所以要確定看的是現在這一顆
+    if (ytSubtitleBtn !== this.#observedSubtitleBtn) {
+      this.#observeYtSubtitleState(ytSubtitleBtn);
+    }
+    ytSubtitleBtn.click();
   }
 
   /**
@@ -655,6 +730,9 @@ class YouTubeCaptionProvider {
     // 停止送出之後每一句都會顯示翻譯失敗：說清楚已經停了，以及修好之後要怎麼恢復
     if (permanent && lines.length) {
       lines.push(this.#i18n("subtitle_translate_stopped"));
+      // 通知停 8 秒就收掉、整部影片只說一次：錯過的人從選單也看得到原因。
+      // 選單窄，有提示就不放標題（「翻譯失敗（HTTP 429）」）
+      this.#setCaptionState({ kind: CAPTION_STOPPED, lines: lines.slice(-2) });
     }
     const text = lines.join("\n");
     this.#showErrorNotice(text, text, permanent);
@@ -693,6 +771,8 @@ class YouTubeCaptionProvider {
    * @returns {void}
    */
   #notifyLoadFailed(reasonKey) {
+    // 關掉通知的人也要能在選單上看到原因，所以先記下來
+    this.#setCaptionState({ kind: CAPTION_FAILED, reasonKey });
     if (this.#setting.showLoadNotification === false) return;
 
     const text = [
@@ -807,6 +887,40 @@ class YouTubeCaptionProvider {
   }
 
   /**
+   * 記下這部影片的字幕處理到哪裡、為什麼停下來，並更新選單最下面那一行。
+   *
+   * @private
+   * @param {{kind: string, lang?: string, hasOtherLang?: boolean, reasonKey?: string, lines?: string[]}} state
+   *   見 captionStatus.js。
+   * @returns {void}
+   */
+  #setCaptionState(state) {
+    this.#captionState = state;
+    this.#playerUi.updateMenuProps();
+  }
+
+  /**
+   * 選單最下面那一行要說什麼。先看 CC：沒開的話，不管之前處理到哪裡都看不到雙語字幕。
+   * CC 的狀態每次都直接從 YouTube 的按鈕讀，不另外記：YouTube 自己也會改（換影片、播廣告）。
+   *
+   * @private
+   * @returns {{kind: string, lang?: string, hasOtherLang?: boolean, reasonKey?: string, lines?: string[]}}
+   *   見 captionStatus.js。
+   */
+  #getCaptionStatus() {
+    const ccState = readYtCcState(
+      document.querySelector(YT_SUBTITLE_BUTTON_SELECTOR)
+    );
+    if (ccState === YT_CC_OFF) return { kind: CAPTION_CC_OFF };
+    if (ccState === YT_CC_NONE) return { kind: CAPTION_NONE };
+
+    const state = this.#captionState;
+    if (state && state.kind !== CAPTION_PROCESSING) return state;
+    if (this.#progressedNum >= 100) return { kind: CAPTION_READY };
+    return state || { kind: CAPTION_WAITING };
+  }
+
+  /**
    * 获取字幕菜单 React 组件的 props。
    *
    * @private
@@ -831,9 +945,14 @@ class YouTubeCaptionProvider {
     );
     return {
       i18n: this.#i18n,
+      uiLang: this.#setting.uiLang,
       updateSetting: this.updateSetting.bind(this),
       transApis,
       progressed: this.#progressedNum,
+      captionStatus: this.#getCaptionStatus(),
+      onTurnOnCc: () => this.#turnOnYtCc(),
+      captionZoom: this.#captionZoom,
+      onCaptionZoomChange: (zoom) => this.#saveCaptionZoom(zoom),
       keyNotice: keyStatus
         ? {
             text: formatMissingKeyLabel(this.#i18n, keyStatus),
@@ -925,6 +1044,7 @@ class YouTubeCaptionProvider {
       this.#provisionalCues = null;
       this.#errorNotices.clear();
     }
+    this.#setCaptionState({ kind: CAPTION_PROCESSING });
 
     try {
       this.#clearLoadFailedNotice();
@@ -974,6 +1094,18 @@ class YouTubeCaptionProvider {
       );
       if (isSameLang(fromLang, toLang)) {
         logger.debug("Youtube Provider: skip same lang", fromLang, toLang);
+        this.#setCaptionState({
+          kind: CAPTION_SAME_LANG,
+          lang: getCaptionLangName(fromLang, this.#setting.uiLang),
+          // 影片本來就講中文、只有中文字幕時，沒有別的可以改選
+          hasOtherLang: Boolean(
+            captionTracks?.some(
+              (track) =>
+                !isChatCaptionTrack(track) &&
+                !isSameLang(track.languageCode, toLang)
+            )
+          ),
+        });
         this.#playerUi.showNotification(this.#i18n("subtitle_same_lang"));
         return;
       }
@@ -1004,6 +1136,9 @@ class YouTubeCaptionProvider {
       });
     } catch (error) {
       logger.warn("Youtube Provider: handle subtitle", error);
+      if (!this.#isStaleProcessing(processingVersion)) {
+        this.#setCaptionState({ kind: CAPTION_FAILED });
+      }
       this.#playerUi.showNotification(
         this.#i18n("subtitle_load_failed"),
         LOAD_FAILED_NOTICE_DURATION_MS
@@ -1090,6 +1225,7 @@ class YouTubeCaptionProvider {
           "Youtube Provider: events to subtitles got empty",
           videoId
         );
+        this.#setCaptionState({ kind: CAPTION_FAILED });
         return;
       }
 
@@ -1113,6 +1249,7 @@ class YouTubeCaptionProvider {
       logger.info("Youtube Provider: process events", error);
       if (!this.#isStaleProcessing(processingVersion)) {
         this.#aiSegmenting = false;
+        this.#setCaptionState({ kind: CAPTION_FAILED });
       }
       this.#playerUi.showNotification(
         this.#i18n("subtitle_load_failed"),
@@ -1209,6 +1346,7 @@ class YouTubeCaptionProvider {
       return;
     }
 
+    this.#setCaptionState({ kind: CAPTION_PROCESSING });
     this.#playerUi.showNotification(this.#i18n("starting_reprocess_events"));
 
     const processingVersion = (this.#processingVersion += 1);
@@ -1309,6 +1447,7 @@ class YouTubeCaptionProvider {
     const flatEvents = this.#flatEvents;
     if (!videoId || !flatEvents.length) return;
 
+    this.#setCaptionState({ kind: CAPTION_PROCESSING });
     const processingVersion = (this.#processingVersion += 1);
     this.#processingId = null; // 還沒跑完的那一輪作廢了，它結束時不會自己清掉
     this.#subtitleAbortController?.abort();
@@ -1372,6 +1511,11 @@ class YouTubeCaptionProvider {
 
     logger.info("Youtube Provider: Starting manager...");
 
+    // 換了一個管理器（關掉再打開 CC、切換「顯示原字幕」）會重新試著翻譯：之前停下來的原因不一定還在
+    if (this.#captionState?.kind === CAPTION_STOPPED) {
+      this.#setCaptionState({ kind: CAPTION_PROCESSING });
+    }
+
     this.#managerInstance = new BilingualSubtitleManager({
       videoEl,
       formattedSubtitles: this.#subtitles,
@@ -1391,6 +1535,7 @@ class YouTubeCaptionProvider {
         isLineSpanReady: (fromMs, toMs) => this.#isLineSpanReady(fromMs, toMs),
         // 字幕框的位置：沿用拖好的位置，拖完再交回來記住
         captionBottomRatio: this.#captionBottomRatio,
+        captionZoom: this.#captionZoom,
         onCaptionPositionChange: (ratio) => this.#saveCaptionPosition(ratio),
       },
     });

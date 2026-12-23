@@ -24,6 +24,7 @@ export const MSG_TRANS_TOGGLE_STYLE = "toggle_styles"; // 广播切换译文样�
 export const MSG_TRANS_REFRESH = "trans_refresh"; // 重新翻譯畫面上的段落：不讀快取、重新送出（Popup 與網頁面板的按鈕，見 Translator.retranslateVisible）
 export const MSG_OPEN_TRANBOX = "open_tranbox"; // 广播开启划词翻译面板消息
 export const MSG_TRANS_GETRULE = "trans_getrule"; // 获取网页匹配的特定规则
+export const MSG_TRANS_STATE_CHANGED = "trans_state_changed"; // 翻譯開關或顯示方式剛改過：管理器通知同一個 frame 裡開著的面板（只走 libs/innerChannel.js，不經過背景頁）
 export const MSG_TRANS_PUTRULE = "trans_putrule"; // 保存或应用网页翻译规则
 export const MSG_TRANSBOX_TOGGLE = "toggle_transbox"; // 切换划词翻译框的显示与隐藏
 export const MSG_POPUP_TOGGLE = "toggle_popup"; // 切换 Popup 弹窗的显隐状态

@@ -1,4 +1,3 @@
-import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import CircularProgress from "@mui/material/CircularProgress";
 import Typography from "@mui/material/Typography";
@@ -7,14 +6,10 @@ import ReactMarkdown from "react-markdown";
 import { apiDict } from "../../apis";
 import { useI18n } from "../../hooks/I18n";
 import { kissLog } from "../../libs/log";
-import {
-  formatServiceErrorLog,
-  formatServiceErrorText,
-} from "../../libs/pageErrorText";
-import { canRetryServiceError } from "../../libs/serviceRetry";
+import { formatServiceErrorLog } from "../../libs/pageErrorText";
 import { BrowserTtsBtn } from "./AudioBtn";
 import CopyBtn from "./CopyBtn";
-import RetryBtn from "./RetryBtn";
+import ServiceError from "./ServiceError";
 
 const pendingRequests = new Map();
 
@@ -179,24 +174,18 @@ export default function AiDictCont({
     };
   }, [text, fromLang, toLang, apiSettingKey, context, retryNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 🔒 詞典顯示在網頁讀得到的 open shadow root 裡：只顯示狀態碼與簡短說明，細節已記到 kissLog
   if (error) {
     return (
-      <>
-        <Alert severity="error">
-          {formatServiceErrorText(error, { i18n, apiSetting })}
-        </Alert>
-        {canRetryServiceError(error) && (
-          <RetryBtn
-            onRetry={() => {
-              // 同一次渲染就收起按鈕、顯示載入中：連按兩下也只會再送一次
-              setError("");
-              setLoading(true);
-              setRetryNonce((nonce) => nonce + 1);
-            }}
-          />
-        )}
-      </>
+      <ServiceError
+        error={error}
+        apiSetting={apiSetting}
+        onRetry={() => {
+          // 同一次渲染就收起按鈕、顯示載入中：連按兩下也只會再送一次
+          setError("");
+          setLoading(true);
+          setRetryNonce((nonce) => nonce + 1);
+        }}
+      />
     );
   }
 

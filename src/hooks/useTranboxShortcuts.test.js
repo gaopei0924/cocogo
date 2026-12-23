@@ -1,6 +1,6 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import useTranboxShortcuts from "./useTranboxShortcuts";
+import useTranboxShortcuts, { useEscapeToClose } from "./useTranboxShortcuts";
 import { MSG_OPEN_TRANBOX } from "../config";
 import { publishInnerAction } from "../libs/innerChannel";
 
@@ -296,6 +296,91 @@ describe("useTranboxShortcuts Esc", () => {
     pressEscape();
 
     expect(setShowBox).not.toHaveBeenCalled();
+  });
+
+  // 以前兩個各自監聽、不知道對方也開著：為了收起面板按一次 Esc，剛查的字也跟著不見
+  describe("with the Cocogo panel open too", () => {
+    const addHost = (id) => {
+      const host = document.createElement("div");
+      host.id = id;
+      document.body.appendChild(host);
+      const field = document.createElement("button");
+      host.attachShadow({ mode: "open" }).appendChild(field);
+      return field;
+    };
+
+    /** 翻譯框與面板，各有自己的 React 根；關了就真的關掉（不再監聽） */
+    const renderBoth = (order) => {
+      const open = [];
+      const mount = (name, Component) => {
+        const container = document.createElement("div");
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        // eslint-disable-next-line testing-library/no-unnecessary-act
+        act(() => root.render(React.createElement(Component)));
+        return () => act(() => root.unmount());
+      };
+      const layers = {
+        box: function Box() {
+          const [showBox, setShowBox] = React.useState(true);
+          open.includes("box") || open.push("box");
+          if (!showBox) open.splice(open.indexOf("box"), 1);
+          useTranboxShortcuts({
+            contextMenuType: 0,
+            uiLang: "en",
+            showBox,
+            setShowBox,
+          });
+          return null;
+        },
+        panel: function Panel() {
+          const [show, setShow] = React.useState(true);
+          open.includes("panel") || open.push("panel");
+          if (!show) open.splice(open.indexOf("panel"), 1);
+          // 每次 render 都換一個新的函式：順序不能因此改變
+          useEscapeToClose(show, () => setShow(false), "cocogo-popup");
+          return null;
+        },
+      };
+      const unmounts = order.map((name) => mount(name, layers[name]));
+      return { open, unmount: () => unmounts.forEach((fn) => fn()) };
+    };
+
+    test.each([
+      [["box", "panel"], "box"],
+      [["panel", "box"], "panel"],
+    ])("one Esc closes only the last one opened: %j", (order, left) => {
+      const view = renderBoth(order);
+
+      pressEscape();
+      expect(view.open).toEqual([left]);
+
+      pressEscape();
+      expect(view.open).toEqual([]);
+      view.unmount();
+    });
+
+    test.each([
+      ["cocogo-box", "panel"],
+      ["cocogo-popup", "box"],
+    ])(
+      "an Esc pressed inside %s closes that one, whichever was opened last",
+      (hostId, left) => {
+        [
+          ["box", "panel"],
+          ["panel", "box"],
+        ].forEach((order) => {
+          const field = addHost(hostId);
+          const view = renderBoth(order);
+
+          pressEscape({ target: field });
+
+          expect(view.open).toEqual([left]);
+          view.unmount();
+          document.body.innerHTML = "";
+        });
+      }
+    );
   });
 
   // Kobo 閱讀器（v1.17.1）的外殼：<html> 的冒泡監聽對每一次 Esc 都停止冒泡、preventDefault，

@@ -29,6 +29,12 @@ export default function Selection({
     getPreferredBoxSize,
     boxPosition,
     setBoxPosition,
+    isOwnPlace,
+    boxPlacement,
+    setBoxPlacement,
+    shownBox,
+    moveBox,
+    resizeBox,
     simpleStyle,
     setSimpleStyle,
     hideClickAway,
@@ -43,6 +49,7 @@ export default function Selection({
   const {
     showBox,
     setShowBox,
+    openedAt,
     boxAutoFocus,
     showBtn,
     text,
@@ -62,7 +69,11 @@ export default function Selection({
     boxSize,
     setBoxSize,
     getPreferredBoxSize,
+    boxPosition,
     setBoxPosition,
+    isOwnPlace,
+    boxPlacement,
+    setBoxPlacement,
     hideClickAway,
   });
 
@@ -83,14 +94,18 @@ export default function Selection({
       {
         <TranBox
           showBox={showBox}
+          openedAt={openedAt}
           autoFocus={boxAutoFocus}
           text={text}
           setText={setText}
           draft={draftText}
           boxSize={boxSize}
-          setBoxSize={setBoxSize}
-          boxPosition={boxPosition}
-          setBoxPosition={setBoxPosition}
+          boxPosition={shownBox.position}
+          boxMaxHeight={shownBox.maxHeight}
+          boxHeightLimit={boxPlacement?.maxHeight}
+          boxTight={shownBox.tight}
+          onMoveBox={moveBox}
+          onResizeBox={resizeBox}
           tranboxSetting={tranboxSetting}
           transApis={transApis}
           prompts={prompts}

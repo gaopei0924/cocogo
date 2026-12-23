@@ -26,7 +26,11 @@ import {
   parseXmlTranslationSegments,
 } from "./aiResponseParser";
 import { createSubtitleIndexAligner } from "./subtitleIndexAlign";
-import { extractProviderMessage, redactErrorBody } from "./httpError";
+import {
+  extractProviderMessage,
+  isQuotaExhausted,
+  redactErrorBody,
+} from "./httpError";
 
 // 服務商只標示出錯、沒附說明時用的訊息
 const STREAM_ERROR_FALLBACK_MESSAGE = "AI stream reported an error";
@@ -34,6 +38,9 @@ const STREAM_ERROR_FALLBACK_MESSAGE = "AI stream reported an error";
 // 服務商自己標的錯誤碼只收 HTTP 錯誤範圍；智譜這類業務代碼（例如 1301）不是狀態碼
 const isHttpErrorStatus = (value) =>
   Number.isInteger(value) && value >= 400 && value <= 599;
+
+// 額度用完時 OpenAI 回的狀態碼（見 libs/httpError.js 的 isQuotaExhausted）
+const QUOTA_EXHAUSTED_STATUS = 429;
 
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -91,7 +98,11 @@ export function createStreamError(json, { secrets = [] } = {}) {
   }
 
   const detail = isPlainObject(json.error) ? json.error : {};
-  const status = [detail.code, detail.status].find(isHttpErrorStatus);
+  // 額度用完但沒附狀態碼的，當成 429（OpenAI 額度用完時回的就是 429）：
+  // 後面才認得出來，不會白白重送一次，也會請讀者去儲值，而不是只有一句英文
+  const status =
+    [detail.code, detail.status].find(isHttpErrorStatus) ??
+    (isQuotaExhausted({ response: json }) ? QUOTA_EXHAUSTED_STATUS : undefined);
   let error;
   if (status) {
     const response = { error: { message } };

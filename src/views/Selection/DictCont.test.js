@@ -5,9 +5,9 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import DictCont from "./DictCont";
-import { apiMicrosoftDict } from "../../apis";
+import { apiMicrosoftDict, apiYoudaoDict } from "../../apis";
 import { kissLog } from "../../libs/log";
-import { OPT_DICT_BING } from "../../config";
+import { OPT_DICT_BING, OPT_DICT_YOUDAO } from "../../config";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -141,21 +141,64 @@ describe("DictCont", () => {
     expect(container.textContent).not.toContain("apple 的解釋");
   });
 
-  test("查詢失敗：只顯示一句說明，原始錯誤寫進 kissLog", async () => {
-    apiMicrosoftDict.mockRejectedValueOnce(
-      new Error("fetch https://www.bing.com/dict?q=apple failed")
+  const retryButton = () =>
+    Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent.includes("重試")
     );
+
+  test("查詢失敗：說是哪一個字典，按重試再查一次；原始錯誤寫進 kissLog", async () => {
+    apiMicrosoftDict
+      .mockRejectedValueOnce(
+        new Error("fetch https://www.bing.com/dict?q=apple failed")
+      )
+      .mockResolvedValueOnce(bingEntry("apple"));
 
     render("apple");
     await flush();
 
     expect(container.querySelector('[role="alert"]').textContent).toBe(
-      "查詢失敗，請稍候再試。"
+      "Bing 字典查詢失敗。"
     );
+    // 同時有翻譯、AI 字典的「重試」時，螢幕閱讀器才分得出是哪一個
+    expect(retryButton().getAttribute("aria-label")).toBe("重試 · Bing 字典");
+    expect(apiMicrosoftDict).toHaveBeenCalledTimes(1);
+
+    act(() => retryButton().click());
+    expect(retryButton()).toBeUndefined();
+    expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+    await flush();
+
+    expect(apiMicrosoftDict.mock.calls).toEqual([["apple"], ["apple"]]);
+    expect(container.textContent).toContain("apple 的解釋");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).not.toContain("bing.com");
     expect(kissLog).toHaveBeenCalledWith(
       "dict lookup error: ",
       expect.stringContaining("bing.com")
     );
+  });
+
+  test("用有道字典時失敗說明寫的是有道", async () => {
+    apiYoudaoDict.mockRejectedValueOnce(new Error("offline"));
+
+    act(() => {
+      root.render(<DictCont text="apple" enDict={OPT_DICT_YOUDAO} />);
+    });
+    await flush();
+
+    expect(container.querySelector('[role="alert"]').textContent).toBe(
+      "有道字典查詢失敗。"
+    );
+  });
+
+  test("查不到這個字不是失敗：沒有重試", async () => {
+    apiMicrosoftDict.mockResolvedValueOnce(null);
+
+    render("qwxz");
+    await flush();
+
+    expect(container.textContent).toContain("查不到這個字。");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(retryButton()).toBeUndefined();
   });
 });

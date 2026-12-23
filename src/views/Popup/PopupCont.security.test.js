@@ -54,6 +54,13 @@ jest.mock("../../libs/cache", () => ({
   tryClearCaches: jest.fn(() => Promise.resolve(true)),
 }));
 
+// 「更多選項」展開還是收起存在儲存裡（libs/storage.js 會連帶載入擴充功能 API）。
+// 這裡要看的東西多半在裡面，當成使用者上次留著展開；收起時的樣子見 PopupCont.moreOptions.test.js
+jest.mock("../../libs/storage", () => ({
+  getPanelState: async () => ({ moreOptions: true }),
+  putPanelState: async () => {},
+}));
+
 jest.mock("../../libs/rules", () => ({
   SITE_RULE_KEYS: ["transOpen"],
   SAVE_RULE_DISABLED_ERROR:
@@ -199,6 +206,44 @@ describe("🔒 Popup 下拉選單的隱藏自動填入輸入框", () => {
     );
   });
 
+  // 「隱藏原文」會順便開始翻譯（送出頁面文字），「一律翻譯這個網站」開著時還會寫進個人規則
+  test("網頁偽造的點擊打不開「隱藏原文」", async () => {
+    getSiteRuleState.mockResolvedValue({ transOpen: true, pattern: "a.com" });
+    const { scope, processActions, setRule } = await mountPopup({
+      shielded: true,
+    });
+
+    await act(async () => {
+      scope.querySelector('input[name="transOnly"]').click();
+    });
+    await flush();
+
+    expect(processActions).not.toHaveBeenCalled();
+    expect(setRule).not.toHaveBeenCalled();
+    expect(
+      sendBgMsg.mock.calls.filter(([action]) => action === MSG_SAVE_RULE)
+    ).toEqual([]);
+  });
+
+  test("對照組：沒有防護罩時同樣的點擊會改分頁、也會請背景頁存", async () => {
+    getSiteRuleState.mockResolvedValue({ transOpen: true, pattern: "a.com" });
+    const { scope, processActions } = await mountPopup({ shielded: false });
+
+    await act(async () => {
+      scope.querySelector('input[name="transOnly"]').click();
+    });
+    await flush();
+
+    expect(processActions).toHaveBeenCalledWith({
+      action: "trans_putrule",
+      args: { transOnly: "true" },
+    });
+    expect(sendBgMsg).toHaveBeenCalledWith(
+      MSG_SAVE_RULE,
+      expect.objectContaining({ values: { transOnly: "true" }, inPlace: true })
+    );
+  });
+
   // 「重新翻譯畫面上的段落」不讀快取、重新送出，AI 服務會再計費一次：
   // 網頁拿得到面板的 shadow root，偽造的點擊不能替使用者按下去
   const retranslateButton = (scope) =>
@@ -231,7 +276,7 @@ describe("🔒 Popup 下拉選單的隱藏自動填入輸入框", () => {
 
     expect(refreshRequests(processActions)).toEqual([]);
     expect(processActions).not.toHaveBeenCalled();
-    expect(scope.textContent).not.toContain("popup_retranslate_sent");
+    expect(scope.textContent).not.toContain("popup_retranslate_");
   });
 
   test("對照組：沒有防護罩時同樣的點擊會送出重新翻譯", async () => {

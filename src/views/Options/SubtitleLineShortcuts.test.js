@@ -164,15 +164,5 @@ describe("字幕設定頁的句子快速鍵", () => {
         /默認|設置|視頻/
       );
     });
-
-    // 設定只在 YouTube 頁面載入時讀一次：沒寫的話設好後在已經開著的分頁按鍵沒反應，像是壞掉
-    test("說明提醒設定後要重新整理 YouTube 頁面", () => {
-      expect(I18N.subtitle_line_shortcut_help.zh_TW).toContain(
-        "設定後請重新整理 YouTube 頁面。"
-      );
-      expect(I18N.subtitle_line_shortcut_help.en).toContain(
-        "Reload the YouTube tab"
-      );
-    });
   });
 });

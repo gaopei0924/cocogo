@@ -12,19 +12,24 @@ import MenuItem from "@mui/material/MenuItem";
 import ListSubheader from "@mui/material/ListSubheader";
 import FormControlLabel from "@mui/material/FormControlLabel";
 import Switch from "@mui/material/Switch";
-import Tooltip from "@mui/material/Tooltip";
 import Button from "@mui/material/Button";
-import Grid from "@mui/material/Grid";
 import Snackbar from "@mui/material/Snackbar";
 import MuiAlert from "@mui/material/Alert";
 import Typography from "@mui/material/Typography";
 import Link from "@mui/material/Link";
-import { sendBgMsg, sendTabMsg, getCurTab } from "../../libs/msg";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import {
+  sendBgMsg,
+  sendTabMsg,
+  sendTopFrameMsg,
+  getCurTab,
+} from "../../libs/msg";
 import { isExt } from "../../libs/client";
 import { useI18n, withShortcutHint } from "../../hooks/I18n";
 import TextField from "@mui/material/TextField";
 import {
   MSG_TRANS_TOGGLE,
+  MSG_TRANS_GETRULE,
   MSG_TRANS_PUTRULE,
   MSG_SAVE_RULE,
   MSG_COMMAND_SHORTCUTS,
@@ -60,9 +65,22 @@ import { reportContextLost } from "../../libs/extContext";
 import { ignoreSelectAutofill } from "../../libs/trustedEvent";
 import { getDomainOptions, truncateMiddle } from "../../libs/url";
 import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
+import { OPTIONS_API_PATH } from "../../libs/optionsLink";
+import { SHADOW_SELECT_PROPS } from "../../libs/shadowMenu";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
+import { formatShortcut, shortcutLabels } from "../../libs/shortcutLabel";
 import { useSetting } from "../../hooks/Setting";
+import HintTooltip from "./HintTooltip";
+import HintedSwitch, { SMALL_SWITCH_SX } from "./HintedSwitch";
 import PopupFooter from "./PopupFooter";
+import PopupPane from "./PopupPane";
+import useMoreOptions from "./useMoreOptions";
+import useRepeatPress from "./useRepeatPress";
+import {
+  getInputHint,
+  getMouseHoverHint,
+  getSelectionHint,
+} from "./featureHints";
 import {
   appendBlacklistEntry,
   hasBlacklistEntry,
@@ -70,48 +88,68 @@ import {
 } from "./blacklistEdit";
 import { isInBlacklist } from "../../libs/blacklist";
 
-const SNACKBAR_CLOSED = { open: false, message: "", severity: "success" };
+const SNACKBAR_CLOSED = {
+  id: 0, // 第幾則
+  open: false,
+  message: "",
+  severity: "success",
+};
+
+// 操作後的提示放在「設定」正上方、整條寬，不蓋住上面的開關（工具列面板與網頁上的面板相同）。
+// 位置以頁尾為準（見 PopupPane.js），內容捲動時不會跟著跑掉。
+// 用行內樣式：MUI 在寬畫面（600px 以上）另有一組置中、縮成內容寬度的 @media 規則，sx 蓋不掉
+const SNACKBAR_STYLE = {
+  position: "absolute",
+  top: "auto",
+  bottom: "calc(100% + 8px)",
+  left: 8,
+  right: 8,
+  transform: "none",
+  zIndex: 1200, // 比下拉選單（1300）低：提示還在時打開選單，選項不會被蓋住。MUI 預設是 1400
+};
+
+// 提示往上長，越高越靠近「隱藏原文」。左右的空白與行距都比 MUI 預設小一點：
+// 面板 360px 寬時一般的訊息兩行以內，說明比較長的錯誤也碰不到上面的開關（e2e 第 24 組會量）
+const SNACKBAR_ALERT_SX = {
+  width: "100%",
+  px: 1.5,
+  py: 0.25,
+  lineHeight: 1.45,
+  cursor: "pointer", // 點一下就收起來
+  "& .MuiAlert-icon": { mr: 1 },
+  "& .MuiAlert-action": { pl: 1 },
+  "& .MuiAlert-message": { overflowWrap: "anywhere" },
+};
+
+// 「翻譯」是大開關，圖形離元件左緣 9px：拉回來，才會和下面的小開關、選單切齊（見 SMALL_SWITCH_SX）
+const MAIN_SWITCH_SX = { ml: "-9px", mr: 0 };
 
 // 把網域填進提示文字的 {0}。用函式當替換值：file:// 頁面的網域是本機路徑，
 // 裡面的 $&、$$ 不能被 String.replace 當成替換樣式
 const fillDomain = (template, domain) => template.replace("{0}", () => domain);
-
-// 網頁內浮動面板跑在 Shadow DOM 裡，Tooltip 不能 portal 到宿主頁面的 body
-const TOOLTIP_POPPER_PROPS = { disablePortal: true };
+// 操作後的提示用：太長的網域或本機路徑只留頭尾，不然光是它就佔掉好幾行
+const fillShortDomain = (template, domain) =>
+  fillDomain(template, truncateMiddle(domain || "", 32));
 
 /**
- * 帶說明的規則小開關：滑鼠移上去或鍵盤聚焦時用 Tooltip 顯示說明。
- *
- * 螢幕閱讀器的說明直接用 aria-describedby 接在開關的 <input> 上：
- * Tooltip 只能描述外層的 <label>，聚焦開關時念不到。說明文字放在 hidden 的 span，
- * 被 aria-describedby 指到仍然念得出來，瀏覽模式下也不會多念一次。
- *
- * @param {Object} props
- * @param {string} props.label 開關名稱
- * @param {string} props.hint 開關說明
- * 其餘屬性（name、value、checked、onChange）直接交給 Switch
+ * 「更多選項」裡的一段開關：小標加上一列一個的開關。
+ * 小標是這一群的名稱，螢幕閱讀器走進來時會先念「這個網站」或「功能開關」，知道改的是哪個範圍。
  */
-function HintedSwitch({ label, hint, ...switchProps }) {
-  const hintId = useId();
+function SwitchGroup({ title, children }) {
+  const titleId = useId();
   return (
-    <>
-      {/* describeChild：說明當描述，不要用 aria-label 蓋掉開關原本的名稱 */}
-      <Tooltip title={hint} PopperProps={TOOLTIP_POPPER_PROPS} describeChild>
-        <FormControlLabel
-          control={
-            <Switch
-              size="small"
-              inputProps={{ "aria-describedby": hintId }}
-              {...switchProps}
-            />
-          }
-          label={label}
-        />
-      </Tooltip>
-      <span id={hintId} hidden>
-        {hint}
-      </span>
-    </>
+    <Box role="group" aria-labelledby={titleId}>
+      <Typography
+        id={titleId}
+        component="div"
+        variant="caption"
+        color="text.secondary"
+        sx={{ fontWeight: 600, mb: 0.5 }}
+      >
+        {title}
+      </Typography>
+      <Stack spacing={1.25}>{children}</Stack>
+    </Box>
   );
 }
 
@@ -138,8 +176,20 @@ function ApiGroupHeader({ children }) {
 // 選單打開時 MUI 會把第一個子元素標成焦點項目；這個標記讓它跳過小標題（ListSubheader 自己也是這樣標）
 ApiGroupHeader.muiSkipListHighlight = true;
 
+// 「記住本站設定」存哪些欄位。要不要自動翻譯只看「一律翻譯這個網站」：
+// 以前翻譯中按這顆會連 transOpen 一起存，下次打開就自動翻譯，頁面文字也自動送出去，使用者沒有要這樣
+const REMEMBERED_KEYS = SITE_RULE_KEYS.filter((key) => key !== "transOpen");
+
+// 「隱藏原文」與底下的「滑鼠停留時顯示原文」：「一律翻譯這個網站」開著時跟著它一起記住
+const HIDE_ORIGINAL_KEYS = ["transOnly", "transOnlyRevert"];
+
 // 「一律翻譯這個網站」開關還沒讀到儲存裡的狀態時
-const SITE_AUTO_UNKNOWN = { ready: false, transOpen: false, pattern: "" };
+const SITE_AUTO_UNKNOWN = {
+  ready: false,
+  transOpen: false,
+  pattern: "",
+  autoPatterns: [],
+};
 
 /**
  * Popup 弹窗内容主组件
@@ -149,9 +199,10 @@ const SITE_AUTO_UNKNOWN = { ready: false, transOpen: false, pattern: "" };
  * @param {Object} props.setting - 全局通用设置（包含快捷键、API服务列表、划词/悬浮翻译等配置）
  * @param {Function} props.setRule - 更新当前网页规则状态的 React setter
  * @param {Function} props.setSetting - 更新全局设置状态的 React setter
- * @param {Function} props.handleOpenSetting - 打开配置中心页面的回调函数
- * @param {Function} [props.handleOpenApiSetting] - 打開設定頁的 API 設定（沒有金鑰時「填入金鑰」按鈕用）
+ * @param {Function} props.handleOpenSetting - 打开配置中心页面的回调函数 (event, target)；
+ *   target 指定要直接打開哪一頁（頁尾的直達連結、沒有金鑰時的「填入金鑰」用）
  * @param {Function} [props.processActions] - 自定义动作处理器（若在非标准扩展环境，如 Shadow DOM 内部运行）
+ * @param {() => string} [props.getTransOpen] - 網頁上的面板：讀翻譯器現在有沒有在翻譯（"true"／"false"）
  * @param {boolean} [props.isContent=false] - 标识是否直接运行在页面 Content Script 上（如油猴脚本环境）
  */
 export default function PopupCont({
@@ -160,8 +211,8 @@ export default function PopupCont({
   setRule,
   setSetting,
   handleOpenSetting,
-  handleOpenApiSetting,
   processActions,
+  getTransOpen,
   isContent = false,
 }) {
   const i18n = useI18n();
@@ -177,20 +228,40 @@ export default function PopupCont({
   const [pageHref, setPageHref] = useState("");
   // 「一律翻譯這個網站」：儲存裡的規則會不會讓這個網站自動翻譯（不是分頁當下的開關）
   const [siteAuto, setSiteAuto] = useState(SITE_AUTO_UNKNOWN);
-  const [savingSiteAuto, setSavingSiteAuto] = useState(false);
-  // 分頁目前有沒有在翻譯（每次渲染更新，見下方）
+  // 正在把上面這個開關存成打開（true）或關閉（false）；沒有在存時是 null
+  const [pendingSiteAuto, setPendingSiteAuto] = useState(null);
+  // 面板上的「翻譯」現在是開還是關（每次渲染更新，見下方）
   const transOpenRef = useRef(rule?.transOpen);
+  // 工具列面板開關翻譯的訊息排隊送，見 setTranslating
+  const translateQueueRef = useRef(Promise.resolve());
   // 全局轻量提示条提示状态
   const [snackbar, setSnackbar] = useState(SNACKBAR_CLOSED);
-  // 關閉時只收起來、內容留著：淡出動畫期間才不會從紅色的錯誤變成一條空白的綠色提示
-  const closeSnackbar = () => setSnackbar((prev) => ({ ...prev, open: false }));
+  // 每一則都是新的（id 當 Snackbar 的 key），從頭計時：MUI 只在「打開」時開始倒數，
+  // 前一則還在時接著來的那一則，會照前一則剩下的時間收掉，只閃一下
+  const showSnackbar = useCallback(
+    (severity, message) =>
+      setSnackbar(({ id }) => ({ id: id + 1, open: true, severity, message })),
+    []
+  );
+  // 只收畫面上的這一則，同一下點擊才跳出來的要留著（見 content 的 onClick）。
+  // 收起來時內容留著：淡出動畫期間才不會從紅色的錯誤變成一條空白的綠色提示
+  const closeSnackbar = () =>
+    setSnackbar((prev) =>
+      prev.open && prev.id === snackbar.id ? { ...prev, open: false } : prev
+    );
   // 可用的译文显示样式列表
   const { allTextStyles } = useAllTextStyles();
+  // 「更多選項」展開還是收起（下次打開面板也一樣）
+  const [moreOpen, switchMoreOptions] = useMoreOptions();
+  const moreOptionsId = useId();
 
   // 从全局配置中读取黑名单字符串数据（多域名用换行或逗号分隔）
   const blacklistValue = contextSetting?.blacklist || "";
   // 介面語言：決定快捷鍵提示用全形或半形括號
   const uiLang = contextSetting?.uiLang;
+
+  // 「套用到哪個網站」選了別的範圍，不是預設的這個網站自己
+  const picksWiderScope = selectedDomain !== domainOptions[0];
 
   // 選取的這一筆是否已經在黑名單裡（完全相同才算）：
   // 按鈕切換的是「這一筆」，萬用字元擋到時不能假裝移得掉
@@ -208,16 +279,15 @@ export default function PopupCont({
       if (!done) {
         reportContextLost({ inUse: true });
       }
-      setSnackbar({
-        open: true,
-        severity: done ? "success" : "error",
-        message: fillDomain(
+      showSnackbar(
+        done ? "success" : "error",
+        fillShortDomain(
           i18n(done ? messageKey : "popup_blacklist_save_failed"),
           domain
-        ),
-      });
+        )
+      );
     },
-    [i18n]
+    [i18n, showSnackbar]
   );
 
   // 将当前选中域名加入黑名单的逻辑
@@ -258,20 +328,56 @@ export default function PopupCont({
     );
   }, [selectedDomain, updateSetting, reportBlacklistResult]);
 
-  // 切换“网页双语翻译”开启/关闭状态
-  const handleTransToggle = async (e) => {
+  // 工具列面板：問分頁現在有沒有在翻譯（只問頂層，章節 iframe 跟著頂層）。問不到時回傳 undefined
+  const queryTransOpen = async () => {
     try {
-      setRule({ ...rule, transOpen: e.target.checked ? "true" : "false" });
-
-      if (!processActions) {
-        await sendTabMsg(MSG_TRANS_TOGGLE);
-      } else {
-        processActions({ action: MSG_TRANS_TOGGLE });
-      }
+      const res = await sendTopFrameMsg(MSG_TRANS_GETRULE, { stateOnly: true });
+      return res?.rule?.transOpen;
     } catch (err) {
-      kissLog("toggle trans", err);
+      kissLog("query trans state", err);
+      return undefined;
     }
   };
+
+  // 把這個分頁的翻譯打開（"true"）或關掉（"false"）。
+  // MSG_TRANS_TOGGLE 是「切換」，不能照面板上的樣子送：面板開著時，用快速鍵、手勢也能開關翻譯，
+  // 面板以為還沒開始就送出去，會把剛翻好的頁面關掉。所以先問現在的狀態，已經是要的樣子就不送；
+  // 問不到才照面板上的樣子判斷。
+  // 很快地連按時照順序一個一個來：前一個還沒切換完就問，問到的會是舊的。
+  // ready：先送出去的訊息（「隱藏原文」），等它送到才開始翻譯，原文才不會先閃一下
+  const setTranslating = async (value, ready) => {
+    const shown = transOpenRef.current;
+    transOpenRef.current = value; // 很快又按一次時，畫面可能還沒更新
+    setRule((pre) => ({ ...pre, transOpen: value }));
+
+    if (processActions) {
+      try {
+        if ((getTransOpen?.() ?? shown) !== value) {
+          processActions({ action: MSG_TRANS_TOGGLE });
+        }
+      } catch (err) {
+        kissLog("toggle trans", err);
+      }
+      return;
+    }
+
+    const previous = translateQueueRef.current;
+    const send = async () => {
+      await previous;
+      await ready;
+      if (((await queryTransOpen()) ?? shown) !== value) {
+        await sendTabMsg(MSG_TRANS_TOGGLE);
+      }
+    };
+    translateQueueRef.current = send().catch((err) =>
+      kissLog("toggle trans", err)
+    );
+    await translateQueueRef.current;
+  };
+
+  // 切换“网页双语翻译”开启/关闭状态
+  const handleTransToggle = (e) =>
+    setTranslating(e.target.checked ? "true" : "false");
 
   // 「選取文字翻譯」「滑鼠懸停翻譯」「輸入框翻譯」的開關存進設定（所有網站）：以前只切換這個分頁，
   // 重新整理、開新分頁或 Kobo 翻到新的一章就又變回設定頁的值。
@@ -285,11 +391,7 @@ export default function PopupCont({
     const blockedHere = (stored) =>
       isInBlacklist(pageHref, stored?.[section]?.blacklist);
     const showTabOnly = () =>
-      setSnackbar({
-        open: true,
-        severity: "info",
-        message: fillDomain(i18n("popup_feature_tab_only"), label),
-      });
+      showSnackbar("info", fillDomain(i18n("popup_feature_tab_only"), label));
     if (blockedHere(contextSetting)) {
       showTabOnly();
       return;
@@ -323,11 +425,10 @@ export default function PopupCont({
     if (done) {
       messageKey = checked ? "popup_feature_on" : "popup_feature_off";
     }
-    setSnackbar({
-      open: true,
-      severity: done ? "success" : "error",
-      message: fillDomain(i18n(messageKey), label),
-    });
+    showSnackbar(
+      done ? "success" : "error",
+      fillDomain(i18n(messageKey), label)
+    );
   };
 
   // 切换“划词翻译框”的开启/关闭状态
@@ -412,7 +513,7 @@ export default function PopupCont({
     );
   };
 
-  // 统一处理翻译规则通用设置项的更新（如自动扫描、扫描全部节点、保留排版、仅显示译文等）
+  // 统一处理翻译规则通用设置项的更新（自動找段落、掃描全部節點、保留粗體與連結、隱藏原文等）
   const handleChange = async (e) => {
     try {
       let { name, value, checked } = e.target;
@@ -433,6 +534,19 @@ export default function PopupCont({
     }
   };
 
+  // 「隱藏原文」與「滑鼠停留時顯示原文」：先改這個分頁，另外兩件事也在這裡做
+  const handleHideOriginalChange = async (e) => {
+    const { name, value } = e.target;
+    rememberWithSiteAuto({ [name]: value });
+    const sent = handleChange(e);
+    // 還沒在翻譯時打開「隱藏原文」：順便開始翻譯，不然按了畫面上什麼都沒變
+    // （和快速鍵相同，見 translator.js 的 toggleTransOnly）。關掉時不動翻譯
+    if (name === "transOnly" && value === "true") {
+      await setTranslating("true", sent);
+    }
+    await sent;
+  };
+
   // 🔒 下拉選單專用：網頁能從 open shadow root 改 MUI 隱藏的自動填入輸入框並派送 input 事件，
   //    在使用者沒操作時換掉語言、翻譯服務或譯文樣式（見 libs/trustedEvent.js isSelectAutofillEvent）
   const handleSelectChange = ignoreSelectAutofill(handleChange);
@@ -442,18 +556,22 @@ export default function PopupCont({
 
   // 清除快取會清掉所有網站的譯文，AI 服務重新翻譯要再付費：先在面板裡問一次
   const [confirmingClearCache, setConfirmingClearCache] = useState(false);
+  // 收起來就當作不清了，下次展開不會突然看到上次沒回答的確認
+  const toggleMoreOptions = () => {
+    setConfirmingClearCache(false);
+    switchMoreOptions();
+  };
+  // 展開後面板可能會往上移：在原地再按一次不會按到別的開關
+  const moreButton = useRepeatPress(toggleMoreOptions);
 
   // 手动清除本地的网页翻译缓存数据，依實際結果給使用者回饋
   const handleClearCache = async () => {
     setConfirmingClearCache(false);
     const cleared = await tryClearCaches();
-    setSnackbar({
-      open: true,
-      severity: cleared ? "success" : "error",
-      message: i18n(
-        cleared ? "popup_cache_cleared" : "popup_cache_clear_failed"
-      ),
-    });
+    showSnackbar(
+      cleared ? "success" : "error",
+      i18n(cleared ? "popup_cache_cleared" : "popup_cache_clear_failed")
+    );
   };
 
   // 重新翻譯畫面上的段落：AI 翻壞一段時不必清掉全部快取，只重送眼前這幾段（不讀快取，AI 服務會再計費）。
@@ -462,17 +580,19 @@ export default function PopupCont({
   const retranslateHintId = useId();
   const handleRetranslateVisible = async () => {
     try {
-      if (!processActions) {
-        await sendTabMsg(MSG_TRANS_REFRESH);
-      } else {
-        processActions({ action: MSG_TRANS_REFRESH });
-      }
-      // 只說「已要求」：各 frame 有沒有真的重送（畫面上沒有翻好的段落、還在等回應、已凍結）這裡不知道
-      setSnackbar({
-        open: true,
-        severity: "info",
-        message: i18n("popup_retranslate_sent"),
-      });
+      const result = processActions
+        ? await processActions({ action: MSG_TRANS_REFRESH })
+        : await sendTabMsg(MSG_TRANS_REFRESH);
+      // 有 frame 真的重送才說「已要求」。段數是先回報的那一個 frame 的，只拿來分有沒有；
+      // 一段都沒送：畫面上沒有翻好的段落，或都還在等回應
+      showSnackbar(
+        "info",
+        i18n(
+          result?.retranslated > 0
+            ? "popup_retranslate_sent"
+            : "popup_retranslate_none"
+        )
+      );
     } catch (err) {
       kissLog("retranslate visible", err);
     }
@@ -491,6 +611,7 @@ export default function PopupCont({
         ready: true,
         transOpen: state?.transOpen === true,
         pattern: state?.pattern || "",
+        autoPatterns: state?.autoPatterns || [],
       });
     } catch (err) {
       kissLog("read site rule", err);
@@ -502,7 +623,7 @@ export default function PopupCont({
     refreshSiteAuto();
   }, [refreshSiteAuto]);
 
-  // 把面板上的修改存成個人規則：「儲存本站規則」與「一律翻譯這個網站」走同一條路（libs/rules.js saveRule）。
+  // 把面板上的修改存成個人規則：「記住本站設定」與「一律翻譯這個網站」走同一條路（libs/rules.js saveRule）。
   // 網頁面板（擴充功能的內容腳本）請背景頁存，背景頁用它自己看到的分頁網址，這裡不帶網址
   const saveSiteRule = async (values, inPlace = false) => {
     const args = { pattern: selectedDomain, values, inPlace };
@@ -517,58 +638,78 @@ export default function PopupCont({
 
   // 存檔失敗的提示：同網域有停用的規則時說清楚要去哪裡處理，其他失敗照舊請使用者稍後再試
   const showSaveRuleError = (err) => {
-    setSnackbar({
-      open: true,
-      severity: "error",
-      message:
-        err?.message === SAVE_RULE_DISABLED_ERROR
-          ? fillDomain(i18n("popup_rule_disabled_exists"), selectedDomain)
-          : i18n("popup_rule_save_failed"),
-    });
+    showSnackbar(
+      "error",
+      err?.message === SAVE_RULE_DISABLED_ERROR
+        ? fillShortDomain(i18n("popup_rule_disabled_exists"), selectedDomain)
+        : i18n("popup_rule_save_failed")
+    );
   };
 
-  // 「一律翻譯這個網站」：只改個人規則的 transOpen，其他欄位不動
+  // 面板上這幾個欄位現在的值（沒有值的不送）
+  const currentRuleValues = (keys) =>
+    Object.fromEntries(
+      keys.filter((key) => rule?.[key] != null).map((key) => [key, rule[key]])
+    );
+
+  // 「一律翻譯這個網站」開著時，「隱藏原文」改了就跟著記住，下次自動翻譯出來才會是一樣的畫面；
+  // 沒開就只改這個分頁。這是順便做的：存不進去只寫記錄，不擋開關，也不跳提示。
+  // 只有規則不只管這個網站時（之前選過 *.kobo.com，或自己寫了好幾個網域）才說：別的網站也跟著變
+  const rememberWithSiteAuto = async (values) => {
+    // 剛按下「一律翻譯」、還在存：看它要存成什麼，不看還沒更新的舊狀態
+    if (!(pendingSiteAuto ?? siteAuto.transOpen)) {
+      return;
+    }
+    try {
+      const pattern = await saveSiteRule(values, true);
+      if (pattern !== domainOptions[0]) {
+        showSnackbar(
+          "success",
+          fillShortDomain(i18n("popup_rule_saved"), pattern)
+        );
+      }
+    } catch (err) {
+      kissLog("remember hide original", err);
+    }
+  };
+
+  // 「一律翻譯這個網站」：改個人規則的自動翻譯，打開時連同「隱藏原文」現在的樣子一起存；其他欄位不動
   const handleSiteAutoToggle = async (e) => {
     const enabled = e.target.checked;
-    if (!selectedDomain) {
+    // 上一次還在存：不理會，存好了開關才會變
+    if (!selectedDomain || pendingSiteAuto !== null) {
       return;
     }
 
-    setSavingSiteAuto(true);
+    // 平常只改這個網站正在套用的那一條。打開時自己選了別的範圍，就照他選的存，不然別的子網域不會跟著翻譯；
+    // 關掉時選的範圍也會一起關（見 libs/rules.js 的 writeSiteRule）
+    const inPlace = !enabled || !picksWiderScope;
+    setPendingSiteAuto(enabled);
     try {
       const pattern = await saveSiteRule(
-        { transOpen: enabled ? "true" : "false" },
-        true
+        enabled
+          ? { ...currentRuleValues(HIDE_ORIGINAL_KEYS), transOpen: "true" }
+          : { transOpen: "false" },
+        inPlace
       );
-      setSnackbar({
-        open: true,
-        severity: "success",
-        message: fillDomain(
+      showSnackbar(
+        "success",
+        fillShortDomain(
           i18n(enabled ? "popup_site_auto_on" : "popup_site_auto_off"),
           pattern
-        ),
-      });
+        )
+      );
     } catch (err) {
       kissLog("save site auto translate", err);
       showSaveRuleError(err);
       return;
     } finally {
-      setSavingSiteAuto(false);
+      setPendingSiteAuto(null);
     }
 
-    // 打開時這一頁還沒在翻譯，就順便開始翻，不用再按一次「翻譯」。
-    // MSG_TRANS_TOGGLE 是「切換」：已經在翻譯時不能送，否則反而把翻譯關掉
-    if (enabled && transOpenRef.current !== "true") {
-      try {
-        setRule((pre) => ({ ...pre, transOpen: "true" }));
-        if (!processActions) {
-          await sendTabMsg(MSG_TRANS_TOGGLE);
-        } else {
-          processActions({ action: MSG_TRANS_TOGGLE });
-        }
-      } catch (err) {
-        kissLog("toggle trans", err);
-      }
+    // 這一頁還沒在翻譯就開始翻，不用再按一次「翻譯」
+    if (enabled) {
+      await setTranslating("true");
     }
   };
 
@@ -581,18 +722,11 @@ export default function PopupCont({
     try {
       // 只送面板上改得到的欄位。rule 是分頁裡合併後的整份規則（全域 + 訂閱／內建 + 個人），
       // 整份照存會把訂閱／內建規則的選擇器、樣式凍結成個人規則，之後它們更新就不再生效
-      const values = Object.fromEntries(
-        SITE_RULE_KEYS.filter((key) => rule?.[key] != null).map((key) => [
-          key,
-          rule[key],
-        ])
+      await saveSiteRule(currentRuleValues(REMEMBERED_KEYS));
+      showSnackbar(
+        "success",
+        fillShortDomain(i18n("popup_rule_saved"), selectedDomain)
       );
-      await saveSiteRule(values);
-      setSnackbar({
-        open: true,
-        severity: "success",
-        message: fillDomain(i18n("popup_rule_saved"), selectedDomain),
-      });
     } catch (err) {
       kissLog("save rule", err);
       showSaveRuleError(err);
@@ -628,32 +762,26 @@ export default function PopupCont({
     })();
   }, [isContent]);
 
-  // 监听全局快捷键配置变更，将其转为前端显示的文本字符串形式（如 "Alt+T"）
+  // 查詢瀏覽器裡設定的快速鍵（擴充功能才有），顯示在「翻譯」「譯文樣式」旁邊
   useEffect(() => {
+    if (!isExt) return;
     (async () => {
       try {
-        const commands = {};
-        if (isExt) {
-          // 扩展环境：向后台 Background 发送消息查询系统级绑定的快捷键
-          const res = await sendBgMsg(MSG_COMMAND_SHORTCUTS);
-          res.forEach(({ name, shortcut }) => {
-            commands[name] = shortcut;
-          });
-        } else {
-          // 油猴脚本等非扩展环境：从传入的全局 settings.shortcuts 中读取并格式化
-          const shortcuts = setting?.shortcuts;
-          if (shortcuts) {
-            Object.entries(shortcuts).forEach(([key, val]) => {
-              commands[key] = val.join("+");
-            });
-          }
-        }
-        setCommands(commands);
+        const res = await sendBgMsg(MSG_COMMAND_SHORTCUTS);
+        setCommands(
+          Object.fromEntries(res.map(({ name, shortcut }) => [name, shortcut]))
+        );
       } catch (err) {
         kissLog("query cmds", err);
       }
     })();
   }, [setting?.shortcuts]);
+
+  // 油猴腳本用設定頁裡的那一組。存的是按鍵代碼（AltLeft、KeyQ），寫成看得懂的名稱
+  const shortcutOf = (name) =>
+    isExt
+      ? commands[name]
+      : formatShortcut(setting?.shortcuts?.[name], shortcutLabels(i18n));
 
   // 过滤并根据排序权重对当前所有可用的翻译 API 服务进行排序，生成供下拉菜单展示的 API 列表
   const optApis = useMemo(
@@ -696,6 +824,9 @@ export default function PopupCont({
     : [];
   const staleApiNotice = describeStaleApiValues(i18n, staleApis);
   const staleApiNoticeId = useId();
+  // 兩段說明後面的「填入金鑰」「API 設定」：直接打開「API 設定」並先選好這個服務，不用在清單裡找
+  const handleOpenApiSetting = (event) =>
+    handleOpenSetting(event, { path: OPTIONS_API_PATH, apiSlug: ruleApiSlug });
   // 「滑鼠停留時顯示原文」群組的名稱指向「隱藏原文」的文字
   const transOnlyLabelId = useId();
   // 選單要指到下方的說明（金鑰提示、已刪除／停用的說明，可能兩個都有），報讀軟體才會把說明一起唸出來
@@ -735,180 +866,126 @@ export default function PopupCont({
     scanAll,
     isPlainText = false,
   } = rule || {};
-  // 存檔要等一下才回來：回來之後用這個讀「現在」分頁有沒有在翻譯，不用按下開關當時的舊值
+  // 存檔要等一下才回來：回來之後用這個讀「現在」的樣子，不用按下開關當時的舊值
   transOpenRef.current = transOpen;
+  // 「隱藏原文」照規則裡記著的畫，沒在翻譯時也一樣：亮著，按「翻譯」就只留譯文；存規則時存的也是它
+  const hidesOriginal = transOnly === "true";
+  // 按下去變成什麼。沒在翻譯時不管亮不亮，都是打開並開始翻譯（和快速鍵相同，見 translator.js 的 toggleTransOnly）：
+  // 原文這時就在畫面上，亮著的開關按下去只是熄掉的話，網頁完全沒變，像是壞掉
+  const nextTransOnly =
+    transOpen === "true" && hidesOriginal ? "false" : "true";
 
-  // 「一律翻譯這個網站」什麼時候不能按：沒有可存的網域、還沒讀到儲存裡的狀態、正在存，
-  // 或這個網站在黑名單裡（黑名單的網站不會啟動翻譯，存了也不會生效）
+  // 「一律翻譯這個網站」什麼時候不能按：沒有可存的網域、還沒讀到儲存裡的狀態，
+  // 或這個網站在黑名單裡（黑名單的網站不會啟動翻譯，存了也不會生效）。
+  // 正在存的時候不算：變成不能按的那一刻，用鍵盤按的人焦點就掉到網頁上了
   const siteAutoDisabled =
     domainOptions.length === 0 ||
     !siteAuto.ready ||
-    savingSiteAuto ||
     isInBlacklist(pageHref, blacklistValue);
 
-  return (
-    <Stack sx={{ p: 2 }} spacing={2}>
-      {/* 翻译功能及高级开关的网格布局布局 */}
-      <Grid container columns={12} spacing={1}>
-        {/* 开关：双语网页翻译 (支持快捷键提示) */}
-        <Grid item xs={12}>
-          <FormControlLabel
-            control={
-              <Switch
-                checked={transOpen === "true"}
-                onChange={handleTransToggle}
-              />
-            }
-            label={withShortcutHint(
-              i18n("translate_alt"),
-              commands["toggleTranslate"],
-              uiLang
-            )}
-          />
-        </Grid>
-        {/* 开关：這個網站每次打開都自動翻譯（寫進個人規則；上面的「翻譯」只管這個分頁這一次） */}
-        <Grid item xs={12}>
-          <HintedSwitch
-            name="siteAuto"
-            checked={siteAuto.transOpen}
-            disabled={siteAutoDisabled}
-            onChange={handleSiteAutoToggle}
-            label={i18n("site_auto_translate")}
-            hint={fillDomain(
-              i18n("site_auto_translate_hint"),
-              siteAuto.pattern || selectedDomain
-            )}
-          />
-        </Grid>
-        {/* 开关：网页加载后自动扫描翻译 */}
-        <Grid item xs={6}>
-          <HintedSwitch
-            name="autoScan"
-            value={autoScan === "true" ? "false" : "true"}
-            checked={autoScan === "true"}
-            onChange={handleChange}
-            label={i18n("autoscan_alt")}
-            hint={i18n("autoscan_hint")}
-          />
-        </Grid>
-        {/* 开关：扫描翻译所有 DOM 节点，包括隐藏元素等 */}
-        <Grid item xs={6}>
-          <HintedSwitch
-            name="scanAll"
-            value={scanAll === "true" ? "false" : "true"}
-            checked={scanAll === "true"}
-            onChange={handleChange}
-            label={i18n("scan_all_nodes")}
-            hint={i18n("scan_all_nodes_hint")}
-          />
-        </Grid>
-        {/* 开关：仅显示译文 (不保留原文)。排在左邊：打開時底下的小開關才會在它正下方 */}
-        <Grid item xs={6}>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                name="transOnly"
-                value={transOnly === "true" ? "false" : "true"}
-                checked={transOnly === "true"}
-                onChange={handleChange}
-              />
-            }
-            label={i18n("transonly_alt")}
-            componentsProps={{ typography: { id: transOnlyLabelId } }}
-          />
-          {/* 「隱藏原文」打開時才出現：滑鼠停在譯文上暫時顯示那一段的原文（規則的 transOnlyRevert，
-              和上面的開關一樣只改這個分頁，「儲存本站規則」才存起來）。
-              放在同一格裡：鍵盤 Tab 的順序和螢幕閱讀器念的順序都緊接在「隱藏原文」後面，
-              群組名稱指向「隱藏原文」，念得出它是哪個開關底下的選項；右邊「保留排版」的位置也不動 */}
-          {transOnly === "true" && (
-            <Box role="group" aria-labelledby={transOnlyLabelId} sx={{ pl: 3 }}>
-              <HintedSwitch
-                name="transOnlyRevert"
-                value={transOnlyRevert === "true" ? "false" : "true"}
-                checked={transOnlyRevert === "true"}
-                onChange={handleChange}
-                label={i18n("transonly_revert")}
-                hint={i18n("transonly_revert_hint")}
-              />
-            </Box>
-          )}
-        </Grid>
-        {/* 开关：保留排版/富文本翻译 (识别加粗、链接等格式) */}
-        <Grid item xs={6}>
-          <HintedSwitch
-            name="hasRichText"
-            value={hasRichText === "true" ? "false" : "true"}
-            checked={hasRichText === "true"}
-            onChange={handleChange}
-            label={i18n("richtext_alt")}
-            hint={i18n("richtext_hint")}
-          />
-        </Grid>
-        {/* 开关：开启页面划词翻译框 */}
-        <Grid item xs={6}>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                name="tranboxEnabled"
-                value={!tranboxEnabled}
-                checked={tranboxEnabled}
-                onChange={handleTransboxToggle}
-              />
-            }
-            label={i18n("selection_translate")}
-          />
-        </Grid>
-        {/* 开关：开启鼠标悬浮翻译 */}
-        <Grid item xs={6}>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                name="mouseHoverEnabled"
-                value={!mouseHoverEnabled}
-                checked={mouseHoverEnabled}
-                onChange={handleMousehoverToggle}
-              />
-            }
-            label={i18n("mousehover_translate")}
-          />
-        </Grid>
-        {/* 开关：开启输入框快捷翻译 */}
-        <Grid item xs={6}>
-          <FormControlLabel
-            control={
-              <Switch
-                size="small"
-                name="inputTransEnabled"
-                value={!inputTransEnabled}
-                checked={inputTransEnabled}
-                onChange={handleInputTransToggle}
-              />
-            }
-            label={i18n("input_translate")}
-          />
-        </Grid>
-        {/* 开关：纯文本扫描翻译模式 (更高性能，但不支持排版保留) */}
-        <Grid item xs={6}>
-          <HintedSwitch
-            name="isPlainText"
-            value={!isPlainText}
-            checked={isPlainText}
-            onChange={handleChange}
-            label={i18n("plain_text_translate")}
-            hint={i18n("plain_text_hint")}
-          />
-        </Grid>
-      </Grid>
+  // 它的說明寫哪個範圍：和按下去會改的一樣（見 handleSiteAutoToggle）。選了別的範圍時，還沒開就是要存成它；
+  // 開著的話，它自己也開著才會一起關，不然關的只有這個網站套用中的那一條
+  const changesPickedScope =
+    picksWiderScope &&
+    (!siteAuto.transOpen || siteAuto.autoPatterns.includes(selectedDomain));
 
-      {/* 源语言与目标语言选择下拉菜单 */}
+  // 「更多選項」展開時裡面的東西；收起時整段不畫，Tab 走不到、螢幕閱讀器也念不到
+  const moreOptions = (
+    <Stack spacing={2.5} sx={{ pt: 1, pb: 1 }}>
+      {/* 只管這個網站（這個分頁）的掃描與排版。要下次打開還是這樣，按最下面的「記住本站設定」 */}
+      <SwitchGroup title={i18n("popup_section_site")}>
+        {/* 开关：网页加载后自动扫描翻译 */}
+        <HintedSwitch
+          inline
+          name="autoScan"
+          value={autoScan === "true" ? "false" : "true"}
+          checked={autoScan === "true"}
+          onChange={handleChange}
+          label={i18n("autoscan_alt")}
+          hint={i18n("autoscan_hint")}
+        />
+        {/* 开关：扫描翻译所有 DOM 节点，包括隐藏元素等 */}
+        <HintedSwitch
+          inline
+          name="scanAll"
+          value={scanAll === "true" ? "false" : "true"}
+          checked={scanAll === "true"}
+          onChange={handleChange}
+          label={i18n("scan_all_nodes")}
+          hint={i18n("scan_all_nodes_hint")}
+        />
+        {/* 开关：保留排版/富文本翻译 (识别加粗、链接等格式) */}
+        <HintedSwitch
+          inline
+          name="hasRichText"
+          value={hasRichText === "true" ? "false" : "true"}
+          checked={hasRichText === "true"}
+          onChange={handleChange}
+          label={i18n("richtext_alt")}
+          hint={i18n("richtext_hint")}
+        />
+        {/* 开关：纯文本扫描翻译模式 (更高性能，但不支持排版保留) */}
+        <HintedSwitch
+          inline
+          name="isPlainText"
+          value={!isPlainText}
+          checked={isPlainText}
+          onChange={handleChange}
+          label={i18n("plain_text_translate")}
+          hint={i18n("plain_text_hint")}
+        />
+      </SwitchGroup>
+
+      {/* 所有網站共用的三項功能：按了就存進設定（見 saveFeatureSwitch） */}
+      <SwitchGroup title={i18n("popup_section_features")}>
+        {/* 开关：开启页面划词翻译框 */}
+        <HintedSwitch
+          inline
+          name="tranboxEnabled"
+          value={!tranboxEnabled}
+          checked={tranboxEnabled}
+          onChange={handleTransboxToggle}
+          label={i18n("selection_translate")}
+          hint={getSelectionHint(
+            i18n,
+            setting?.tranboxSetting,
+            // 擴充功能的快速鍵由瀏覽器管理；油猴腳本用設定頁裡的那一組
+            isExt
+              ? commands["openTranbox"]
+              : formatShortcut(
+                  setting?.tranboxSetting?.tranboxShortcut,
+                  shortcutLabels(i18n)
+                )
+          )}
+        />
+        {/* 开关：开启鼠标悬浮翻译 */}
+        <HintedSwitch
+          inline
+          name="mouseHoverEnabled"
+          value={!mouseHoverEnabled}
+          checked={mouseHoverEnabled}
+          onChange={handleMousehoverToggle}
+          label={i18n("mousehover_translate")}
+          hint={getMouseHoverHint(i18n, setting?.mouseHoverSetting)}
+        />
+        {/* 开关：开启输入框快捷翻译 */}
+        <HintedSwitch
+          inline
+          name="inputTransEnabled"
+          value={!inputTransEnabled}
+          checked={inputTransEnabled}
+          onChange={handleInputTransToggle}
+          label={i18n("input_translate")}
+          hint={getInputHint(i18n, setting?.inputRule)}
+        />
+      </SwitchGroup>
+
+      {/* 源语言与译文排版样式选择下拉菜单 */}
       <Stack direction="row" spacing={2}>
         <TextField
           select
           SelectProps={{
-            MenuProps: { disablePortal: true },
+            ...SHADOW_SELECT_PROPS,
             renderValue: renderShortLang(fromLangOptions),
           }}
           size="small"
@@ -927,155 +1004,24 @@ export default function PopupCont({
 
         <TextField
           select
-          SelectProps={{
-            MenuProps: { disablePortal: true },
-            renderValue: renderShortLang(OPT_LANGS_TO),
-          }}
+          SelectProps={SHADOW_SELECT_PROPS}
           size="small"
-          value={toLang}
-          name="toLang"
-          label={i18n("to_lang")}
+          value={textStyle}
+          name="textStyle"
+          label={withShortcutHint(
+            i18n("text_style_alt"),
+            shortcutOf("toggleStyle"),
+            uiLang
+          )}
           onChange={handleSelectChange}
           fullWidth
         >
-          {OPT_LANGS_TO.map(([lang, name]) => (
-            <MenuItem key={lang} value={lang}>
-              {name}
+          {allTextStyles.map((item) => (
+            <MenuItem key={item.styleSlug} value={item.styleSlug}>
+              {item.styleName}
             </MenuItem>
           ))}
         </TextField>
-      </Stack>
-
-      {/* 翻译引擎服务商与译文排版样式选择；服務沒有金鑰時，下面整列寬標出實際的處理 */}
-      <Stack spacing={0.5}>
-        <Stack direction="row" spacing={2}>
-          <TextField
-            select
-            SelectProps={{
-              MenuProps: { disablePortal: true },
-              renderValue: renderApiName,
-              SelectDisplayProps: apiSelectDescribedBy
-                ? { "aria-describedby": apiSelectDescribedBy }
-                : undefined,
-            }}
-            size="small"
-            value={apiSlug}
-            name="apiSlug"
-            label={i18n("translate_service")}
-            onChange={handleSelectChange}
-            error={
-              keyStatus?.status === KEY_STATUS_MISSING || staleApiNotice.error
-            }
-            fullWidth
-          >
-            {readyApis.map(({ key, name }) => (
-              <MenuItem key={key} value={key}>
-                {name}
-              </MenuItem>
-            ))}
-            {/* 規則選的服務已被刪除或停用：補一個標示用的選項（排在「未填金鑰」小標題前面，不歸進那一組） */}
-            {staleApis.map((stale) => (
-              <MenuItem
-                key={stale.slug}
-                value={stale.slug}
-                disabled={stale.status === STALE_API_MISSING}
-              >
-                {formatStaleApiLabel(i18n, stale)}
-              </MenuItem>
-            ))}
-            {/* 兩組都有才需要小標題；全部都沒填金鑰時，每一項自己的標示就夠了 */}
-            {readyApis.length > 0 && keylessApis.length > 0 && (
-              <ApiGroupHeader>{i18n("popup_api_no_key_group")}</ApiGroupHeader>
-            )}
-            {/* 沒填金鑰的照樣能選：選了之後下面那一行會說明實際怎麼處理，旁邊有「填入金鑰」 */}
-            {keylessApis.map(({ key, name }) => (
-              <MenuItem key={key} value={key}>
-                {name}{" "}
-                <Typography
-                  component="span"
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ ml: 0.5 }}
-                >
-                  {i18n("popup_api_no_key_tag")}
-                </Typography>
-              </MenuItem>
-            ))}
-          </TextField>
-
-          <TextField
-            select
-            SelectProps={{ MenuProps: { disablePortal: true } }}
-            size="small"
-            value={textStyle}
-            name="textStyle"
-            label={withShortcutHint(
-              i18n("text_style_alt"),
-              commands["toggleStyle"],
-              uiLang
-            )}
-            onChange={handleSelectChange}
-            fullWidth
-          >
-            {allTextStyles.map((item) => (
-              <MenuItem key={item.styleSlug} value={item.styleSlug}>
-                {item.styleName}
-              </MenuItem>
-            ))}
-          </TextField>
-        </Stack>
-        {keyStatusLabel && (
-          <Typography
-            id={keyStatusId}
-            variant="caption"
-            color={
-              keyStatus.status === KEY_STATUS_MISSING
-                ? "error"
-                : "text.secondary"
-            }
-            sx={{ px: 1.75 }}
-          >
-            {keyStatusLabel}
-            {handleOpenApiSetting && (
-              <>
-                {" "}
-                <Link
-                  component="button"
-                  type="button"
-                  variant="caption"
-                  onClick={() => handleOpenApiSetting(ruleApiSlug)}
-                  sx={{ verticalAlign: "baseline", fontWeight: 600 }}
-                >
-                  {i18n("key_missing_fix")}
-                </Link>
-              </>
-            )}
-          </Typography>
-        )}
-        {staleApiNotice.helperText && (
-          <Typography
-            id={staleApiNoticeId}
-            variant="caption"
-            color={staleApiNotice.error ? "error" : "text.secondary"}
-            sx={{ px: 1.75 }}
-          >
-            {staleApiNotice.helperText}
-            {handleOpenApiSetting && (
-              <>
-                {" "}
-                <Link
-                  component="button"
-                  type="button"
-                  variant="caption"
-                  onClick={() => handleOpenApiSetting(ruleApiSlug)}
-                  sx={{ verticalAlign: "baseline", fontWeight: 600 }}
-                >
-                  {i18n("apis_setting")}
-                </Link>
-              </>
-            )}
-          </Typography>
-        )}
       </Stack>
 
       {/* 域名规则设置与黑名单配置 */}
@@ -1083,7 +1029,7 @@ export default function PopupCont({
         {/* 作用域名选择下拉列表（包含整站、特定子域名等选择项） */}
         <TextField
           select
-          SelectProps={{ MenuProps: { disablePortal: true } }}
+          SelectProps={SHADOW_SELECT_PROPS}
           size="small"
           value={selectedDomain}
           label={i18n("domain")}
@@ -1102,6 +1048,11 @@ export default function PopupCont({
           direction="row"
           justifyContent="space-between"
           alignItems="center"
+          flexWrap="wrap" // 英文、日文放不下一列：整顆按鈕換到下一列，名稱不拆成兩行
+          sx={{
+            mx: -1, // 左右都和上面的選單切齊（同「更多選項」）
+            "& .MuiButton-root": { whiteSpace: "nowrap" },
+          }}
         >
           <Button
             variant="text"
@@ -1158,51 +1109,288 @@ export default function PopupCont({
             {i18n("clear_cache_confirm")}
           </MuiAlert>
         )}
+      </Stack>
+    </Stack>
+  );
+
+  // 面板太矮時會捲動的部分。只放平常會用到的，其他收進「更多選項」。
+  // 按這裡面的東西就收掉前一則提示，不會一直蓋著「更多選項」：工具列面板本來就會（MUI 的「點別的地方」），
+  // 網頁上的面板把點擊攔在面板裡（Action/Draggable.js），MUI 收不到。
+  // 不能用 onClickCapture：點擊才進行到一半就重畫，開關會被還原成原來的樣子，按了沒有反應
+  const content = (
+    <Box sx={{ px: 2, pt: 1.5, pb: 1 }} onClick={closeSnackbar}>
+      {/* 用 gap 排：Stack 平常的排法會把每一列的 margin 清成 0，開關就沒辦法往左拉齊 */}
+      <Stack useFlexGap spacing={1} alignItems="flex-start">
+        {/* 开关：双语网页翻译 (支持快捷键提示) */}
+        <FormControlLabel
+          control={
+            <Switch
+              checked={transOpen === "true"}
+              onChange={handleTransToggle}
+            />
+          }
+          label={withShortcutHint(
+            i18n("translate_alt"),
+            shortcutOf("toggleTranslate"),
+            uiLang
+          )}
+          sx={MAIN_SWITCH_SX}
+        />
+        {/* 开关：這個網站每次打開都自動翻譯（寫進個人規則；上面的「翻譯」只管這個分頁這一次） */}
+        <HintedSwitch
+          name="siteAuto"
+          checked={siteAuto.transOpen}
+          disabled={siteAutoDisabled}
+          onChange={handleSiteAutoToggle}
+          label={i18n("site_auto_translate")}
+          hint={fillDomain(
+            i18n("site_auto_translate_hint"),
+            (!changesPickedScope && siteAuto.pattern) || selectedDomain
+          )}
+        />
+        {/* 开关：仅显示译文 (不保留原文) */}
+        <FormControlLabel
+          control={
+            <Switch
+              size="small"
+              name="transOnly"
+              value={nextTransOnly}
+              checked={hidesOriginal}
+              onChange={handleHideOriginalChange}
+            />
+          }
+          label={i18n("transonly_alt")}
+          componentsProps={{ typography: { id: transOnlyLabelId } }}
+          sx={SMALL_SWITCH_SX}
+        />
+        {/* 「隱藏原文」打開時才出現：滑鼠停在譯文上暫時顯示那一段的原文（規則的 transOnlyRevert）。
+            緊接在「隱藏原文」下面、往右縮，群組名稱指向它：看得出、也念得出是哪個開關底下的選項 */}
+        {hidesOriginal && (
+          <Box role="group" aria-labelledby={transOnlyLabelId} sx={{ pl: 3 }}>
+            <HintedSwitch
+              name="transOnlyRevert"
+              value={transOnlyRevert === "true" ? "false" : "true"}
+              checked={transOnlyRevert === "true"}
+              onChange={handleHideOriginalChange}
+              label={i18n("transonly_revert")}
+              hint={i18n("transonly_revert_hint")}
+            />
+          </Box>
+        )}
+      </Stack>
+
+      {/* 目标语言与翻译引擎服务商选择；服務沒有金鑰時，下面整列寬標出實際的處理 */}
+      <Stack spacing={0.5} sx={{ mt: 2.5 }}>
+        <Stack direction="row" spacing={2}>
+          <TextField
+            select
+            SelectProps={{
+              ...SHADOW_SELECT_PROPS,
+              renderValue: renderShortLang(OPT_LANGS_TO),
+            }}
+            size="small"
+            value={toLang}
+            name="toLang"
+            label={i18n("to_lang")}
+            onChange={handleSelectChange}
+            fullWidth
+          >
+            {OPT_LANGS_TO.map(([lang, name]) => (
+              <MenuItem key={lang} value={lang}>
+                {name}
+              </MenuItem>
+            ))}
+          </TextField>
+
+          <TextField
+            select
+            SelectProps={{
+              ...SHADOW_SELECT_PROPS,
+              renderValue: renderApiName,
+              SelectDisplayProps: apiSelectDescribedBy
+                ? { "aria-describedby": apiSelectDescribedBy }
+                : undefined,
+            }}
+            size="small"
+            value={apiSlug}
+            name="apiSlug"
+            label={i18n("translate_service")}
+            onChange={handleSelectChange}
+            error={
+              keyStatus?.status === KEY_STATUS_MISSING || staleApiNotice.error
+            }
+            fullWidth
+          >
+            {readyApis.map(({ key, name }) => (
+              <MenuItem key={key} value={key}>
+                {name}
+              </MenuItem>
+            ))}
+            {/* 規則選的服務已被刪除或停用：補一個標示用的選項（排在「未填金鑰」小標題前面，不歸進那一組） */}
+            {staleApis.map((stale) => (
+              <MenuItem
+                key={stale.slug}
+                value={stale.slug}
+                disabled={stale.status === STALE_API_MISSING}
+              >
+                {formatStaleApiLabel(i18n, stale)}
+              </MenuItem>
+            ))}
+            {/* 兩組都有才需要小標題；全部都沒填金鑰時，每一項自己的標示就夠了 */}
+            {readyApis.length > 0 && keylessApis.length > 0 && (
+              <ApiGroupHeader>{i18n("popup_api_no_key_group")}</ApiGroupHeader>
+            )}
+            {/* 沒填金鑰的照樣能選：選了之後下面那一行會說明實際怎麼處理，旁邊有「填入金鑰」 */}
+            {keylessApis.map(({ key, name }) => (
+              <MenuItem key={key} value={key}>
+                {name}{" "}
+                <Typography
+                  component="span"
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ ml: 0.5 }}
+                >
+                  {i18n("popup_api_no_key_tag")}
+                </Typography>
+              </MenuItem>
+            ))}
+          </TextField>
+        </Stack>
+        {keyStatusLabel && (
+          <Typography
+            id={keyStatusId}
+            variant="caption"
+            color={
+              keyStatus.status === KEY_STATUS_MISSING
+                ? "error"
+                : "text.secondary"
+            }
+            sx={{ px: 1.75 }}
+          >
+            {keyStatusLabel}{" "}
+            <Link
+              component="button"
+              type="button"
+              variant="caption"
+              onClick={handleOpenApiSetting}
+              sx={{ verticalAlign: "baseline", fontWeight: 600 }}
+            >
+              {i18n("key_missing_fix")}
+            </Link>
+          </Typography>
+        )}
+        {staleApiNotice.helperText && (
+          <Typography
+            id={staleApiNoticeId}
+            variant="caption"
+            color={staleApiNotice.error ? "error" : "text.secondary"}
+            sx={{ px: 1.75 }}
+          >
+            {staleApiNotice.helperText}{" "}
+            <Link
+              component="button"
+              type="button"
+              variant="caption"
+              onClick={handleOpenApiSetting}
+              sx={{ verticalAlign: "baseline", fontWeight: 600 }}
+            >
+              {i18n("apis_setting")}
+            </Link>
+          </Typography>
+        )}
+      </Stack>
+
+      <Box sx={{ mt: 1 }}>
         {/* 重新翻譯畫面上的段落：翻譯開著才能按。說明（會重新送出、AI 服務再計費、譯文可能一樣）
             滑鼠移上去時顯示（停用時也看得到），螢幕閱讀器經 aria-describedby 念出來（同 HintedSwitch）。
-            Tooltip 包在 span 外：停用的按鈕收不到滑鼠事件。
-            放在「清除全部快取」的確認訊息下面，確認訊息才會緊接著按出它的那一列 */}
-        <Stack direction="row" justifyContent="flex-start">
-          <Tooltip
-            title={i18n("retranslate_visible_hint")}
-            PopperProps={TOOLTIP_POPPER_PROPS}
-            describeChild
-          >
-            <span>
-              <Button
-                variant="text"
-                onClick={handleRetranslateVisible}
-                disabled={transOpen !== "true"}
-                aria-describedby={retranslateHintId}
-              >
-                {i18n("retranslate_visible")}
-              </Button>
-            </span>
-          </Tooltip>
-          <span id={retranslateHintId} hidden>
-            {i18n("retranslate_visible_hint")}
+            Tooltip 包在 span 外：停用的按鈕收不到滑鼠事件 */}
+        <HintTooltip
+          title={i18n("retranslate_visible_hint")}
+          describeChild
+          placement="top" // 往上長，不蓋住正下方的「更多選項」
+        >
+          <span>
+            <Button
+              variant="text"
+              onClick={handleRetranslateVisible}
+              disabled={transOpen !== "true"}
+              aria-describedby={retranslateHintId}
+              sx={{ ml: -1 }} // 按鈕自己有 8px 內距，往外拉，文字才會和上面切齊
+            >
+              {i18n("retranslate_visible")}
+            </Button>
           </span>
-        </Stack>
-        {/* 底部支持連結及通用设置入口（與無法使用狀態共用） */}
-        <PopupFooter onOpenSetting={handleOpenSetting} />
-      </Stack>
+        </HintTooltip>
+        <span id={retranslateHintId} hidden>
+          {i18n("retranslate_visible_hint")}
+        </span>
+
+        {/* 不常用的收在這裡面，展開還是收起會記住（見 useMoreOptions.js） */}
+        <Button
+          ref={moreButton.buttonRef}
+          variant="text"
+          aria-expanded={moreOpen}
+          aria-controls={moreOptionsId}
+          onClick={moreButton.handleToggle}
+          endIcon={
+            <ExpandMoreIcon
+              sx={{
+                transform: moreOpen ? "rotate(180deg)" : "none",
+                transition: "transform .2s",
+              }}
+            />
+          }
+          sx={{
+            display: "flex",
+            justifyContent: "space-between",
+            width: "calc(100% + 16px)",
+            mx: -1,
+          }}
+        >
+          {i18n("popup_more_options")}
+        </Button>
+        {/* 外框一直都在，aria-controls 才指得到東西 */}
+        <Box id={moreOptionsId} hidden={!moreOpen}>
+          {moreOpen && moreOptions}
+        </Box>
+      </Box>
+    </Box>
+  );
+
+  // 固定在最下面、一定看得到的部分
+  const footer = (
+    <>
+      {/* 底部支持連結及通用设置入口（與無法使用狀態共用） */}
+      <PopupFooter onOpenSetting={handleOpenSetting} apiSlug={ruleApiSlug} />
       {/* 操作成功提示气泡提示条 */}
       <Snackbar
+        key={snackbar.id}
         open={snackbar.open}
         // 一般訊息 3 秒；錯誤要讀完、照著做，留 10 秒（與設定頁 hooks/Alert.js 相同）
         autoHideDuration={snackbar.severity === "error" ? 10000 : 3000}
         onClose={closeSnackbar}
-        anchorOrigin={{ vertical: "top", horizontal: "center" }}
+        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+        style={SNACKBAR_STYLE}
       >
         <MuiAlert
+          // 點哪裡都能收，不必對準叉叉：滑鼠停在提示上時 MUI 會停止倒數，
+          // 去按被它蓋住的「更多選項」，提示就一直不走
+          onClick={closeSnackbar}
           onClose={closeSnackbar}
+          closeText={i18n("close")}
           severity={snackbar.severity}
           variant="filled"
-          sx={{ width: "100%" }}
+          sx={SNACKBAR_ALERT_SX}
         >
           {snackbar.message}
         </MuiAlert>
       </Snackbar>
-    </Stack>
+    </>
+  );
+
+  return (
+    <PopupPane footer={footer} {...moreButton.guardProps}>
+      {content}
+    </PopupPane>
   );
 }

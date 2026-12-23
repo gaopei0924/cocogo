@@ -9,8 +9,9 @@ import { useI18n } from "../../hooks/I18n";
  * @param {Object} props
  * @param {Function} props.onChange - 控制 showMore 状态改变的回调函数
  * @param {boolean} props.showMore - 是否展示更多高级配置
+ * @param {Object} props.buttonProps - 其餘屬性直接給按鈕
  */
-export default function ShowMoreButton({ onChange, showMore }) {
+export default function ShowMoreButton({ onChange, showMore, ...buttonProps }) {
   const i18n = useI18n();
   // 切换折叠显示状态
   const handleClick = () => {
@@ -20,8 +21,10 @@ export default function ShowMoreButton({ onChange, showMore }) {
   if (showMore) {
     return (
       <Button
+        {...buttonProps}
         size="small"
         variant="text"
+        aria-expanded
         onClick={handleClick}
         startIcon={<ExpandLessIcon />}
       >
@@ -32,8 +35,10 @@ export default function ShowMoreButton({ onChange, showMore }) {
 
   return (
     <Button
+      {...buttonProps}
       size="small"
       variant="text"
+      aria-expanded={false}
       onClick={handleClick}
       startIcon={<ExpandMoreIcon />}
     >

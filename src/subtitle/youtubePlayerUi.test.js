@@ -341,6 +341,89 @@ describe("YouTubePlayerUi", () => {
     });
   });
 
+  // 選單最下面那一行看的是 YouTube 的 CC 按鈕；按鈕的樣子會自己變（播完廣告、換影片、字幕清單晚一點才載入），
+  // 選單開著時要跟著換說法，不然會停在「等待字幕中」或說錯
+  describe("while the menu is open, the state of YouTube's CC button", () => {
+    const SETTLE_MS = 300;
+    const getCcButton = () =>
+      document.querySelector("button.ytp-subtitles-button");
+    // MutationObserver 的回呼排在 microtask
+    const settle = async (ms = SETTLE_MS) => {
+      await Promise.resolve();
+      jest.advanceTimersByTime(ms);
+    };
+
+    function openMenu({ dimmed = false, ad = false } = {}) {
+      document.body.innerHTML = `
+        <div class="html5-video-player ${ad ? "ad-showing" : ""}">
+          <div class="ytp-right-controls">
+            <button class="ytp-subtitles-button" aria-pressed="false"><svg ${
+              dimmed ? 'fill-opacity="0.3"' : ""
+            }></svg></button>
+          </div>
+        </div>`;
+      const ui = createUi();
+      ui.injectToggleButton(document.querySelector(".ytp-right-controls"));
+      document.querySelector(".kiss-subtitle-button").click();
+      mockUpdateProps.mockClear();
+      return ui;
+    }
+
+    test("播完廣告、按鈕恢復正常後，選單重寫一次", async () => {
+      openMenu({ dimmed: true, ad: true });
+
+      // 真的 YouTube：廣告的標記先拿掉，約 90 毫秒後圖示才恢復
+      document
+        .querySelector(".html5-video-player")
+        .classList.remove("ad-showing");
+      await settle(90);
+      getCcButton().querySelector("svg").removeAttribute("fill-opacity");
+      await settle();
+
+      // 中間那一下（看起來像「這部影片沒有字幕」）不寫出來
+      expect(mockUpdateProps).toHaveBeenCalledTimes(1);
+    });
+
+    test("使用者按了 CC 時也重寫", async () => {
+      openMenu();
+
+      getCcButton().setAttribute("aria-pressed", "true");
+      await settle();
+
+      expect(mockUpdateProps).toHaveBeenCalledTimes(1);
+    });
+
+    test("播放器的其他變化不重寫（控制列收起、滑鼠提示）", async () => {
+      openMenu();
+
+      document
+        .querySelector(".html5-video-player")
+        .classList.add("ytp-autohide");
+      getCcButton().setAttribute("data-tooltip-title", "字幕 (c)");
+      await settle();
+
+      expect(mockUpdateProps).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      [
+        "選單關掉",
+        () => document.querySelector(".kiss-subtitle-button").click(),
+      ],
+      ["按鈕拿掉", (ui) => ui.removeToggleButton()],
+    ])("%s之後不再留意", async (_, close) => {
+      const ui = openMenu();
+      getCcButton().setAttribute("aria-pressed", "true");
+      await Promise.resolve();
+
+      close(ui);
+      getCcButton().setAttribute("aria-pressed", "false");
+      await settle();
+
+      expect(mockUpdateProps).not.toHaveBeenCalled();
+    });
+  });
+
   describe("notification bubble", () => {
     function showOne(message, duration) {
       document.body.innerHTML = "<div><div><video></video></div></div>";

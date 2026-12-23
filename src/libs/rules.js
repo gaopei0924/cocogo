@@ -24,6 +24,7 @@ import { trySyncRulesPolyfill } from "./syncPolyfill";
 import { kissLog } from "./log";
 import { stripRuleScripts } from "./ruleSecurity";
 import { sanitizeRemoteCss } from "./cssSanitize";
+import { getDomainOptions } from "./url";
 
 // 規則中會注入網頁的 CSS：injectCss 是整份樣式表，其餘是加在譯文或目標元素上的宣告
 const RULE_CSS_KEYS = Object.freeze([
@@ -170,7 +171,10 @@ const httpHostOf = (href) => {
  * @param {string} href 当前页面的完整 URL (如 location.href)
  * @returns {Object|undefined} 匹配到的首条规则，未匹配返回 undefined
  */
-const findMatchingRule = (rules, href) => {
+const findMatchingRule = (rules, href) => rules.find(appliesTo(href));
+
+// 這個網址會不會套用某一條規則（停用的、全域的都不算），規則見上方說明
+const appliesTo = (href) => {
   const host = httpHostOf(href);
   const matches = (piece) => {
     const pattern = piece.trim();
@@ -178,13 +182,14 @@ const findMatchingRule = (rules, href) => {
       host !== null && HOST_ONLY_PATTERN_RE.test(pattern) ? host : href;
     return isMatch(target, pattern);
   };
-  return rules.find(
-    (r) =>
-      r.pattern !== GLOBAL_KEY &&
-      r.enabled !== false &&
-      r.pattern.split(/\n|,/).some(matches)
-  );
+  return (r) =>
+    r.pattern !== GLOBAL_KEY &&
+    r.enabled !== false &&
+    splitPattern(r.pattern).some(matches);
 };
+
+// 規則的網域可以用逗號或換行寫好幾個
+const splitPattern = (pattern) => pattern.split(/\n|,/);
 
 /**
  * 合并两条规则，高优先级（overrideRule）覆盖基准低优先级规则（baseRule）
@@ -603,6 +608,45 @@ export const pickSiteRuleValues = (values) => {
 const hasPattern = (rule, pattern) =>
   typeof rule?.pattern === "string" && rule.pattern.trim() === pattern;
 
+// wide 涵不涵蓋 pattern 這個範圍：把 pattern 的萬用字元換成一個普通的字，再照比對網址的方式比
+const covers = (wide, pattern) => isMatch(pattern.replace(/\*/g, "x"), wide);
+
+// pattern 整個落在 wide 裡面，而且範圍比它小（readnow.kobo.com 在 *.kobo.com 裡面）
+const isNarrower = (pattern, wide) =>
+  covers(wide, pattern) && !covers(pattern, wide);
+
+// 規則寫的網域裡，有哪些落在 wide 裡面：全部都是，或至少有一個
+const narrowerPieces = (rule, wide) => {
+  const pieces = splitPattern(rule.pattern)
+    .map((piece) => piece.trim())
+    .filter(Boolean);
+  const inside = pieces.filter((piece) => isNarrower(piece, wide));
+  return {
+    all: pieces.length > 0 && inside.length === pieces.length,
+    some: inside.length > 0,
+  };
+};
+
+/**
+ * 新存的規則要放在第幾條。個人規則只套用第一條比對到的：
+ * - 範圍比它小的規則（在 Kobo 商店頁存 *.kobo.com 時，書的 readnow.kobo.com）留在它前面，
+ *   不然那些網站自己的設定就被蓋掉了，書也不再自動翻譯。
+ * - 這個網址原本會套用的、範圍不比它小的規則要在它後面，剛存的才會生效。
+ * @param {Array<Object>} rules 不含要放進去的那一條
+ * @param {string} pattern 要放進去的那一條的網域
+ * @param {(rule: Object) => boolean} applies 這個網址會不會套用某一條規則
+ * @returns {number}
+ */
+const findRuleIndex = (rules, pattern, applies) => {
+  let index = 0;
+  for (let i = 0; i < rules.length; i += 1) {
+    const { all, some } = narrowerPieces(rules[i], pattern);
+    if (applies(rules[i]) && !all) break;
+    if (some) index = i + 1;
+  }
+  return index;
+};
+
 // 整條規則除了網域以外都是沿用值（空值或 *，與 mergeRules 判斷「不覆蓋」的條件相同）
 const inheritsEverything = (rule) =>
   Object.entries(rule).every(
@@ -613,6 +657,18 @@ const inheritsEverything = (rule) =>
       value === GLOBAL_KEY ||
       (typeof value === "string" && value.trim() === "")
   );
+
+// 這條個人規則是不是只靠面板的開關建立的：網域是面板寫得出來的那幾種，而且除了「一律翻譯這個網站」
+// 和跟著它記住的「隱藏原文」「滑鼠停留時顯示原文」，其他都是沿用值。
+// 使用者自己在設定頁寫的規則（例如一條管好幾個網站）網域對不上，不算
+const isMadeBySwitches = (rule, href) =>
+  getDomainOptions(href).includes(rule.pattern.trim()) &&
+  inheritsEverything({
+    ...rule,
+    transOpen: "",
+    transOnly: "",
+    transOnlyRevert: "",
+  });
 
 /**
  * 讀出一個網址目前的三層規則：
@@ -636,12 +692,22 @@ const readSiteRuleLayers = async (href) => {
  * 這個網址下次打開時會不會自動翻譯（儲存裡的規則合併後的 transOpen，不是分頁當下的開關），
  * 以及它套用的是哪一條個人規則。給 Popup 的「一律翻譯這個網站」開關顯示用。
  * @param {string} href 頁面網址
- * @returns {Promise<{transOpen: boolean, pattern: string}>} pattern 是套用中的個人規則網域，沒有就是空字串
+ * @returns {Promise<{transOpen: boolean, pattern: string, autoPatterns: Array<string>}>}
+ *   pattern 是套用中的個人規則網域，沒有就是空字串；
+ *   autoPatterns 是「套用到哪個網站」選得到的範圍裡，自己有一條規則、而且開著自動翻譯的那幾個
+ *   （選著它關掉時會一起關，見 writeSiteRule 的 alsoTurnsOff）
  */
 export const getSiteRuleState = async (href) => {
-  const { baseline, matched } = await readSiteRuleLayers(href);
-  const { transOpen } = mergeRules(baseline, matched);
-  return { transOpen: transOpen === "true", pattern: matched?.pattern || "" };
+  const { baseline, rules, matched } = await readSiteRuleLayers(href);
+  const opens = (rule) => mergeRules(baseline, rule).transOpen === "true";
+  return {
+    transOpen: opens(matched),
+    pattern: matched?.pattern || "",
+    autoPatterns: getDomainOptions(href).filter((option) => {
+      const own = rules.find((rule) => hasPattern(rule, option));
+      return Boolean(own) && own.enabled !== false && opens(own);
+    }),
+  };
 };
 
 // saveRule 遇到同網域、但被使用者停用的個人規則時丟出的錯誤訊息。
@@ -650,18 +716,24 @@ export const SAVE_RULE_DISABLED_ERROR =
   "save rule: a disabled rule with this pattern exists";
 
 /**
- * 把 Popup／網頁面板對目前網站的修改存成個人規則（「儲存本站規則」與「一律翻譯這個網站」共用）。
+ * 把 Popup／網頁面板對目前網站的修改存成個人規則（「記住本站設定」與「一律翻譯這個網站」共用）。
+ * 外面一律呼叫下面的 saveRule，它會排隊。
  *
  * - 只存 SITE_RULE_KEYS，其餘欄位不碰（見上方說明）。
  * - 每個值跟「沒有個人規則時會沿用的值」比：一樣就存 *（沿用），不一樣才存下來。
  *   以前是跟全域規則比，訂閱／內建規則把某一項設成別的值時，使用者改回全域的值會被存成 *，
  *   重新整理後又變回訂閱規則的值（例如選用 ON 訂閱源後，想關掉某個網站的自動翻譯）。
  * - 寫在哪一條：這個網址目前套用的個人規則網域剛好是 pattern 就原地改（位置不動）。套用的是另一條
- *   （比較寬的網域）時，另存一條放最前面，內容從那一條複製過來：個人規則之間不會合併，只取
+ *   （比較寬的網域）時，另存一條放在它前面，內容從那一條複製過來：個人規則之間不會合併，只取
  *   第一條比對到的，從空白規則開始存的話，原本那條的術語、選擇器、樣式在這個網域就全部失效了。
  *   都沒有才從空白規則開始。以前用子字串比對找舊規則，存 readnow.kobo.com 會改到 kobo.com 那一條。
- * - 同網域但被前面比較寬的規則蓋住的舊規則：以它自己的內容為底改，搬到最前面才會生效
- *   （規則的網域不能重複，設定頁與 checkRules 都這樣要求）。它自己的術語、選擇器、樣式都保留。
+ * - 選的範圍比這個網址自己的規則大（在書裡選 *.kobo.com）：兩條都存。自己那一條留在前面、原地改，
+ *   這一頁才會照剛存的；給其他網站的那一條不從它複製，不然「一律翻譯」會一起帶過去，
+ *   別的網站一打開就自動翻譯。放在第幾條見 findRuleIndex。
+ * - 同網域但被前面比較寬的規則蓋住的舊規則：以它自己的內容為底改，搬到前面才會生效
+ *   （規則的網域不能重複，設定頁與 checkRules 都這樣要求）。它自己的術語、選擇器、樣式都保留；
+ *   「自動翻譯」這次沒有要改的話，照這個網站現在的樣子，不會因為它又生效就悄悄打開。
+ * - 要新增的整條都是沿用值時不存：沒有任何作用，還會蓋住後面的規則。
  * - 同網域但被使用者停用的舊規則：不存，丟出 SAVE_RULE_DISABLED_ERROR，請使用者到設定頁處理。
  *   直接重新啟用會連同它裡面的舊選擇器、樣式一起悄悄生效；另存一條又會讓網域重複或丟掉它的內容。
  * - 存下來的規則一律帶齊 DEFAULT_RULE 的欄位，設定頁的規則編輯器看到的形狀不變。
@@ -669,17 +741,24 @@ export const SAVE_RULE_DISABLED_ERROR =
  *
  * @param {Object} params
  * @param {string} params.href 頁面網址。🔒 背景頁要用瀏覽器給的 sender 網址，不能用訊息裡帶的
- * @param {string} params.pattern 新增規則時要用的網域（Popup「網域」選單選的那一項）
+ * @param {string} params.pattern 新增規則時要用的網域（面板「套用到哪個網站」選的那一項）
  * @param {Object} params.values 要存的欄位與值，會再過一次 pickSiteRuleValues
- * @param {boolean} [params.inPlace=false] 「一律翻譯這個網站」開關用：有套用中的個人規則就只改那一條
- *   （不管它的網域寫法），沒有才用 pattern 新增；改完整條都是沿用值就移除，不留空規則
- *   （沒有套用中的規則、要新增的又全是沿用值時，什麼都不存）
+ * @param {boolean} [params.inPlace=false] 「一律翻譯這個網站」與跟著它記住的「隱藏原文」用：
+ *   有套用中的個人規則就只改那一條（不管它的網域寫法），沒有才用 pattern 新增；
+ *   改完整條都是沿用值就移除，不留空規則。
+ *   這個網站自己的規則被套用中的那一條整個蓋住時例外，改的是它自己的（舊版在 Kobo 商店頁存 *.kobo.com
+ *   會蓋住書的 readnow.kobo.com；改到前面那一條的話，商店頁也會跟著自動翻譯）。
+ *   關掉「一律翻譯這個網站」（transOpen 存成 "false"）時，只靠開關建立的規則連「隱藏原文」一起收回；
+ *   移除之後輪到的那一條和使用者要的相反的話，改成留著並明確存成要的值。
+ *   關掉時選的範圍另外有一條也在自動翻譯的規則：一起關掉。這個網站自己有規則時選 *.網域 打開，存下來的
+ *   就是兩條；只關自己那一條的話，其他子網域照樣一打開就翻譯
  * @param {Function} [syncRules] 存檔後觸發的雲端同步。背景頁直接傳入 sync.js 的 trySyncRules；
  *   其餘環境經由 syncPolyfill（擴充功能前台請背景頁代為同步，油猴在本地同步）。
  *   本檔會被打包進 content.js，不能直接 import sync.js，否則會連同 webdav 一起打包。
- * @returns {Promise<{pattern: string, removed: boolean}>} 實際寫入（或移除）的那條規則的網域
+ * @returns {Promise<{pattern: string, removed: boolean}>} 實際寫入（或移除）的那條規則的網域；
+ *   關掉了兩條時是範圍大的那一條
  */
-export const saveRule = async (
+const writeSiteRule = async (
   { href, pattern, values, inPlace = false } = {},
   syncRules = trySyncRulesPolyfill
 ) => {
@@ -698,8 +777,18 @@ export const saveRule = async (
   }
 
   const { baseline, rules, matched } = await readSiteRuleLayers(href);
+  const samePattern = rules.find((rule) => hasPattern(rule, newPattern));
+  // 這個網域已經有規則，卻被套用中的那一條整個蓋住，完全沒有作用
+  const isHidden =
+    Boolean(matched && samePattern) &&
+    !hasPattern(matched, newPattern) &&
+    samePattern.enabled !== false &&
+    splitPattern(matched.pattern).some((piece) =>
+      covers(piece.trim(), newPattern)
+    );
   const updatesMatched =
-    Boolean(matched) && (inPlace || hasPattern(matched, newPattern));
+    Boolean(matched) &&
+    (hasPattern(matched, newPattern) || (inPlace && !isHidden));
   const buildRule = (source, rulePattern) => {
     const rule = {
       ...DEFAULT_RULE,
@@ -713,35 +802,100 @@ export const saveRule = async (
     return rule;
   };
 
-  // 開關的畫面可能是舊的（例如規則剛在設定頁被刪掉）：沒有套用中的規則、要新增的又全是沿用值，
-  // 這條規則不會有任何作用，不必存
-  if (inPlace && !matched && inheritsEverything(buildRule({}, newPattern))) {
-    return { pattern: newPattern, removed: false };
-  }
+  const applies = appliesTo(href);
+  const opensWith = (rule) => mergeRules(baseline, rule).transOpen;
 
-  let nextRule;
   let nextRules;
-  let removed = false;
+  let result;
   if (updatesMatched) {
-    nextRule = buildRule(matched, matched.pattern);
-    // 開關關掉後整條都是沿用值：這條規則已經沒有作用，移除，不在設定頁留一條空規則
-    removed = inPlace && inheritsEverything(nextRule);
-    nextRules = rules.flatMap((rule) =>
-      rule !== matched ? [rule] : removed ? [] : [nextRule]
-    );
+    const turnsOff = inPlace && picked.transOpen === "false";
+    nextRules = [...rules];
+    const updateInPlace = (source) => {
+      const index = nextRules.indexOf(source);
+      const rule = buildRule(source, source.pattern);
+      // 關掉「一律翻譯這個網站」，而這條規則是開關自己建立的：跟著記住的「隱藏原文」也還原，
+      // 下次打開才會和沒設定過一樣。裡面有別的設定（按過「記住本站設定」等）就都留著
+      if (turnsOff && isMadeBySwitches(rule, href)) {
+        rule.transOnly = DEFAULT_RULE.transOnly;
+        rule.transOnlyRevert = DEFAULT_RULE.transOnlyRevert;
+      }
+      // 開關關掉後整條都是沿用值：這條規則已經沒有作用，移除，不在設定頁留一條空規則
+      let removed = inPlace && inheritsEverything(rule);
+      // 拿掉之後會輪到後面的另一條（以前的版本會存下大小兩個範圍），它的「自動翻譯」可能正好相反：
+      // 留著這一條、明確存成使用者要的，不然提示說已經打開（或取消），開關卻沒有變
+      if (
+        removed &&
+        picked.transOpen &&
+        opensWith(nextRules.slice(index + 1).find(applies)) !== picked.transOpen
+      ) {
+        rule.transOpen = picked.transOpen;
+        removed = false;
+      }
+      nextRules.splice(index, 1, ...(removed ? [] : [rule]));
+      return { pattern: rule.pattern, removed };
+    };
+
+    // 選的範圍自己還有一條也在自動翻譯：先關它。它排在這個網站自己那一條的後面，
+    // 那一條能不能整條拿掉，要看它關掉之後的樣子
+    const alsoTurnsOff =
+      turnsOff &&
+      samePattern &&
+      samePattern !== matched &&
+      samePattern.enabled !== false &&
+      opensWith(samePattern) === "true";
+    const wide = alsoTurnsOff ? updateInPlace(samePattern) : null;
+    const own = updateInPlace(matched);
+    result = wide || own;
   } else {
-    const samePattern = rules.find((rule) => hasPattern(rule, newPattern));
     if (samePattern?.enabled === false) {
       throw new Error(SAVE_RULE_DISABLED_ERROR);
     }
-    // 新存一條時的底：同網域但被蓋住的舊規則 > 套用中的（比較寬的）個人規則 > 空白規則
-    nextRule = buildRule(samePattern || matched || {}, newPattern);
-    nextRules = [nextRule, ...rules.filter((rule) => rule !== samePattern)];
+    const others = rules.filter((rule) => rule !== samePattern);
+    // 這個網址自己的規則範圍比較小：它會留在前面，所以也要改，這一頁才會照剛存的
+    const own =
+      matched && narrowerPieces(matched, newPattern).all ? matched : null;
+    // 新存一條時的底：同網域但被蓋住的舊規則 > 原本套用的、範圍不比它小的個人規則 > 空白規則
+    const wider = others.find(
+      (rule) => applies(rule) && !narrowerPieces(rule, newPattern).all
+    );
+    const nextRule = buildRule(samePattern || wider || {}, newPattern);
+    if (isHidden && !picked.transOpen) {
+      nextRule.transOpen = matched.transOpen || DEFAULT_RULE.transOpen;
+    }
+    // 要新增的全是沿用值，後面也沒有要蓋住的規則：不會有任何作用，不必存
+    // （開關的畫面可能是舊的，例如規則剛在設定頁被刪掉，也走這裡）
+    const isUseless = !samePattern && !wider && inheritsEverything(nextRule);
+    if (isUseless && !own) {
+      return { pattern: newPattern, removed: false };
+    }
+    nextRules = others.map((rule) =>
+      rule === own ? buildRule(own, own.pattern) : rule
+    );
+    if (!isUseless) {
+      nextRules.splice(findRuleIndex(others, newPattern, applies), 0, nextRule);
+    }
+    result = { pattern: newPattern, removed: false };
   }
   await setRules(nextRules);
 
   // 触发跨端/多终端规则同步
   syncRules();
 
-  return { pattern: nextRule.pattern, removed };
+  return result;
+};
+
+// 存規則是「先讀再寫」，排隊一次做一件（同 libs/storage.js 的 updateObj）：面板上連按幾個開關時，
+// 後面那次才讀得到前面存好的，不會拿舊的內容蓋掉它，最後留下的也一定是最後按的那一下
+let lastSave = Promise.resolve();
+
+/**
+ * 把面板上的修改存成個人規則。參數、存哪些欄位、寫在哪一條見 writeSiteRule。
+ * @param {Object} params
+ * @param {Function} [syncRules]
+ * @returns {Promise<{pattern: string, removed: boolean}>}
+ */
+export const saveRule = (params, syncRules) => {
+  const run = () => writeSiteRule(params, syncRules);
+  lastSave = lastSave.then(run, run);
+  return lastSave;
 };

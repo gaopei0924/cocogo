@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Box from "@mui/material/Box";
 import Divider from "@mui/material/Divider";
 import { sendBgMsg, sendTopFrameMsg, getCurTab } from "../../libs/msg";
-import { OPTIONS_API_PATH, isLinkableApiSlug } from "../../libs/optionsLink";
 import { browser } from "../../libs/browser";
 import { useDocumentLang } from "../../hooks/I18n";
 import Header from "./Header";
@@ -15,6 +14,7 @@ import {
 import { kissLog } from "../../libs/log";
 import PopupCont from "./PopupCont";
 import PopupFooter from "./PopupFooter";
+import PopupPane from "./PopupPane";
 import { PopupLoading, PopupUnavailable } from "./PopupStates";
 import ThirdPartyConsentNotice from "./ThirdPartyConsentNotice";
 import {
@@ -26,6 +26,7 @@ import {
   shouldProbeDocument,
 } from "./popupStatus";
 import { useBlacklistRemoval } from "./useBlacklistRemoval";
+import { loadMoreOptions } from "./useMoreOptions";
 import { waitForTabRule } from "./waitForTabRule";
 import TranForm from "../Selection/TranForm";
 import { useSetting } from "../../hooks/Setting";
@@ -34,6 +35,38 @@ import { isInBlacklist } from "../../libs/blacklist";
 // 本頁設定維持原寬度；文字翻譯分頁一列有三個下拉選單，放寬一點才看得清楚選了什麼
 const POPUP_WIDTH = 360;
 const TRANTAB_WIDTH = 480;
+// Chrome 的工具列面板最高就是 600px，超過的話整頁會多出一條捲軸，連頁首都捲走。
+// 頁首、第三方服務的提示、內容、頁尾全部加起來不超過它；放不下時只有內容會捲動（見 PopupPane.js）
+const POPUP_MAX_HEIGHT = 600;
+
+/**
+ * 工具列面板最高可以到多少（px）。
+ * Chrome 的 600px 是縮放前的大小：使用者把「網頁縮放」的預設值調成 125% 時，裡面只放得下 480px，
+ * 照 600px 排的話會多出一條捲軸，最下面的「設定」掉到視窗外面。
+ * 問不到（舊瀏覽器、不支援）就照 100% 算。
+ */
+function usePopupMaxHeight() {
+  const [maxHeight, setMaxHeight] = useState(POPUP_MAX_HEIGHT);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { defaultZoomFactor } = await browser.tabs.getZoomSettings();
+        if (!cancelled && defaultZoomFactor > 1) {
+          setMaxHeight(Math.floor(POPUP_MAX_HEIGHT / defaultZoomFactor));
+        }
+      } catch (err) {
+        kissLog("query default zoom", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return maxHeight;
+}
 
 /**
  * 向目前分頁的頂層 frame 查詢規則；失敗時記錄並回傳 undefined。
@@ -237,7 +270,7 @@ function UnavailableView({ tab, diagnosis, onTextTranslate, onOpenSetting }) {
   }, [tab?.id]);
 
   return (
-    <>
+    <PopupPane footer={<PopupFooter onOpenSetting={onOpenSetting} />}>
       <PopupUnavailable
         reason={reason}
         fileAccessHint={fileAccessHint}
@@ -250,10 +283,7 @@ function UnavailableView({ tab, diagnosis, onTextTranslate, onOpenSetting }) {
         onTextTranslate={onTextTranslate}
         onReload={handleReload}
       />
-      <Box sx={{ px: 2, pb: 1 }}>
-        <PopupFooter onOpenSetting={onOpenSetting} />
-      </Box>
-    </>
+    </PopupPane>
   );
 }
 
@@ -262,6 +292,7 @@ function UnavailableView({ tab, diagnosis, onTextTranslate, onOpenSetting }) {
  */
 export default function Popup() {
   useDocumentLang();
+  const maxHeight = usePopupMaxHeight();
   // 讀取狀態：loading（等待內容腳本回應）→ ready 或 unavailable
   const [status, setStatus] = useState(POPUP_STATUS.LOADING);
   // 分頁還在載入、內容腳本還沒啟動：載入中的畫面多一句說明（載入完會自動換成設定畫面）
@@ -280,22 +311,24 @@ export default function Popup() {
     () => window.location.hash.slice(1) === "tranbox"
   );
 
-  // 跳转到浏览器插件的设置选项页面
-  const handleOpenSetting = useCallback(() => {
-    browser?.runtime.openOptionsPage();
-  }, []);
-
-  // 沒有金鑰的提示旁「填入金鑰」：由背景頁直接打開設定頁的 API 設定，並先選好缺金鑰的服務
-  const handleOpenApiSetting = useCallback(async (apiSlug) => {
+  // 跳转到浏览器插件的设置选项页面。給了 target（頁尾的直達連結、沒有金鑰時的「填入金鑰」）
+  // 就由背景頁直接打開那一頁，成功後關掉這個面板
+  const handleOpenSetting = useCallback(async (_event, target) => {
+    if (!target) {
+      browser?.runtime.openOptionsPage();
+      return;
+    }
     try {
-      await sendBgMsg(MSG_OPEN_OPTIONS, {
-        path: OPTIONS_API_PATH,
-        apiSlug: isLinkableApiSlug(apiSlug) ? apiSlug : undefined,
-      });
+      await sendBgMsg(MSG_OPEN_OPTIONS, target);
       window.close();
     } catch (err) {
-      kissLog("open api setting", err);
+      kissLog("open options page", err);
     }
+  }, []);
+
+  // 趁還在等網頁回覆，先問好「更多選項」上次是不是展開的：設定畫面一出來就是對的高度
+  useEffect(() => {
+    loadMoreOptions();
   }, []);
 
   // 黑名單裡的網站，內容腳本啟動後也不會回覆：不必等頁面載入，直接顯示「已加入黑名單」的畫面。
@@ -370,10 +403,25 @@ export default function Popup() {
 
   const renderContent = () => {
     if (showTrantab) {
-      return <Trantab />;
+      return (
+        <PopupPane
+          footer={
+            <PopupFooter
+              onOpenSetting={handleOpenSetting}
+              apiSlug={contextSetting?.tranboxSetting?.apiSlugs?.[0]}
+            />
+          }
+        >
+          <Trantab />
+        </PopupPane>
+      );
     }
     if (status === POPUP_STATUS.LOADING) {
-      return <PopupLoading waitingForPage={waitingForPage} />;
+      return (
+        <PopupPane>
+          <PopupLoading waitingForPage={waitingForPage} />
+        </PopupPane>
+      );
     }
     if (status === POPUP_STATUS.UNAVAILABLE) {
       return (
@@ -392,13 +440,17 @@ export default function Popup() {
         setRule={setRule}
         setSetting={setSetting}
         handleOpenSetting={handleOpenSetting}
-        handleOpenApiSetting={handleOpenApiSetting}
       />
     );
   };
 
   return (
-    <Box width={showTrantab ? TRANTAB_WIDTH : POPUP_WIDTH}>
+    <Box
+      width={showTrantab ? TRANTAB_WIDTH : POPUP_WIDTH}
+      maxHeight={maxHeight}
+      display="flex"
+      flexDirection="column"
+    >
       {/* 头部组件 */}
       <Header
         toggleTab={toggleTab}
@@ -408,8 +460,8 @@ export default function Popup() {
       <Divider />
       {/* 還沒決定要不要使用第三方服務時提示一次（Google 備援與字典暫停中） */}
       <ThirdPartyConsentNotice onOpenSetting={handleOpenSetting} />
-      {/* 内容区域 (可垂直滚动) */}
-      <Box sx={{ overflowY: "auto", maxHeight: 500 }}>{renderContent()}</Box>
+      {/* 内容区域 (可垂直滚动) 與固定的頁尾 */}
+      {renderContent()}
     </Box>
   );
 }

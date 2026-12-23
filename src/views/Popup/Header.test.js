@@ -17,6 +17,7 @@ function render(ui) {
     container,
     rerender: (next) => act(() => root.render(next)),
     buttons: () => [...container.querySelectorAll("button")],
+    hint: () => container.querySelector("[role='tooltip']"),
     unmount: () => {
       act(() => root.unmount());
       container.remove();
@@ -67,6 +68,26 @@ describe("Popup Header", () => {
     // 按鈕已經有 aria-label，圖片設成裝飾，避免念兩次
     expect(home.querySelector("img").getAttribute("alt")).toBe("");
     view.unmount();
+  });
+
+  // 「關閉」的說明以前 0.1 秒就跳出來，蓋住下面的「翻譯」開關
+  test("圖示按鈕的說明停住 0.6 秒才出現，而且不接滑鼠", () => {
+    jest.useFakeTimers();
+    const view = render(<Header onClose={jest.fn()} />);
+    const close = view.buttons().at(-1);
+
+    act(() => {
+      close.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      jest.advanceTimersByTime(550);
+    });
+    expect(view.hint()).toBe(null);
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(view.hint().textContent).toBe("close");
+    expect(getComputedStyle(view.hint()).pointerEvents).toBe("none");
+    view.unmount();
+    jest.useRealTimers();
   });
 
   test("the in-page panel variant only offers a labelled close button", () => {

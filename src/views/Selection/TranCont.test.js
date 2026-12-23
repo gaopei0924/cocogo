@@ -45,6 +45,9 @@ jest.mock("../../hooks/Setting", () => ({
   useSetting: () => ({ setting: mockSetting }),
 }));
 
+// 失敗時的「打開 API 設定」在 ServiceError.test.js 測；這裡的 config 替身不含它要用的常數
+jest.mock("../../libs/openOptions", () => ({ openOptions: jest.fn() }));
+
 jest.mock("./CopyBtn", () => {
   const React = require("react");
 
@@ -646,6 +649,24 @@ describe("TranCont", () => {
     act(() => {
       root.unmount();
     });
+  });
+
+  // 框太矮自動收起選單時，使用者沒有要精簡：同一頁有的句子有複製、有的沒有，會以為壞了
+  test("精簡模式：使用者自己選的不顯示複製；框太矮自動收起來的留著，複製到的就是譯文", async () => {
+    apiTranslate.mockResolvedValue({ trText: "一句譯文" });
+
+    const chosen = renderTranCont({ simpleStyle: true });
+    await flushEffects();
+    expect(chosen.container.querySelector("[data-copy-text]")).toBeNull();
+    act(() => chosen.root.unmount());
+
+    const auto = renderTranCont({ simpleStyle: true, showCopy: true });
+    await flushEffects();
+    expect(getResultText(auto.container)).toBe("一句譯文");
+    expect(
+      auto.container.querySelector("[data-copy-text]").dataset.copyText
+    ).toBe("一句譯文");
+    act(() => auto.root.unmount());
   });
 
   test.each([

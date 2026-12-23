@@ -15,6 +15,7 @@ import {
   OPT_MOUSE_HOVER_DISPLAY_BILINGUAL,
   OPT_MOUSE_HOVER_DISPLAY_BUBBLE,
 } from "../../config";
+import RefreshHint from "./RefreshHint";
 
 /**
  * 鼠标悬停翻译 (MouseHover) 设置面板组件
@@ -76,6 +77,8 @@ export default function MouseHoverSetting() {
   return (
     <Box>
       <Stack spacing={3}>
+        <RefreshHint />
+
         {/* 开关：是否启用鼠标悬停查词翻译功能 */}
         <FormControlLabel
           control={
@@ -101,6 +104,7 @@ export default function MouseHoverSetting() {
                 value={mouseHoverKey}
                 onChange={handleShortcutInput}
                 label={i18n("trigger_trans_shortcut")}
+                anchor="mouseHoverKey"
                 helperText={i18n("mousehover_key_help")}
               />
             </Grid>
@@ -110,6 +114,7 @@ export default function MouseHoverSetting() {
                 value={mouseHoverKey2}
                 onChange={handleAltShortcutInput}
                 label={i18n("trigger_trans_shortcut_alt")}
+                anchor="mouseHoverKey2"
                 helperText={i18n("mousehover_key_help")}
               />
             </Grid>

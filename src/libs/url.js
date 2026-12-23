@@ -81,13 +81,18 @@ const getFileOptions = (href) => {
   return options;
 };
 
+// 國家網域底下再分一層的結尾（com.tw、co.jp、org.uk…）：不屬於哪一個網站
+const SHARED_SUFFIX =
+  /^(ac|co|com|edu|go|gob|gov|idv|ne|net|or|org)\.[a-z]{2}$/;
+
 /**
  * 從 hostname 生成通配符選項
  * @param {string} hostname - 主機名稱
  * @returns {string[]} 匹配選項陣列，由精確到寬鬆排序
  * @example
  * "localhost" -> ["localhost"]
- * "example.com" -> ["example.com", "*.example.com"]
+ * "example.com" -> ["example.com"]
+ * "example.com.tw" -> ["example.com.tw"]
  * "foo.example.com" -> ["foo.example.com", "*.example.com"]
  * "foo.bar.example.com" -> ["foo.bar.example.com", "*.bar.example.com", "*.*.example.com"]
  * "a.b.c.example.com" -> ["a.b.c.example.com", "*.b.c.example.com", "*.*.c.example.com", "*.*.*.example.com"]
@@ -100,12 +105,14 @@ const getWildcardOptions = (hostname) => {
 
   const parts = hostname.split(".");
 
-  if (parts.length <= 1) {
+  // example.com 本來就連子網域一起算，*.example.com 反而不包含 example.com 自己：
+  // 給了這個選項，按「一律翻譯」會說已經記住，這一頁卻不會自動翻譯。
+  // example.com.tw 也是主網域；它再往上一層是 *.com.tw，會連別人的網站一起自動翻譯
+  if (
+    parts.length <= 2 ||
+    (parts.length === 3 && SHARED_SUFFIX.test(parts.slice(1).join(".")))
+  ) {
     return [hostname];
-  }
-
-  if (parts.length === 2) {
-    return [hostname, `*.${hostname}`];
   }
 
   // 逐層往上替換成 *
@@ -130,7 +137,7 @@ const getWildcardOptions = (hostname) => {
  * @param {string} href - 完整 URL
  * @returns {string[]} 可選的匹配模式陣列，由精確到寬鬆排序
  * @example
- * "https://example.com/page" -> ["example.com", "*.example.com"]
+ * "https://example.com/page" -> ["example.com"]
  * "http://localhost:3000/" -> ["localhost:3000", "localhost:*", "localhost"]
  * "http://192.168.1.1:8080/" -> ["192.168.1.1:8080", "192.168.1.1:*", "192.168.1.1"]
  * "https://foo.bar.example.com/" -> ["foo.bar.example.com", "*.bar.example.com", "*.*.example.com"]

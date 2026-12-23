@@ -14,6 +14,7 @@ import {
   MODEL_UNAVAILABLE_ERROR,
   PROVIDER_MESSAGE_MAX_LENGTH,
   extractProviderMessage,
+  isModelForbidden,
   isQuotaExhausted,
   parseHttpError,
   redactErrorBody,
@@ -80,10 +81,27 @@ const pickPlainMessage = (error) => {
   return "";
 };
 
-// 常見失敗的下一步：狀態碼對應一句白話說明，放在標題下面
-const httpHintKey = (status, providerMessage) => {
-  if (status === 401 || status === 403) {
-    return "page_error_hint_auth";
+// 金鑰是對的，只是沒有開這項權限：OpenAI 的受限金鑰回 401 與「Missing scopes: model.request」
+const MISSING_PERMISSION_RE = /missing scopes?|insufficient permissions?/i;
+
+// 常見失敗的下一步：狀態碼對應一句白話說明，放在標題下面。
+// 額度用完和一般限流都是 429，只看服務商的錯誤代碼（isQuotaExhausted）分辨，不看訊息文字：
+// Gemini 每分鐘的限流也寫「exceeded your current quota」，等一下就會好
+const httpHintKey = (detail, providerMessage) => {
+  const { status } = detail;
+  if (isQuotaExhausted(detail)) {
+    return "page_error_hint_billing";
+  }
+  // 403 不說金鑰不對：多半是專案沒有開放這個模型、地區不支援，照著去換金鑰也不會好
+  if (status === 403) {
+    return isModelForbidden(detail)
+      ? "page_error_hint_not_found"
+      : "page_error_hint_refused";
+  }
+  if (status === 401) {
+    return MISSING_PERMISSION_RE.test(providerMessage)
+      ? "page_error_hint_refused"
+      : "page_error_hint_auth";
   }
   if (status === 400 && API_KEY_MESSAGE_RE.test(providerMessage)) {
     return "page_error_hint_auth";
@@ -168,7 +186,7 @@ const formatHttpLines = (detail, i18n, secrets) => {
   const providerMessage = extractProviderMessage(
     redactErrorBody(detail.response, secrets)
   );
-  const hintKey = httpHintKey(detail.status, providerMessage || "");
+  const hintKey = httpHintKey(detail, providerMessage || "");
   // 呼叫端自帶的 i18n 可能沒有提示文案（回傳空字串），那就不加這一行
   const hint = hintKey ? i18n(hintKey) : "";
   const lines = [head];
@@ -201,6 +219,12 @@ const formatPlainLines = (error, i18n, secrets) => {
   return lines;
 };
 
+// AI 詞典這類不能改用 Google 的功能（canFallback: false）只請讀者填金鑰
+const missingKeyText = (error) =>
+  error.canFallback === false
+    ? "page_error_missing_key_only"
+    : "page_error_missing_key";
+
 const pageErrorLines = (error, i18n, secrets) => {
   // 擴充功能重新載入或更新後，舊分頁的翻譯一定失敗，重試也沒用；
   // 與其顯示英文原文「Extension context invalidated.」，直接請讀者重新整理分頁
@@ -210,15 +234,10 @@ const pageErrorLines = (error, i18n, secrets) => {
   if (error?.name === MODEL_UNAVAILABLE_ERROR && error.message) {
     return [toOneLine(error.message)];
   }
-  // 沒有金鑰、文字也沒送出：告訴讀者去哪裡填金鑰，或打開改用 Google 的開關。
-  // AI 詞典這類不能改用 Google 的功能（canFallback: false）只請讀者填金鑰
+  // 沒有金鑰、文字也沒送出：告訴讀者去哪裡填金鑰，或打開改用 Google 的開關
   if (error?.name === MISSING_API_KEY_ERROR) {
-    const template =
-      error.canFallback === false
-        ? "page_error_missing_key_only"
-        : "page_error_missing_key";
     return [
-      fillTemplate(i18n(template), {
+      fillTemplate(i18n(missingKeyText(error)), {
         name: toOneLine(String(error.apiName ?? "")),
       }),
     ];
@@ -261,6 +280,70 @@ export const formatPageErrorText = (
     typeof i18n === "function" ? i18n : newI18n(uiLang || DEFAULT_UI_LANG);
   const text = pageErrorLines(error, translate, secrets).join("\n");
   return redactSecrets(scrubUrls(text), secrets);
+};
+
+// HTTP 錯誤裡，只有這幾種提示會寫在段落旁邊：都要讀者去處理，照原樣再送一次也不會好。
+// 限流、服務商出錯過一會兒會自己好（也會自動補翻），不寫
+const REASON_HINT_KEYS = new Set([
+  "page_error_hint_auth",
+  "page_error_hint_refused",
+  "page_error_hint_billing",
+  "page_error_hint_not_found",
+]);
+
+const reasonTextKey = (error) => {
+  switch (error?.name) {
+    case MODEL_UNAVAILABLE_ERROR:
+      return "page_error_hint_not_found";
+    case MISSING_API_KEY_ERROR:
+      return missingKeyText(error);
+    case MISSING_SERVICE_ERROR:
+      return "page_error_missing_service";
+    default:
+  }
+  const detail = parseHttpError(error);
+  if (!detail) {
+    return "";
+  }
+  const hintKey = httpHintKey(
+    detail,
+    extractProviderMessage(detail.response) || ""
+  );
+  return REASON_HINT_KEYS.has(hintKey) ? hintKey : "";
+};
+
+// 只留「發生什麼事」：到第一個句號為止；中文把「請到…」接在同一句裡的，切在它前面。
+// 英文、韓文的句點後面要有空格才算，不會切在版本號中間
+const whatHappened = (text) =>
+  text.match(/^.*?(?:。|\.(?=\s)|(?=，[請请]到))/)?.[0] ?? text;
+
+/**
+ * 整頁翻不出來時，寫在段落旁邊的一句原因（見 libs/translator.js 的 #updateFailedReason）。
+ * 只用介面文案裡現成的那一句，沒有標題、狀態碼、服務商訊息；完整的說明在重試圖示的浮層裡。
+ * 只有要讀者去處理的失敗才有：金鑰不對、沒填金鑰、被服務商拒絕、額度用完、找不到網址或模型、服務已刪除。
+ * 其他的（逾時、連不上、限流、服務商出錯、漏掉一段、認不出來的）回傳空字串，不寫。
+ *
+ * @param {*} error 翻譯流程丟出的錯誤
+ * @param {{uiLang?: string, secrets?: string[], brief?: boolean}} [options]
+ * @param {string} [options.uiLang] 介面語言，缺少時用繁體中文
+ * @param {string[]} [options.secrets=[]] 要遮掉的金鑰
+ * @param {boolean} [options.brief=false] 地方不夠時只說發生什麼事，不說怎麼處理
+ * @returns {string} 可以放進網頁的一行文字；不寫原因時是空字串
+ */
+export const formatPageErrorReason = (
+  error,
+  { uiLang, secrets = [], brief = false } = {}
+) => {
+  const textKey = reasonTextKey(error);
+  if (!textKey) {
+    return "";
+  }
+  // 先截短再代入服務名稱：名稱裡也可能有句點
+  const text = newI18n(uiLang || DEFAULT_UI_LANG)(textKey);
+  const name = truncate(
+    toOneLine(redactSecrets(hideUrls(String(error.apiName ?? "")), secrets))
+  );
+  return fillTemplate(brief ? whatHappened(text) : text, { name });
 };
 
 const describeError = (error) => {

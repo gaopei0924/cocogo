@@ -19,10 +19,11 @@ const AlertContext = createContext(null);
 
 /**
  * 消息提示 Provider，注入 Context 后，方便在应用的任何地方全局调用消息提示弹窗
- * @param {*} param0
+ * @param {Object} props
+ * @param {number} [props.top] 提示離視窗上緣幾 px；不給就用 MUI 預設的位置（貼著上緣）
  * @returns
  */
-export function AlertProvider({ children }) {
+export function AlertProvider({ children, top }) {
   // 设置 Snackbar 默认弹出的垂直和水平对齐位置（上方居中）
   const vertical = "top";
   const horizontal = "center";
@@ -78,6 +79,8 @@ export function AlertProvider({ children }) {
         autoHideDuration={severity === "error" ? 10000 : 5000}
         onClose={handleClose}
         anchorOrigin={{ vertical, horizontal }}
+        // MUI 依視窗寬度各設了一個 top，寫在 style 才都蓋得過去
+        style={{ top }}
       >
         <Alert
           onClose={handleClose}

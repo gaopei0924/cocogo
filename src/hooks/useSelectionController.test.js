@@ -83,6 +83,7 @@ function TestController({
   boxOffsetY = 0,
   boxSize = { w: 320, h: 240 },
   setBoxPosition = jest.fn(),
+  setBoxPlacement = jest.fn(),
 }) {
   const state = useSelectionController({
     tranboxSetting: {
@@ -97,7 +98,10 @@ function TestController({
     boxOffsetX: 0,
     boxOffsetY,
     boxSize,
+    boxPosition: { x: 0, y: 0 },
     setBoxPosition,
+    boxPlacement: null,
+    setBoxPlacement,
     hideClickAway: false,
   });
 
@@ -113,6 +117,7 @@ function renderController(props = {}) {
   document.body.appendChild(container);
   const root = createRoot(container);
   const setBoxPosition = props.setBoxPosition || jest.fn();
+  const setBoxPlacement = jest.fn();
   let currentState;
 
   act(() => {
@@ -120,6 +125,7 @@ function renderController(props = {}) {
       <TestController
         onState={(state) => (currentState = state)}
         setBoxPosition={setBoxPosition}
+        setBoxPlacement={setBoxPlacement}
         {...props}
       />
     );
@@ -128,6 +134,7 @@ function renderController(props = {}) {
   return {
     root,
     setBoxPosition,
+    setBoxPlacement,
     get state() {
       return currentState;
     },
@@ -461,6 +468,57 @@ describe("useSelectionController", () => {
     });
   });
 
+  // 按鈕正好出現在滑鼠底下的話，原地再點一下（平常是取消選取）就會把文字送出去
+  test("選到畫面最下面一行、放開滑鼠：翻譯按鈕不在滑鼠底下", async () => {
+    window.innerHeight = 500;
+    const originalScrollY = window.scrollY;
+    Object.defineProperty(window, "scrollY", {
+      configurable: true,
+      writable: true,
+      value: 1000,
+    });
+    const controller = renderController();
+    const rectOf = (left, top, right, bottom) => ({
+      left,
+      top,
+      right,
+      bottom,
+      width: right - left,
+      height: bottom - top,
+    });
+    const lastLine = rectOf(20, 470, 300, 495);
+    currentSelection = makeSelection(
+      "Several lines of text",
+      createParagraph("Several lines of text"),
+      rectOf(20, 400, 600, 495)
+    );
+    currentSelection.getRangeAt().getClientRects = () => [
+      rectOf(20, 400, 600, 425),
+      lastLine,
+    ];
+
+    await act(async () => {
+      const event = new MouseEvent("mouseup", { bubbles: true, button: 0 });
+      event.mockTrusted = true;
+      // 整份文件的座標：視窗往下捲了 1000
+      Object.defineProperty(event, "pageX", { value: 301 });
+      Object.defineProperty(event, "pageY", { value: 1482 });
+      window.dispatchEvent(event);
+      jest.advanceTimersByTime(200);
+      await Promise.resolve();
+    });
+
+    expect(controller.state.showBtn).toBe(true);
+    // 在最後一行的右邊，離滑鼠 12px
+    expect(controller.state.position).toEqual({ x: 313, y: 1470.5 });
+    act(() => controller.root.unmount());
+    Object.defineProperty(window, "scrollY", {
+      configurable: true,
+      writable: true,
+      value: originalScrollY,
+    });
+  });
+
   describe("🔒 網頁偽造的放開滑鼠", () => {
     test("不會拿網頁自己選好的文字劃詞（點擊按鈕模式不冒出按鈕）", async () => {
       const view = renderController();
@@ -515,7 +573,15 @@ describe("useSelectionController", () => {
       currentSelection = makeSelection("selected", panelParagraph);
       await dispatchPanelMouseup(
         panelParagraph,
-        [panelParagraph, wrapper, shadow, host, document.body, document, window],
+        [
+          panelParagraph,
+          wrapper,
+          shadow,
+          host,
+          document.body,
+          document,
+          window,
+        ],
         { trusted: false }
       );
 
@@ -527,102 +593,78 @@ describe("useSelectionController", () => {
     });
   });
 
-  test("positions the followed box above a selection near the viewport bottom", async () => {
-    Object.defineProperty(window, "innerHeight", {
-      configurable: true,
-      writable: true,
-      value: 500,
-    });
-    const controller = renderController({
-      followSelection: true,
-      boxOffsetY: 10,
-      boxSize: { w: 320, h: 200 },
-    });
-    const pageParagraph = createParagraph("The library is open.");
+  describe("跟隨選取：框放在選取文字的下面或上面，不蓋住它", () => {
+    // 視窗高 500，選取文字在 top～bottom，使用者要的內容區高 h、縱向偏移 10
+    async function selectWithFollow({ top, bottom, h }) {
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: 500,
+      });
+      const view = renderController({
+        followSelection: true,
+        boxOffsetY: 10,
+        boxSize: { w: 320, h },
+      });
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open."),
+        { left: 10, right: 30, top, bottom, width: 20, height: bottom - top }
+      );
+      await dispatchWindowMouseup();
+      return view;
+    }
 
-    currentSelection = makeSelection("library", pageParagraph, {
-      left: 10,
-      right: 30,
-      top: 420,
-      bottom: 440,
-      width: 20,
-      height: 20,
-    });
-    await dispatchWindowMouseup();
+    test("下面放得下：貼著選取文字的下緣，高度收在剩下的空間", async () => {
+      const view = await selectWithFollow({ top: 100, bottom: 120, h: 480 });
 
-    expect(controller.setBoxPosition).toHaveBeenLastCalledWith({
-      x: 20,
-      y: 158,
-    });
-
-    act(() => {
-      controller.root.unmount();
-    });
-  });
-
-  test("clamps the followed box inside the viewport when neither side fits", async () => {
-    Object.defineProperty(window, "innerHeight", {
-      configurable: true,
-      writable: true,
-      value: 500,
-    });
-    const controller = renderController({
-      followSelection: true,
-      boxOffsetY: 10,
-      boxSize: { w: 320, h: 480 },
-    });
-    const pageParagraph = createParagraph("The library is open.");
-
-    currentSelection = makeSelection("library", pageParagraph, {
-      left: 10,
-      right: 30,
-      top: 100,
-      bottom: 120,
-      width: 20,
-      height: 20,
-    });
-    await dispatchWindowMouseup();
-
-    expect(controller.setBoxPosition).toHaveBeenLastCalledWith({
-      x: 20,
-      y: 0,
+      // 看得到的框離文字 10px：外圍的拉伸區佔 8px，外框再往下 2px
+      expect(view.setBoxPosition).toHaveBeenLastCalledWith({ x: 20, y: 122 });
+      // 500 - 122 - 標題列與上下拉伸區 52
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({
+        auto: true,
+        y: 122,
+        maxHeight: 326,
+      });
+      act(() => view.root.unmount());
     });
 
-    act(() => {
-      controller.root.unmount();
-    });
-  });
+    test("靠近視窗底部：放到上面，固定住底邊往上長", async () => {
+      const view = await selectWithFollow({ top: 420, bottom: 440, h: 200 });
 
-  test("falls back to the viewport top when the followed box is taller than the viewport", async () => {
-    Object.defineProperty(window, "innerHeight", {
-      configurable: true,
-      writable: true,
-      value: 500,
-    });
-    const controller = renderController({
-      followSelection: true,
-      boxOffsetY: 10,
-      boxSize: { w: 320, h: 600 },
-    });
-    const pageParagraph = createParagraph("The library is open.");
-
-    currentSelection = makeSelection("library", pageParagraph, {
-      left: 10,
-      right: 30,
-      top: 420,
-      bottom: 440,
-      width: 20,
-      height: 20,
-    });
-    await dispatchWindowMouseup();
-
-    expect(controller.setBoxPosition).toHaveBeenLastCalledWith({
-      x: 20,
-      y: 0,
+      // 底邊在 420 - 2；最高時的頂邊 418 - (200 + 52)
+      expect(view.setBoxPosition).toHaveBeenLastCalledWith({ x: 20, y: 166 });
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({
+        auto: true,
+        y: 418,
+        above: true,
+        maxHeight: 200,
+      });
+      act(() => view.root.unmount());
     });
 
-    act(() => {
-      controller.root.unmount();
+    test("框比視窗還高：高度收到上面剩下的空間，不蓋住選取文字", async () => {
+      const view = await selectWithFollow({ top: 420, bottom: 440, h: 600 });
+
+      expect(view.setBoxPosition).toHaveBeenLastCalledWith({ x: 20, y: 0 });
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({
+        auto: true,
+        y: 418,
+        above: true,
+        maxHeight: 366,
+      });
+      act(() => view.root.unmount());
+    });
+
+    test("選了整個畫面、上下都沒地方：貼著頂端用完整的高度", async () => {
+      const view = await selectWithFollow({ top: 10, bottom: 490, h: 200 });
+
+      expect(view.setBoxPosition).toHaveBeenLastCalledWith({ x: 20, y: 0 });
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({
+        auto: true,
+        y: 0,
+      });
+      act(() => view.root.unmount());
     });
   });
 

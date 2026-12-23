@@ -51,6 +51,7 @@ import { ApiFormAccordion, ApiFormSection } from "./ApiFormSection";
 import UnsavedChangesDialog from "./UnsavedChangesDialog";
 import useInAppLinkGuard from "./useInAppLinkGuard";
 import { FILL_COLUMN_SX, FILL_ITEM_SX } from "./fillViewport";
+import useFieldsAboveBar from "./useFieldsAboveBar";
 import { hasUserApiKey, isConfiguredApi } from "./apiKeyOnboarding";
 import { buildApiDeleteMessage } from "./apiDeleteConfirm";
 import { findApiUsages } from "../../libs/apiUsage";
@@ -387,6 +388,7 @@ const ApiFields = forwardRef(function ApiFields(
   const [modelListError, setModelListError] = useState("");
   const requestedModelListKeyRef = useRef("");
   const confirm = useConfirm();
+  const fieldEvents = useFieldsAboveBar();
 
   useLayoutEffect(() => {
     setFormData(api || {});
@@ -746,7 +748,7 @@ const ApiFields = forwardRef(function ApiFields(
   // 舊設定裡的值留在 formValues 裡，儲存時原樣保留
 
   return (
-    <Stack spacing={2}>
+    <Stack {...fieldEvents} spacing={2}>
       {isUnavailableApi(apiType) && (
         <Alert severity="warning">
           {i18n(UNAVAILABLE_NOTICE_KEYS[apiType] || "engine_unavailable")}
@@ -855,7 +857,13 @@ const ApiFields = forwardRef(function ApiFields(
               label={i18n("api_model")}
               value={model}
               onChange={handleChange}
-              onFocus={handleLoadModelList}
+              // 搜尋跳過來時焦點先停在整格的外框上（revealSetting.js），那次的焦點事件也會傳到
+              // 這裡；使用者自己點進或按 Tab 進到輸入框，才帶著金鑰去讀清單
+              onFocus={(event) => {
+                if (event.target.name === "model") {
+                  handleLoadModelList();
+                }
+              }}
               loading={modelListStatus === "loading"}
               loadingText={i18n("model_list_loading")}
               noOptionsText={i18n("model_list_empty")}
@@ -1551,7 +1559,13 @@ function ApiListItem({
   );
 }
 
-export default function Apis() {
+/**
+ * 「API 設定」頁。
+ *
+ * @param {object} props
+ * @param {{search: string}} [props.location] 目前的路由；每次點連結都是新的物件
+ */
+export default function Apis({ location }) {
   const i18n = useI18n();
   const {
     transApis,
@@ -1584,8 +1598,9 @@ export default function Apis() {
   const detailPanelRef = useRef(null);
   const apiFieldsRef = useRef(null);
   const apiListRef = useRef(null);
-  // 自動選好的服務（「填入金鑰」或正在用的）可能在清單很下面，選好後捲到看得見的位置一次
-  const scrollToSelectedRef = useRef(false);
+  // 自動選好的服務（「填入金鑰」或正在用的）可能在清單很下面，選好後捲到看得見的位置一次。
+  // 值是 "list" 或 "form"：連結指定的服務是要去填表單，見 scrollToSelected
+  const scrollToSelectedRef = useRef("");
 
   // 表單有未儲存的修改時，先詢問「儲存並繼續／捨棄／取消」，再執行會重載表單的操作
   const runAfterUnsavedCheck = useCallback((action, kind = "continue") => {
@@ -1613,16 +1628,21 @@ export default function Apis() {
   };
 
   const handlePendingCancel = () => {
+    scrollToSelectedRef.current = "";
     closePendingAction();
   };
 
   // 側欄等頁內連結會直接卸載這一頁，表單有未儲存的修改時同樣先詢問
+  const linkConfirmedRef = useRef(false);
   const guardInAppLink = useCallback(
     (proceed) => {
       if (!apiFieldsRef.current?.isModified()) {
         return false;
       }
-      runAfterUnsavedCheck(proceed);
+      runAfterUnsavedCheck(() => {
+        linkConfirmedRef.current = true;
+        proceed();
+      });
       return true;
     },
     [runAfterUnsavedCheck]
@@ -1754,7 +1774,7 @@ export default function Apis() {
     if (inUseApiSlug === null && !requestedExists) {
       return;
     }
-    scrollToSelectedRef.current = true;
+    scrollToSelectedRef.current = requestedExists ? "form" : "list";
     setSelectedApiSlug(
       pickInitialApiSlug(apiSlugList, {
         requested: requestedApiSlug,
@@ -1763,18 +1783,30 @@ export default function Apis() {
     );
   }, [apiItems, apiSlugList, selectedApiSlug, requestedApiSlug, inUseApiSlug]);
 
-  useEffect(() => {
-    if (!scrollToSelectedRef.current || !selectedApiSlug) {
+  const scrollToSelected = useCallback((apiSlug) => {
+    const target = scrollToSelectedRef.current;
+    const list = apiListRef.current;
+    const form = detailPanelRef.current;
+    if (!target || !list || !form) {
       return;
     }
-    scrollToSelectedRef.current = false;
-    const item = Array.from(
-      apiListRef.current?.querySelectorAll("[data-api-slug]") || []
-    ).find((el) => el.getAttribute("data-api-slug") === selectedApiSlug);
-    if (typeof item?.scrollIntoView === "function") {
-      item.scrollIntoView({ block: "nearest" });
+    scrollToSelectedRef.current = "";
+    Array.from(list.querySelectorAll("[data-api-slug]"))
+      .find((el) => el.getAttribute("data-api-slug") === apiSlug)
+      ?.scrollIntoView?.({ block: "nearest" });
+    // 視窗窄時表單排在整份清單下面：只捲清單的話，看不出已經換成那個服務、也找不到要填的欄位
+    const formIsBelowList =
+      form.getBoundingClientRect().top >= list.getBoundingClientRect().bottom;
+    if (target === "form" && formIsBelowList) {
+      form.scrollIntoView?.({ block: "start" });
     }
-  }, [selectedApiSlug]);
+  }, []);
+
+  useEffect(() => {
+    if (selectedApiSlug) {
+      scrollToSelected(selectedApiSlug);
+    }
+  }, [selectedApiSlug, scrollToSelected]);
 
   useEffect(() => {
     setCheckedApiSlugs((prev) => {
@@ -1807,6 +1839,40 @@ export default function Apis() {
     },
     [runAfterUnsavedCheck, selectedApiSlug]
   );
+
+  // 人已經在這一頁時又點了「?api=」的連結（頁首搜尋到的翻譯服務）：換到那個服務。
+  // 一打開就帶著的那一次由上面的「一打開先選」處理
+  const handledLocationRef = useRef(location);
+  useEffect(() => {
+    if (handledLocationRef.current === location) {
+      return;
+    }
+    handledLocationRef.current = location;
+    const confirmed = linkConfirmedRef.current;
+    linkConfirmedRef.current = false;
+    const apiSlug = readRequestedApiSlug(location?.search);
+    if (!apiSlugList.includes(apiSlug)) {
+      return;
+    }
+    scrollToSelectedRef.current = "form";
+    if (confirmed) {
+      // 已經問過「還沒儲存」了，不再問第二次；表單重新載入，選了「捨棄」的修改才會真的不見
+      setSelectedApiSlug(apiSlug);
+      setDetailKey((key) => key + 1);
+    } else {
+      handleSelectApi(apiSlug);
+    }
+    // 本來就選著它：上面沒有東西會變，直接捲過去
+    if (apiSlug === selectedApiSlug) {
+      scrollToSelected(apiSlug);
+    }
+  }, [
+    location,
+    apiSlugList,
+    selectedApiSlug,
+    handleSelectApi,
+    scrollToSelected,
+  ]);
 
   const [anchorEl, setAnchorEl] = useState(null);
   const open = Boolean(anchorEl);
@@ -2133,7 +2199,7 @@ export default function Apis() {
               },
             })}
           >
-            <List disablePadding ref={apiListRef}>
+            <List disablePadding ref={apiListRef} data-setting="apiList">
               {apiItems.map(({ api }) => (
                 <ApiListItem
                   key={api.apiSlug}
@@ -2164,6 +2230,7 @@ export default function Apis() {
               px: 2,
               pt: 2,
               pb: 0,
+              scrollMarginTop: 48, // 捲到表單時不要被固定的頁首蓋住
               boxSizing: "border-box",
               height: { md: "100%" },
               overflowY: { md: "auto" },

@@ -3,6 +3,7 @@ import {
   createHttpError,
   extractProviderMessage,
   isModelUnavailableError,
+  isQuotaExhausted,
   parseHttpError,
   shouldSkipStreamFallback,
 } from "./httpError";
@@ -242,6 +243,21 @@ describe("isModelUnavailableError", () => {
     expect(isModelUnavailableError({ status, response })).toBe(true);
   });
 
+  // 說成「模型已停用」的話不對：專案開放這個模型之後就能用。網頁上另外請讀者檢查模型名稱（libs/pageErrorText.js）
+  test("這把金鑰的專案不能用這個模型（OpenAI 的 403）不算已停用", () => {
+    expect(
+      isModelUnavailableError({
+        status: 403,
+        response: {
+          error: {
+            message: "Project `proj_x` does not have access to model `gpt-x`",
+            code: "model_not_found",
+          },
+        },
+      })
+    ).toBe(false);
+  });
+
   test("accepts a plain-text body", () => {
     expect(
       isModelUnavailableError({
@@ -358,6 +374,34 @@ describe("extractProviderMessage", () => {
 
     expect(message).toHaveLength(PROVIDER_MESSAGE_MAX_LENGTH);
     expect(message.endsWith("…")).toBe(true);
+  });
+});
+
+// 都要讀者去服務商網站付款或調高上限，等多久、重送幾次都一樣
+describe("isQuotaExhausted", () => {
+  const CODES = [
+    ["額度用完", 429, "insufficient_quota"],
+    ["帳號還沒付款", 429, "billing_not_active"],
+    ["用到自己設的上限", 400, "billing_hard_limit_reached"],
+  ];
+
+  test.each(CODES)("%s（HTTP %i 的 %s）", (_, status, value) => {
+    ["code", "type"].forEach((field) =>
+      expect([
+        field,
+        isQuotaExhausted({ status, response: { error: { [field]: value } } }),
+      ]).toEqual([field, true])
+    );
+  });
+
+  test.each([
+    ["一般限流", { error: { code: "rate_limit_exceeded", type: "tokens" } }],
+    // Gemini 每分鐘的限流也這樣寫，過一會兒就會好
+    ["只有訊息提到額度", { error: { message: "exceeded your current quota" } }],
+    ["內容是純文字", "insufficient_quota"],
+    ["沒有內容", undefined],
+  ])("%s不算", (_, response) => {
+    expect(isQuotaExhausted({ status: 429, response })).toBe(false);
   });
 });
 

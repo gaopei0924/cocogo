@@ -12,11 +12,20 @@ jest.mock("./log", () => ({
 
 // CRA 的 Jest 設定 resetMocks: true，每個測試前會清掉 mock 的實作，所以在 beforeEach 裡重設
 jest.mock("./hostRelayout", () => ({ createHostRelayout: jest.fn() }));
+jest.mock("./readerPlace", () => ({ createReaderPlace: jest.fn() }));
+// 閱讀器翻頁的通知改由測試自己發（真的要量版面，另外在 readerPage.test.js 測）
+jest.mock("./readerPage", () => ({
+  ...jest.requireActual("./readerPage"),
+  watchPageShown: jest.fn(),
+}));
 const mockSchedule = jest.fn();
 const mockStop = jest.fn();
 
 const { apiTranslate } = require("../apis");
 const { createHostRelayout } = require("./hostRelayout");
+const { createReaderPlace } = require("./readerPlace");
+const { watchPageShown } = require("./readerPage");
+const { fakeHostRelayout } = require("./hostRelayout.testUtils");
 const { Translator } = require("./translator");
 const { DEFAULT_API_LIST, OPT_TRANS_OPENAI } = require("../config");
 
@@ -40,7 +49,7 @@ const flushAsync = async () => {
   }
 };
 
-const createTranslator = (rule = {}) =>
+const createTranslator = (rule = {}, api = baseApi) =>
   new Translator({
     rule: {
       transOpen: "true",
@@ -52,7 +61,7 @@ const createTranslator = (rule = {}) =>
       hasShadowroot: "false",
       scanAll: "false",
       transTitle: "false",
-      apiSlug: baseApi.apiSlug,
+      apiSlug: api.apiSlug,
       ...rule,
     },
     setting: {
@@ -61,12 +70,13 @@ const createTranslator = (rule = {}) =>
       rootMargin: 0,
       mouseHoverSetting: {},
       customStyles: [],
-      transApis: [baseApi],
+      transApis: [api],
     },
   });
 
 describe("Translator notifies the chapter layout watcher", () => {
   let requests;
+  let relayout;
   let originalIntersectionObserver;
   let originalCSSStyleSheet;
 
@@ -76,10 +86,8 @@ describe("Translator notifies the chapter layout watcher", () => {
     document.body.innerHTML =
       '<main id="root"><p id="target">Hello world</p></main>';
     requests = [];
-    createHostRelayout.mockImplementation(() => ({
-      schedule: mockSchedule,
-      stop: mockStop,
-    }));
+    relayout = fakeHostRelayout({ schedule: mockSchedule, stop: mockStop });
+    createHostRelayout.mockImplementation(() => relayout);
     apiTranslate.mockImplementation((args) => {
       const request = { args, ...deferred() };
       requests.push(request);
@@ -121,12 +129,101 @@ describe("Translator notifies the chapter layout watcher", () => {
     return translator;
   };
 
-  test("建立時把「載入中的譯文」選擇器交給版面監看", () => {
+  test("建立時把「載入中的譯文」選擇器和閱讀位置的監看交給版面監看", () => {
     createTranslator();
 
     expect(createHostRelayout).toHaveBeenCalledWith({
       busySelector: 'cocogo-t [aria-busy="true"]',
+      createPlace: expect.any(Function),
     });
+    // 一般網頁不會用到：版面監看確定自己在閱讀器裡才建立
+    expect(createReaderPlace).not.toHaveBeenCalled();
+
+    const place = {};
+    createReaderPlace.mockReturnValue(place);
+    const { createPlace } = createHostRelayout.mock.calls[0][0];
+    expect(createPlace()).toBe(place);
+    expect(createReaderPlace).toHaveBeenCalledWith({
+      wrapperSelector: ".cocogo-wrapper",
+    });
+  });
+
+  // 閱讀器翻頁時記下的是內容改變之前的樣子，所以要在動手之前通知，晚了就算不出來
+  test("動內容之前先通知、改完再通知一次", async () => {
+    const seen = [];
+    const count = () => document.querySelectorAll("cocogo-t").length;
+    relayout.beforeChange.mockImplementation(() =>
+      seen.push(["before", count(), document.body.textContent.trim()])
+    );
+    mockSchedule.mockImplementation(() =>
+      seen.push(["after", count(), document.body.textContent.trim()])
+    );
+
+    const translator = await translateOnce();
+    expect(seen[0]).toEqual(["before", 0, "Hello world"]);
+    expect(seen[1]).toEqual(["after", 1, "Hello world"]);
+
+    seen.length = 0;
+    translator.toggleTransOnly();
+    await flushAsync();
+    expect(seen).toEqual([
+      ["before", 1, "Hello world 你好世界"],
+      ["after", 1, "你好世界"],
+    ]);
+
+    seen.length = 0;
+    translator.disable();
+    expect(seen).toEqual([
+      ["before", 1, "你好世界"],
+      ["after", 0, "Hello world"],
+    ]);
+  });
+
+  // 譯文一個字一個字出來時也會改到頁面，而且翻頁的那一刻多半正在寫
+  test("邊翻邊顯示：每次寫進畫面之前都先通知", async () => {
+    jest
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback) => setTimeout(callback, 0));
+    createTranslator(
+      {},
+      { ...baseApi, useStream: true, streamRenderMode: "realtime" }
+    );
+    await flushAsync();
+
+    const shown = () => document.querySelector(".cocogo-inner").textContent;
+    const seen = [];
+    relayout.beforeChange.mockImplementation(() => seen.push(shown()));
+    const { onStreamChunk } = requests[0].args;
+    for (const text of ["你", "你好", "你好世"]) {
+      onStreamChunk({ text, isComplete: false });
+      await flushAsync();
+      expect(shown()).toBe(text);
+    }
+    expect(seen).toEqual(["", "你", "你好"]);
+  });
+
+  test("閱讀器翻頁：開始動、停好、翻到別章都告訴版面監看", () => {
+    createTranslator();
+    const [onShown, win, { onMove, onAway }] = watchPageShown.mock.calls[0];
+    expect(win).toBe(window);
+    expect(relayout.pageMoving).not.toHaveBeenCalled();
+
+    onMove();
+    expect(relayout.pageMoving).toHaveBeenCalledTimes(1);
+    expect(relayout.pageStopped).not.toHaveBeenCalled();
+
+    onShown();
+    expect(relayout.pageStopped.mock.calls).toEqual([[true]]);
+
+    onAway();
+    expect(relayout.pageStopped.mock.calls).toEqual([[true], [false]]);
+  });
+
+  test("一般網頁沒有版面監看，也不看翻頁", () => {
+    createHostRelayout.mockImplementation(() => null);
+    createTranslator();
+
+    expect(watchPageShown).not.toHaveBeenCalled();
   });
 
   test("放進載入中的譯文容器、寫入譯文之後都會通知", async () => {

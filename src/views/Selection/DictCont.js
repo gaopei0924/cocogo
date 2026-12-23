@@ -4,8 +4,8 @@ import FavBtn from "./FavBtn";
 import Typography from "@mui/material/Typography";
 import CircularProgress from "@mui/material/CircularProgress";
 import Divider from "@mui/material/Divider";
-import Alert from "@mui/material/Alert";
 import CopyBtn from "./CopyBtn";
+import DictError from "./DictError";
 import { useAsyncNow } from "../../hooks/Fetch";
 import { dictHandlers } from "./DictHandler";
 import { useI18n } from "../../hooks/I18n";
@@ -18,13 +18,14 @@ import { kissLog } from "../../libs/log";
  * @param {string} props.text - 查询词汇文本
  * @param {Function} props.setCopyText - 设置复制文本内容的回调
  * @param {Function} props.setRealWord - 记录词典中解析出来的真实词形原型
+ * @param {Function} [props.onRealWord] - 見 DictCont
  * @param {Object} props.dict - 当前选中的词典处理器配置项
  */
-function DictBody({ text, setCopyText, setRealWord, dict }) {
+function DictBody({ text, setCopyText, setRealWord, onRealWord, dict }) {
   const i18n = useI18n();
   // 使用 useAsyncNow 发起即时的异步词典查询请求
   // （useAsyncNow 只回傳這一次 text 的結果，換字時不會把上一個字的 data 套到新字上）
-  const { loading, error, data } = useAsyncNow(dict.apiFn, text);
+  const { loading, error, data, retry } = useAsyncNow(dict.apiFn, text);
 
   // 🔒 翻譯框在網頁讀得到的 open shadow root 裡：原始錯誤只寫進 kissLog，畫面只放一句說明
   useEffect(() => {
@@ -43,7 +44,8 @@ function DictBody({ text, setCopyText, setRealWord, dict }) {
     const copyText = [realWord, dict.toText(data).join("\n")].join("\n");
     setRealWord(realWord);
     setCopyText(copyText);
-  }, [data, text, dict, setCopyText, setRealWord]);
+    onRealWord?.({ text, realWord });
+  }, [data, text, dict, setCopyText, setRealWord, onRealWord]);
 
   // 计算音频及翻译组件的渲染节点
   const uiAudio = useMemo(() => dict.uiAudio(data), [data, dict]);
@@ -54,7 +56,7 @@ function DictBody({ text, setCopyText, setRealWord, dict }) {
   }
 
   if (error) {
-    return <Alert severity="error">{i18n("dict_lookup_failed")}</Alert>;
+    return <DictError nameKey={dict.nameKey} onRetry={retry} />;
   }
 
   if (!data) {
@@ -75,8 +77,9 @@ function DictBody({ text, setCopyText, setRealWord, dict }) {
  * @param {Object} props
  * @param {string} props.text - 输入查询的单词或文本
  * @param {string} props.enDict - 选用的词典服务标识 (例如 "bing", "youdao")
+ * @param {Function} [props.onRealWord] - 見 DictCont
  */
-function DictPanel({ text, enDict }) {
+function DictPanel({ text, enDict, onRealWord }) {
   const i18n = useI18n();
   const [copyText, setCopyText] = useState(text);
   const [realWord, setRealWord] = useState(text);
@@ -95,7 +98,7 @@ function DictPanel({ text, enDict }) {
             {/* 复制按钮 */}
             <CopyBtn text={copyText} title={i18n("copy")} />
             {/* 收藏生词按钮 */}
-            <FavBtn word={realWord} title={i18n("collect")} />
+            <FavBtn word={realWord} alias={text} title={i18n("collect")} />
           </Stack>
         </Stack>
       )}
@@ -108,6 +111,7 @@ function DictPanel({ text, enDict }) {
           text={text}
           setCopyText={setCopyText}
           setRealWord={setRealWord}
+          onRealWord={onRealWord}
           dict={dict}
         />
       )}
@@ -124,7 +128,16 @@ function DictPanel({ text, enDict }) {
  * @param {Object} props
  * @param {string} props.text - 输入查询的单词或文本
  * @param {string} props.enDict - 选用的词典服务标识 (例如 "bing", "youdao")
+ * @param {({text: string, realWord: string}) => void} [props.onRealWord] - 查到時告訴外層還原成原形的字
+ *   （habits → habit），外層的收藏按鈕才會收同一個字。要給固定的函式，不要每次渲染都換新的
  */
-export default function DictCont({ text, enDict }) {
-  return <DictPanel key={`${enDict}\n${text}`} text={text} enDict={enDict} />;
+export default function DictCont({ text, enDict, onRealWord }) {
+  return (
+    <DictPanel
+      key={`${enDict}\n${text}`}
+      text={text}
+      enDict={enDict}
+      onRealWord={onRealWord}
+    />
+  );
 }

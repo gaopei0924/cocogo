@@ -1,10 +1,15 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import Popup from "./index";
-import { sendTabMsg, sendTopFrameMsg, getCurTab } from "../../libs/msg";
+import {
+  sendBgMsg,
+  sendTabMsg,
+  sendTopFrameMsg,
+  getCurTab,
+} from "../../libs/msg";
 import { browser } from "../../libs/browser";
 import { kissLog } from "../../libs/log";
-import { MSG_TRANS_GETRULE } from "../../config";
+import { MSG_OPEN_OPTIONS, MSG_TRANS_GETRULE } from "../../config";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -21,7 +26,10 @@ jest.mock("../../libs/msg", () => ({
 jest.mock("../../libs/browser", () => ({
   browser: {
     runtime: { openOptionsPage: jest.fn() },
-    tabs: { reload: jest.fn(() => Promise.resolve()) },
+    tabs: {
+      reload: jest.fn(() => Promise.resolve()),
+      getZoomSettings: jest.fn(),
+    },
     scripting: { executeScript: jest.fn() },
     extension: { isAllowedFileSchemeAccess: jest.fn() },
   },
@@ -66,6 +74,12 @@ function mockComponent(testId) {
 }
 
 jest.mock("./PopupCont", () => mockComponent("popup-cont"));
+// libs/storage.js 會連帶載入擴充功能 API；這裡只確認一打開就先讀「更多選項」的狀態
+const mockGetPanelState = jest.fn();
+jest.mock("../../libs/storage", () => ({
+  getPanelState: (...args) => mockGetPanelState(...args),
+  putPanelState: jest.fn(),
+}));
 jest.mock("../Selection/TranForm", () => mockComponent("tranform"));
 jest.mock("./Header", () => {
   return function MockHeader({ toggleTab }) {
@@ -104,6 +118,15 @@ function render() {
     button: (text) =>
       [...container.querySelectorAll("button")].find(
         (b) => b.textContent === text
+      ),
+    buttonsNamed: (text) =>
+      [...container.querySelectorAll("button")].filter(
+        (b) => b.textContent === text
+      ),
+    // 會捲動的那一層（jsdom 不排版，看樣式）
+    scroller: () =>
+      [...container.querySelectorAll("div")].find(
+        (el) => getComputedStyle(el).overflowY === "auto"
       ),
     unmount: () => {
       act(() => root.unmount());
@@ -168,6 +191,17 @@ describe("Popup states", () => {
     view.unmount();
   });
 
+  test("「更多選項」的狀態一打開就先讀，不等網頁回覆", async () => {
+    sendTopFrameMsg.mockReturnValueOnce(new Promise(() => {}));
+
+    const view = render();
+    await flush();
+
+    expect(view.byTestId("popup-loading")).not.toBe(null);
+    expect(mockGetPanelState).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
   test("asks only the top frame which rule is active", async () => {
     // 多 frame 頁面（例如 Kobo 閱讀器）每個 frame 都會回覆自己的規則，
     // 廣播時可能拿到章節 iframe 的規則，再被「儲存規則」存成整個網站的規則
@@ -216,6 +250,145 @@ describe("Popup states", () => {
     act(() => view.button("popup_text_translate").click());
     expect(view.byTestId("tranform")).not.toBe(null);
     view.unmount();
+  });
+
+  // Chrome 的工具列面板最高 600px：頁首、提示、內容、頁尾加起來不能超過，否則整頁會多出一條捲軸
+  test("整個面板最高 600px，「設定」在每種狀態都只有一顆、不跟著內容捲動", async () => {
+    sendTopFrameMsg.mockResolvedValueOnce(undefined);
+    getCurTab.mockResolvedValueOnce({ id: 1, url: "chrome://newtab/" });
+    const view = render();
+    await flush();
+
+    expect(getComputedStyle(view.container.firstChild).maxHeight).toBe("600px");
+    expect(view.buttonsNamed("setting")).toHaveLength(1);
+    expect(view.scroller().contains(view.button("setting"))).toBe(false);
+    expect(view.scroller().contains(view.byTestId("popup-unavailable"))).toBe(
+      true
+    );
+
+    // 文字翻譯分頁也用得到設定：同樣的頁尾
+    act(() => view.button("popup_text_translate").click());
+    expect(view.buttonsNamed("setting")).toHaveLength(1);
+    expect(view.scroller().contains(view.button("setting"))).toBe(false);
+    expect(view.scroller().contains(view.byTestId("tranform"))).toBe(true);
+    view.unmount();
+  });
+
+  // Chrome 的 600px 是縮放前的大小。照 600px 排的話會多一條捲軸，「設定」掉到視窗外面
+  test.each([
+    ["125%", async () => ({ defaultZoomFactor: 1.25 }), "480px"],
+    ["110%", async () => ({ defaultZoomFactor: 1.1 }), "545px"],
+    ["100%", async () => ({ defaultZoomFactor: 1 }), "600px"],
+    // 縮小時 Chrome 一樣最多給 600px 高
+    ["80%", async () => ({ defaultZoomFactor: 0.8 }), "600px"],
+    ["問不到", () => Promise.reject(new Error("no such api")), "600px"],
+    [
+      "沒有這個 API",
+      () => {
+        throw new TypeError("not a function");
+      },
+      "600px",
+    ],
+  ])(
+    "Chrome 預設的網頁縮放是 %s：最高 %s",
+    async (_name, getZoomSettings, expected) => {
+      browser.tabs.getZoomSettings.mockImplementation(getZoomSettings);
+      sendTopFrameMsg.mockResolvedValueOnce({
+        rule: { transOpen: "true" },
+        setting: {},
+      });
+      const view = render();
+      await flush();
+
+      expect(getComputedStyle(view.container.firstChild).maxHeight).toBe(
+        expected
+      );
+      view.unmount();
+    }
+  );
+
+  describe("打開設定頁", () => {
+    async function openUnavailable() {
+      sendTopFrameMsg.mockResolvedValueOnce(undefined);
+      getCurTab.mockResolvedValueOnce({ id: 1, url: "chrome://newtab/" });
+      const view = render();
+      await flush();
+      return view;
+    }
+
+    const click = async (button) => {
+      act(() => button.click());
+      await flush();
+    };
+
+    test("這一頁不能翻譯時，三個直達連結照樣能用，開好之後關掉面板", async () => {
+      sendBgMsg.mockResolvedValue(undefined);
+      const view = await openUnavailable();
+
+      await click(view.button("ai_dict"));
+      expect(sendBgMsg).toHaveBeenLastCalledWith(MSG_OPEN_OPTIONS, {
+        path: "/tranbox",
+        focus: "aiDictApiSlug",
+      });
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      await click(view.button("popup_link_subtitle"));
+      expect(sendBgMsg).toHaveBeenLastCalledWith(MSG_OPEN_OPTIONS, {
+        path: "/subtitle",
+      });
+
+      // 沒有這一頁的規則，不指定服務，由設定頁自己選正在用的
+      await click(view.button("translate_service"));
+      expect(sendBgMsg).toHaveBeenLastCalledWith(MSG_OPEN_OPTIONS, {
+        path: "/apis",
+        apiSlug: undefined,
+      });
+      expect(browser.runtime.openOptionsPage).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("文字翻譯分頁的「翻譯服務」先選好這裡用的第一個服務", async () => {
+      sendBgMsg.mockResolvedValue(undefined);
+      mockSetting = {
+        ...mockSetting,
+        tranboxSetting: {
+          ...mockSetting.tranboxSetting,
+          apiSlugs: ["DeepL", "OpenAI"],
+        },
+      };
+      const view = await openUnavailable();
+      act(() => view.button("popup_text_translate").click());
+
+      await click(view.button("translate_service"));
+
+      expect(sendBgMsg).toHaveBeenLastCalledWith(MSG_OPEN_OPTIONS, {
+        path: "/apis",
+        apiSlug: "DeepL",
+      });
+      view.unmount();
+    });
+
+    test("「設定」維持打開一般的設定頁", async () => {
+      const view = await openUnavailable();
+
+      await click(view.button("setting"));
+
+      expect(browser.runtime.openOptionsPage).toHaveBeenCalledTimes(1);
+      expect(sendBgMsg).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("沒有開成功時留著面板，只寫進記錄", async () => {
+      const err = new Error("no receiver");
+      sendBgMsg.mockRejectedValue(err);
+      const view = await openUnavailable();
+
+      await click(view.button("popup_link_subtitle"));
+
+      expect(closeSpy).not.toHaveBeenCalled();
+      expect(kissLog).toHaveBeenCalledWith("open options page", err);
+      view.unmount();
+    });
   });
 
   test("mentions file access when Chrome hides the url and file access is off", async () => {

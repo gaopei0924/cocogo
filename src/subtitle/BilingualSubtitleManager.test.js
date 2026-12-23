@@ -1,6 +1,12 @@
 import { BilingualSubtitleManager } from "./BilingualSubtitleManager";
 import { apiTranslate } from "../apis/index.js";
 import { clearAllBatchQueue, getBatchQueue } from "../libs/batchQueue.js";
+import {
+  moveMouseBy,
+  moveMouseOnto,
+  sendMouse,
+  slideUnderMouse,
+} from "./mouse.testUtils";
 
 jest.mock("../apis/index.js", () => ({
   apiTranslate: jest.fn(),
@@ -16,6 +22,16 @@ jest.mock("../libs/log.js", () => ({
     warn: jest.fn(),
   },
 }));
+
+// 查字只認真實的滑鼠移入；jsdom 無法把事件設成 isTrusted，帶 mockTrusted 標記的視為真實操作
+jest.mock("../libs/trustedEvent", () => {
+  const actual = jest.requireActual("../libs/trustedEvent");
+  return {
+    ...actual,
+    isTrustedEvent: (event) =>
+      event?.mockTrusted === true || actual.isTrustedEvent(event),
+  };
+});
 
 /**
  * 创建一个可由测试主动 resolve/reject 的 Promise。
@@ -108,6 +124,12 @@ function setControlBarVisible(videoEl, isVisible) {
 
 async function waitForMutationObserver() {
   await Promise.resolve();
+}
+
+/** 滑鼠真的移進來（pointerenter），或離開（pointerleave）。 */
+function moveMouse(element, type) {
+  if (type === "pointerenter") moveMouseOnto(element);
+  else sendMouse(element, type);
 }
 
 // 讓已經 resolve／reject 的翻譯請求跑完 try/catch/finally
@@ -231,12 +253,15 @@ describe("BilingualSubtitleManager", () => {
       });
     }
 
-    function startWithHoverLookup(options) {
+    function startWithHoverLookup({
+      lines = [{ ...subtitle, translation: "你好世界" }],
+      ...options
+    } = {}) {
       const videoEl = createVideoElement();
       makePlayable(videoEl, options);
       const manager = new BilingualSubtitleManager({
         videoEl,
-        formattedSubtitles: [{ ...subtitle, translation: "你好世界" }],
+        formattedSubtitles: lines,
         setting: {
           ...setting,
           hoverLookupMode: "on",
@@ -245,9 +270,7 @@ describe("BilingualSubtitleManager", () => {
       });
       manager.start();
       const movePointer = (type) =>
-        document
-          .querySelector(".kiss-caption-window")
-          .dispatchEvent(new Event(type));
+        moveMouse(document.querySelector(".kiss-caption-window"), type);
       return { videoEl, manager, movePointer };
     }
 
@@ -350,6 +373,536 @@ describe("BilingualSubtitleManager", () => {
       manager.destroy();
 
       expect(interrupted.catch).toHaveBeenCalledTimes(1);
+    });
+
+    // 換到比較長的一句、控制列出現時字幕往上移，都會跑到沒有動的滑鼠底下。以前這樣也算停在字幕上：
+    // 影片自己停住、查了滑鼠底下那個字，而且要動滑鼠才會再播
+    describe("字幕自己跑到滑鼠底下", () => {
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+
+      const caption = () => document.querySelector(".kiss-caption-window");
+
+      test("影片照播；使用者移動滑鼠、還停在字幕上才暫停，移開再接著播", () => {
+        const { videoEl, manager, movePointer } = startWithHoverLookup();
+
+        slideUnderMouse(caption());
+        jest.advanceTimersByTime(5000);
+        expect(videoEl.pause).not.toHaveBeenCalled();
+
+        moveMouseBy(caption(), 20);
+        jest.advanceTimersByTime(300);
+        expect(videoEl.paused).toBe(true);
+        movePointer("pointerleave");
+        expect(videoEl.paused).toBe(false);
+        manager.destroy();
+      });
+
+      test.each([
+        ["又自己跑走", () => {}],
+        // 馬上暫停的話，影片會頓一下才接著播
+        [
+          "使用者把滑鼠移開，路上經過字幕",
+          () => {
+            moveMouseBy(caption(), 20);
+            jest.advanceTimersByTime(250);
+          },
+        ],
+      ])("%s：影片從頭到尾沒有停過，也沒有替使用者按播放", (_, act) => {
+        const { videoEl, manager, movePointer } = startWithHoverLookup();
+
+        slideUnderMouse(caption());
+        act();
+        movePointer("pointerleave");
+        jest.advanceTimersByTime(5000);
+
+        expect(videoEl.pause).not.toHaveBeenCalled();
+        expect(videoEl.play).not.toHaveBeenCalled();
+        manager.destroy();
+      });
+
+      test("等著暫停的時候字幕拿掉了（換影片、關 CC）：不會停住新的影片", () => {
+        const { videoEl, manager } = startWithHoverLookup();
+        slideUnderMouse(caption());
+        moveMouseBy(caption(), 20);
+
+        manager.destroy();
+        jest.advanceTimersByTime(5000);
+
+        expect(videoEl.pause).not.toHaveBeenCalled();
+      });
+
+      // 手指按著不動時沒有「移動」，等下去就停不住、查不了字
+      test("手指碰到字幕：和以前一樣馬上暫停", () => {
+        const { videoEl, manager } = startWithHoverLookup();
+
+        sendMouse(caption(), "pointerenter", { pointerType: "touch" });
+
+        expect(videoEl.paused).toBe(true);
+        manager.destroy();
+      });
+    });
+
+    // 以前滑鼠一離開字幕影片就接著播：往說明移過去看例句，路上影片就跑掉了
+    describe("單字的說明開著時", () => {
+      beforeEach(() => jest.useFakeTimers());
+      afterEach(() => jest.useRealTimers());
+
+      const word = () => document.querySelector(".kiss-subtitle-word");
+      const tooltip = () => document.querySelector(".kiss-word-tooltip");
+      const move = (type, element) => moveMouse(element, type);
+
+      // 滑鼠停在第一個字上，直到說明打開
+      function openTooltip(options) {
+        const context = startWithHoverLookup(options);
+        context.movePointer("pointerenter");
+        move("pointerenter", word());
+        jest.advanceTimersByTime(300);
+        expect(tooltip()).not.toBeNull();
+        return {
+          ...context,
+          leaveCaption() {
+            move("pointerleave", word());
+            context.movePointer("pointerleave");
+          },
+        };
+      }
+
+      test("滑鼠移進說明：影片維持暫停，移出來、說明關了才接著播", () => {
+        const { videoEl, manager, leaveCaption } = openTooltip();
+
+        leaveCaption();
+        move("pointerenter", tooltip());
+        jest.advanceTimersByTime(5000);
+        expect(videoEl.paused).toBe(true);
+
+        move("pointerleave", tooltip());
+        expect(videoEl.paused).toBe(true);
+        jest.advanceTimersByTime(1000);
+        expect(tooltip()).toBeNull();
+        expect(videoEl.paused).toBe(false);
+        manager.destroy();
+        expect(videoEl.play).toHaveBeenCalledTimes(1);
+      });
+
+      test("沒有移進說明：說明關了影片就接著播", () => {
+        const { videoEl, manager, leaveCaption } = openTooltip();
+
+        leaveCaption();
+        jest.advanceTimersByTime(1000);
+
+        expect(tooltip()).toBeNull();
+        expect(videoEl.paused).toBe(false);
+        manager.destroy();
+      });
+
+      test("從說明移回字幕：說明和暫停都留著；離開字幕才接著播", () => {
+        const { videoEl, manager, movePointer, leaveCaption } = openTooltip();
+        leaveCaption();
+        move("pointerenter", tooltip());
+        move("pointerleave", tooltip());
+
+        movePointer("pointerenter");
+        jest.advanceTimersByTime(5000);
+        expect(tooltip()).not.toBeNull();
+        expect(videoEl.paused).toBe(true);
+
+        movePointer("pointerleave");
+        jest.advanceTimersByTime(1000);
+        expect(tooltip()).toBeNull();
+        expect(videoEl.paused).toBe(false);
+        manager.destroy();
+      });
+
+      test("滑鼠停在字幕上、說明已經按「×」關掉：離開字幕才接著播", async () => {
+        const { videoEl, manager, leaveCaption } = openTooltip();
+        await flush();
+        tooltip().querySelector(".kiss-word-tooltip-close").click();
+        expect(videoEl.paused).toBe(true);
+
+        leaveCaption();
+        expect(videoEl.paused).toBe(false);
+        manager.destroy();
+      });
+
+      test("按「×」：影片接著播", async () => {
+        const { videoEl, manager, leaveCaption } = openTooltip();
+        await flush();
+        leaveCaption();
+        move("pointerenter", tooltip());
+
+        tooltip().querySelector(".kiss-word-tooltip-close").click();
+
+        expect(videoEl.paused).toBe(false);
+        manager.destroy();
+      });
+
+      test.each([
+        ["原本就暫停的影片", { paused: true }, () => {}],
+        [
+          "在說明裡自己按了播放、又按暫停的影片",
+          {},
+          (videoEl) => {
+            videoEl.play();
+            videoEl.dispatchEvent(new Event("play"));
+            videoEl.pause();
+          },
+        ],
+      ])("%s：說明關了也不會替他播", (_, options, act) => {
+        const { videoEl, manager, leaveCaption } = openTooltip(options);
+        leaveCaption();
+        move("pointerenter", tooltip());
+        act(videoEl);
+        videoEl.play.mockClear();
+
+        move("pointerleave", tooltip());
+        jest.advanceTimersByTime(1000);
+
+        expect(tooltip()).toBeNull();
+        expect(videoEl.play).not.toHaveBeenCalled();
+        manager.destroy();
+      });
+
+      test("控制列收起來：字幕留在原地，說明關了才往下放", async () => {
+        const { videoEl, manager, leaveCaption } = openTooltip();
+        setControlBarVisible(videoEl, true);
+        await waitForMutationObserver();
+        leaveCaption();
+        move("pointerenter", tooltip());
+        const raised = getCaptionBottom();
+
+        setControlBarVisible(videoEl, false);
+        await waitForMutationObserver();
+        expect(getCaptionBottom()).toBe(raised);
+
+        move("pointerleave", tooltip());
+        jest.advanceTimersByTime(1000);
+        expect(getCaptionBottom()).toBe(raised - 40);
+        manager.destroy();
+      });
+
+      // 換影片時滑鼠可能還在說明裡：說明不能留在新影片上，新影片也不能停在開頭
+      test("字幕拿掉（換影片、關 CC）：說明一起拿掉，影片接著播", () => {
+        const { videoEl, manager, leaveCaption } = openTooltip();
+        leaveCaption();
+        move("pointerenter", tooltip());
+
+        manager.destroy();
+
+        expect(tooltip()).toBeNull();
+        expect(videoEl.paused).toBe(false);
+        expect(videoEl.play).toHaveBeenCalledTimes(1);
+      });
+
+      test("離開這部影片時字幕拿掉：不會再把舊影片播起來", () => {
+        const { videoEl, manager, leaveCaption } = openTooltip();
+        leaveCaption();
+        move("pointerenter", tooltip());
+
+        manager.destroy({ resumePlayback: false });
+
+        expect(tooltip()).toBeNull();
+        expect(videoEl.play).not.toHaveBeenCalled();
+      });
+
+      test("同一句重畫（譯文剛回來）：說明留著、影片維持暫停", () => {
+        const { videoEl, manager } = openTooltip();
+        const before = word();
+
+        manager.setIsAdPlaying(false); // 強制重畫同一句
+        expect(word()).not.toBe(before);
+        jest.advanceTimersByTime(5000);
+
+        expect(tooltip()).not.toBeNull();
+        expect(word().classList.contains("kiss-word-hover")).toBe(true);
+        expect(videoEl.paused).toBe(true);
+        manager.destroy();
+      });
+
+      // 以前說明一直開著，之後每換一句又查一次滑鼠底下的字，說明蓋在影片中間關不掉
+      describe("滑鼠還在字幕上，使用者自己按了播放", () => {
+        const pressPlay = (videoEl) => {
+          videoEl.play();
+          videoEl.dispatchEvent(new Event("play"));
+        };
+
+        test("就是看完了：說明關掉、字幕往下放、影片一直播，換句也不查", async () => {
+          const { videoEl, manager } = openTooltip({
+            lines: [
+              { ...subtitle, translation: "你好世界" },
+              { ...subtitle, start: 1000, end: 2000, text: "good morning" },
+            ],
+          });
+          setControlBarVisible(videoEl, true);
+          await waitForMutationObserver();
+          const raised = getCaptionBottom();
+          setControlBarVisible(videoEl, false);
+          await waitForMutationObserver();
+          expect(getCaptionBottom()).toBe(raised);
+
+          pressPlay(videoEl);
+          expect(tooltip()).toBeNull();
+          expect(getCaptionBottom()).toBe(raised - 40);
+
+          // 換了一句，新的字出現在沒有動的滑鼠底下
+          videoEl.currentTime = 1.5;
+          videoEl.dispatchEvent(new Event("timeupdate"));
+          slideUnderMouse(word());
+          jest.advanceTimersByTime(5000);
+          expect(tooltip()).toBeNull();
+          expect(videoEl.paused).toBe(false);
+          manager.destroy();
+        });
+
+        // 手按空白鍵或 K 的時候，另一隻手多半還放在滑鼠上。以前動 1 px 影片就自己停住、說明又打開，
+        // 每按一次播放就再停一次
+        test("手還放在滑鼠上，動個一兩 px：影片一直播，也不查", () => {
+          const { videoEl, manager } = openTooltip();
+          pressPlay(videoEl);
+
+          [1, -2, 1, 3].forEach((px) => {
+            moveMouseBy(word(), px);
+            jest.advanceTimersByTime(1000);
+          });
+
+          expect(videoEl.paused).toBe(false);
+          expect(tooltip()).toBeNull();
+          manager.destroy();
+        });
+
+        test("把滑鼠移開：影片不會頓一下", () => {
+          const { videoEl, manager, leaveCaption } = openTooltip();
+          pressPlay(videoEl);
+          videoEl.pause.mockClear();
+
+          moveMouseBy(word(), 20);
+          jest.advanceTimersByTime(250);
+          leaveCaption();
+          jest.advanceTimersByTime(5000);
+
+          expect(videoEl.pause).not.toHaveBeenCalled();
+          expect(tooltip()).toBeNull();
+          manager.destroy();
+        });
+
+        test("滑鼠再移動、停在同一個字上：又暫停、照樣查字；移開再接著播", () => {
+          const { videoEl, manager, leaveCaption } = openTooltip();
+          pressPlay(videoEl);
+
+          moveMouseBy(word(), 20);
+          jest.advanceTimersByTime(300);
+          expect(videoEl.paused).toBe(true);
+          expect(tooltip()).not.toBeNull();
+
+          leaveCaption();
+          jest.advanceTimersByTime(1000);
+          expect(tooltip()).toBeNull();
+          expect(videoEl.paused).toBe(false);
+          manager.destroy();
+        });
+
+        test("還沒查到就按了播放：不查了", () => {
+          const { videoEl, manager, movePointer } = startWithHoverLookup();
+          movePointer("pointerenter");
+          move("pointerenter", word());
+          jest.advanceTimersByTime(200);
+
+          pressPlay(videoEl);
+          jest.advanceTimersByTime(5000);
+
+          expect(tooltip()).toBeNull();
+          manager.destroy();
+        });
+      });
+
+      // 按 F 進全螢幕時 YouTube 把整個播放器搬到別的地方，瀏覽器不會送「滑鼠離開」。以前影片就一直停著，
+      // 移開滑鼠也不接著播
+      describe("滑鼠停在字幕上時進出全螢幕", () => {
+        const toggleFullscreen = () =>
+          document.dispatchEvent(new Event("fullscreenchange"));
+
+        test("說明收掉、影片接著播；滑鼠再移到字幕上照樣暫停", () => {
+          const { videoEl, manager, movePointer } = openTooltip();
+
+          toggleFullscreen();
+          expect(tooltip()).toBeNull();
+          expect(videoEl.paused).toBe(false);
+
+          movePointer("pointerenter");
+          expect(videoEl.paused).toBe(true);
+          manager.destroy();
+        });
+
+        test("使用者自己暫停的影片不會被播起來；滑鼠不在字幕上時什麼都不做", () => {
+          const { videoEl, manager, movePointer } = startWithHoverLookup({
+            paused: true,
+          });
+          toggleFullscreen();
+          movePointer("pointerenter");
+          toggleFullscreen();
+
+          expect(videoEl.play).not.toHaveBeenCalled();
+          manager.destroy();
+        });
+
+        // 以前說明在全螢幕裡自己打開，擋在影片中間，換下一句才不見
+        test("剛碰到字、說明還沒打開：不查了，影片接著播", () => {
+          const { videoEl, manager, movePointer } = startWithHoverLookup();
+          movePointer("pointerenter");
+          move("pointerenter", word());
+          jest.advanceTimersByTime(200);
+
+          toggleFullscreen();
+          jest.advanceTimersByTime(5000);
+
+          expect(tooltip()).toBeNull();
+          expect(videoEl.paused).toBe(false);
+          manager.destroy();
+        });
+
+        test("字幕拿掉之後不再聽", () => {
+          const { videoEl, manager } = openTooltip();
+          manager.destroy();
+          videoEl.play.mockClear();
+
+          toggleFullscreen();
+
+          expect(videoEl.play).not.toHaveBeenCalled();
+        });
+      });
+
+      // 按 t 進出劇院模式一樣會搬播放器，常常收不到「滑鼠離開」，也沒有事件可以聽，只看得到播放器大小變了。
+      // 以前影片大約一半的次數會一直停著，移開滑鼠也不接著播
+      describe("滑鼠停在字幕上時進出劇院模式", () => {
+        let resizePlayer;
+
+        beforeEach(() => {
+          global.ResizeObserver = class {
+            constructor(callback) {
+              resizePlayer = () => callback([]);
+            }
+            observe() {}
+            disconnect() {}
+          };
+        });
+
+        afterEach(() => {
+          delete global.ResizeObserver;
+        });
+
+        // jsdom 不知道滑鼠在哪裡，:hover 永遠不成立
+        const keepMouseOnCaption = () => {
+          const caption = document.querySelector(".kiss-caption-window");
+          caption.matches = (selector) => selector === ":hover";
+        };
+
+        test("字幕離開了滑鼠：說明收掉、影片接著播；滑鼠再移到字幕上照樣暫停", () => {
+          const { videoEl, manager, movePointer } = openTooltip();
+
+          resizePlayer();
+          expect(tooltip()).toBeNull();
+          expect(videoEl.paused).toBe(false);
+
+          movePointer("pointerenter");
+          expect(videoEl.paused).toBe(true);
+          manager.destroy();
+        });
+
+        test("滑鼠真的還在字幕上（只是視窗變大變小）：說明留著，影片維持暫停", () => {
+          const { videoEl, manager } = openTooltip();
+          keepMouseOnCaption();
+
+          resizePlayer();
+
+          expect(tooltip()).not.toBeNull();
+          expect(videoEl.paused).toBe(true);
+          manager.destroy();
+        });
+
+        test("使用者自己暫停的影片不會被播起來；滑鼠在說明裡看例句時什麼都不做", () => {
+          const paused = startWithHoverLookup({ paused: true });
+          paused.movePointer("pointerenter");
+          resizePlayer();
+          expect(paused.videoEl.play).not.toHaveBeenCalled();
+          paused.manager.destroy();
+
+          const { videoEl, manager, leaveCaption } = openTooltip();
+          leaveCaption();
+          move("pointerenter", tooltip());
+          resizePlayer();
+          expect(tooltip()).not.toBeNull();
+          expect(videoEl.paused).toBe(true);
+          manager.destroy();
+        });
+      });
+
+      // 說明是他正在看的東西：邊聽邊看例句、在裡面捲動、選字，都不能因為影片播起來就關掉
+      test("滑鼠在說明裡看例句時按了播放：說明留著，移出來才關，影片不會被停住", () => {
+        const { videoEl, manager, leaveCaption } = openTooltip();
+        leaveCaption();
+        move("pointerenter", tooltip());
+
+        videoEl.play();
+        videoEl.dispatchEvent(new Event("play"));
+        jest.advanceTimersByTime(5000);
+        expect(tooltip()).not.toBeNull();
+
+        move("pointerleave", tooltip());
+        jest.advanceTimersByTime(1000);
+        expect(tooltip()).toBeNull();
+        expect(videoEl.paused).toBe(false);
+        manager.destroy();
+      });
+
+      // 移開之後影片由這裡接著播，馬上又移回來暫停：上一次的 play 事件這時才到，不是使用者按的
+      test("這裡接著播的 play 事件晚到、影片又停著：不算使用者按的，說明留著", () => {
+        const { videoEl, manager } = openTooltip();
+
+        videoEl.dispatchEvent(new Event("play"));
+
+        expect(videoEl.paused).toBe(true);
+        expect(tooltip()).not.toBeNull();
+        manager.destroy();
+      });
+
+      // 停在字幕上自己按了播放：字幕一句一句換過去，前面那個字的說明不能一直留著
+      test("字幕換了一句：說明關掉", () => {
+        const { videoEl, manager } = openTooltip({
+          lines: [
+            { ...subtitle, translation: "你好世界" },
+            { ...subtitle, start: 1000, end: 2000, text: "good morning" },
+          ],
+        });
+
+        videoEl.play();
+        videoEl.dispatchEvent(new Event("play"));
+        videoEl.currentTime = 1.5;
+        videoEl.dispatchEvent(new Event("timeupdate"));
+        expect(getCaptionLines()[0]).toBe("good morning");
+        jest.advanceTimersByTime(1000);
+
+        expect(tooltip()).toBeNull();
+        expect(videoEl.paused).toBe(false);
+        manager.destroy();
+      });
+
+      test("拖字幕：說明收掉，還沒查的也不查了", () => {
+        const { manager } = openTooltip();
+        const caption = document.querySelector(".kiss-caption-window");
+        caption.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
+        expect(tooltip()).not.toBeNull();
+
+        document.dispatchEvent(new MouseEvent("mousemove", { clientY: 10 }));
+        expect(tooltip()).toBeNull();
+
+        move("pointerenter", word());
+        document.dispatchEvent(new MouseEvent("mousemove", { clientY: 20 }));
+        jest.advanceTimersByTime(1000);
+        expect(tooltip()).toBeNull();
+
+        document.dispatchEvent(new MouseEvent("mouseup", {}));
+        manager.destroy();
+      });
     });
   });
 
@@ -735,6 +1288,246 @@ describe("BilingualSubtitleManager", () => {
     manager.destroy();
   });
 
+  // 滑鼠停著約 3 秒後，YouTube 的控制列自己收起來。以前字幕這時會往下掉、離開滑鼠：
+  // 正在看的單字說明不見、影片自己接著播，想拖的字幕也從手上掉走
+  describe("滑鼠停在字幕上時，控制列收起來字幕也留在原地", () => {
+    const RAISED = 60; // 控制列在的時候：20 加上控制列的高度 40
+    const RESTING = 20;
+
+    function startUnderVisibleControls(extraSetting = {}) {
+      const videoEl = createVideoElement({ playerHeight: 400 });
+      setControlBarVisible(videoEl, true);
+      const manager = new BilingualSubtitleManager({
+        videoEl,
+        formattedSubtitles: [{ ...subtitle, translation: "你好世界" }],
+        setting: { ...setting, ...extraSetting },
+      });
+      manager.start();
+      expect(getCaptionBottom()).toBe(RAISED);
+      const captionWindow = document.querySelector(".kiss-caption-window");
+      return {
+        videoEl,
+        manager,
+        captionWindow,
+        movePointer: (type) => moveMouse(captionWindow, type),
+        toggleControls: async (isVisible) => {
+          setControlBarVisible(videoEl, isVisible);
+          await waitForMutationObserver();
+        },
+      };
+    }
+
+    test.each([
+      ["沒開停留查字", {}],
+      ["開著停留查字", { hoverLookupMode: "on", allowThirdPartyLookups: true }],
+    ])("%s：滑鼠移開才往下放", async (_, extraSetting) => {
+      const { manager, movePointer, toggleControls } =
+        startUnderVisibleControls(extraSetting);
+
+      movePointer("pointerenter");
+      await toggleControls(false);
+      expect(getCaptionBottom()).toBe(RAISED);
+
+      movePointer("pointerleave");
+      expect(getCaptionBottom()).toBe(RESTING);
+      manager.destroy();
+    });
+
+    test("字幕自己跑到沒有動的滑鼠底下：不算停在上面，照常往下放", async () => {
+      const { manager, captionWindow, movePointer, toggleControls } =
+        startUnderVisibleControls();
+
+      slideUnderMouse(captionWindow);
+      await toggleControls(false);
+      expect(getCaptionBottom()).toBe(RESTING);
+
+      // 真的動了就和平常一樣留在原地
+      await toggleControls(true);
+      movePointer("pointerenter");
+      await toggleControls(false);
+      expect(getCaptionBottom()).toBe(RAISED);
+      manager.destroy();
+    });
+
+    test("滑鼠還在字幕上，使用者按了播放：看完了，字幕照常往下放", async () => {
+      const { videoEl, manager, movePointer, toggleControls } =
+        startUnderVisibleControls();
+      movePointer("pointerenter");
+      await toggleControls(false);
+      expect(getCaptionBottom()).toBe(RAISED);
+
+      Object.defineProperty(videoEl, "paused", { value: false });
+      videoEl.dispatchEvent(new Event("play"));
+
+      expect(getCaptionBottom()).toBe(RESTING);
+      manager.destroy();
+    });
+
+    // 字幕在下面時，進度條透明的邊會蓋住字，滑鼠碰不到：往上移不能等
+    test("控制列出現時照常馬上往上移", async () => {
+      const { manager, movePointer, toggleControls } =
+        startUnderVisibleControls();
+      await toggleControls(false);
+      movePointer("pointerenter");
+
+      await toggleControls(true);
+
+      expect(getCaptionBottom()).toBe(RAISED);
+      manager.destroy();
+    });
+
+    test("移開之前控制列又出現了：字幕從頭到尾沒有動", async () => {
+      const { manager, movePointer, toggleControls } =
+        startUnderVisibleControls();
+      movePointer("pointerenter");
+      await toggleControls(false);
+      expect(getCaptionBottom()).toBe(RAISED);
+      await toggleControls(true);
+
+      movePointer("pointerleave");
+
+      expect(getCaptionBottom()).toBe(RAISED);
+      await toggleControls(false);
+      expect(getCaptionBottom()).toBe(RESTING);
+      manager.destroy();
+    });
+
+    // 兩句之間、播廣告時字幕框直接藏起來，不會有 pointerleave
+    test.each([
+      [
+        "這一句播完、下一句還沒開始",
+        ({ videoEl, manager }) => {
+          videoEl.currentTime = 5;
+          manager.onTimeUpdate();
+        },
+        ({ videoEl, manager }) => {
+          videoEl.currentTime = 0;
+          manager.onTimeUpdate();
+        },
+      ],
+      [
+        "開始播廣告",
+        ({ manager }) => manager.setIsAdPlaying(true),
+        ({ manager }) => manager.setIsAdPlaying(false),
+      ],
+    ])("字幕框藏起來（%s）：當作已經移開", async (_, hide, show) => {
+      const context = startUnderVisibleControls();
+      const { manager, movePointer, toggleControls } = context;
+      movePointer("pointerenter");
+      await toggleControls(false);
+
+      hide(context);
+      expect(getCaptionBottom()).toBe(RESTING);
+
+      // 之後控制列出現、收起都照常
+      show(context);
+      await toggleControls(true);
+      expect(getCaptionBottom()).toBe(RAISED);
+      await toggleControls(false);
+      expect(getCaptionBottom()).toBe(RESTING);
+      manager.destroy();
+    });
+
+    test("播放器大小改變時照常重算", async () => {
+      let resize;
+      global.ResizeObserver = class {
+        constructor(callback) {
+          resize = callback;
+        }
+        observe() {}
+        disconnect() {}
+      };
+      const { videoEl, manager, movePointer, toggleControls } =
+        startUnderVisibleControls();
+      movePointer("pointerenter");
+      await toggleControls(false);
+
+      Object.defineProperty(
+        videoEl.closest(".html5-video-player"),
+        "clientHeight",
+        { value: 800, configurable: true }
+      );
+      resize([]);
+      delete global.ResizeObserver;
+
+      expect(getCaptionBottom()).toBe(40);
+      manager.destroy();
+    });
+
+    describe("正在拖字幕", () => {
+      const mouse = (target, type, clientY) =>
+        target.dispatchEvent(new MouseEvent(type, { button: 0, clientY }));
+
+      function startDragging() {
+        const context = startUnderVisibleControls();
+        const paper = document.querySelector(".kiss-caption-paper");
+        const container = document.querySelector(".kiss-caption-container");
+        Object.defineProperty(container, "clientHeight", { value: 400 });
+        container.getBoundingClientRect = () => ({ bottom: 400 });
+        paper.getBoundingClientRect = () => ({
+          bottom: 400 - getCaptionBottom(),
+        });
+        mouse(context.captionWindow, "mousedown", 500);
+        return context;
+      }
+
+      test("控制列收起來也不會從手上掉走，放開的地方就是字幕的位置", async () => {
+        const { manager, toggleControls } = startDragging();
+        mouse(document, "mousemove", 460);
+        expect(getCaptionBottom()).toBe(100);
+
+        await toggleControls(false);
+        expect(getCaptionBottom()).toBe(100);
+
+        mouse(document, "mouseup", 460);
+        expect(getCaptionBottom()).toBe(100);
+        manager.destroy();
+      });
+
+      test("按著沒有拖、控制列收起來：放開才往下放", async () => {
+        const { manager, toggleControls } = startDragging();
+        await toggleControls(false);
+        expect(getCaptionBottom()).toBe(RAISED);
+
+        mouse(document, "mouseup", 500);
+
+        expect(getCaptionBottom()).toBe(RESTING);
+        manager.destroy();
+      });
+    });
+
+    test("在字幕上按一下就移開：放下去的字幕不會又被放回上面", async () => {
+      jest.useFakeTimers();
+      const { manager, captionWindow, movePointer, toggleControls } =
+        startUnderVisibleControls();
+      movePointer("pointerenter");
+      captionWindow.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
+      document.dispatchEvent(new MouseEvent("mouseup", {}));
+      await toggleControls(false);
+      movePointer("pointerleave");
+
+      jest.advanceTimersByTime(1000);
+      jest.useRealTimers();
+
+      expect(getCaptionBottom()).toBe(RESTING);
+      manager.destroy();
+    });
+
+    test("字幕拿掉之後，拖到一半才放開滑鼠也不會出錯", async () => {
+      const { manager, captionWindow, movePointer } =
+        startUnderVisibleControls();
+      movePointer("pointerenter");
+      captionWindow.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
+
+      manager.destroy();
+
+      expect(() =>
+        document.dispatchEvent(new MouseEvent("mouseup", {}))
+      ).not.toThrow();
+      expect(document.querySelector(".kiss-caption-window")).toBeNull();
+    });
+  });
+
   // 字幕框的位置記成「離播放器底部的距離佔播放器高度的比例」：換影片、全螢幕、劇院模式都留在同樣的相對位置
   describe("remembered caption position", () => {
     let resizeObservers;
@@ -1066,6 +1859,229 @@ describe("BilingualSubtitleManager", () => {
       resizePlayer(videoEl, 800);
       expect(getCaptionBottom()).toBe(200);
       manager.destroy();
+    });
+
+    // 播放器選單的「字幕大小」：倍率套在字幕框上，設定頁自訂的樣式不動
+    describe("字幕大小", () => {
+      const captionWindow = () =>
+        document.querySelector(".kiss-caption-window");
+
+      test.each([
+        ["沒調過", undefined],
+        ["存的是 100%", 1],
+        ["存的值不認得", 1.2],
+        ["存的不是數字", "1.5"],
+      ])("%s：不加任何樣式，和以前一模一樣", (_, captionZoom) => {
+        const { manager } = createManager({
+          captionZoom,
+          windowStyle: "color: white;",
+        });
+
+        manager.start();
+
+        expect(captionWindow().style.zoom).toBeFalsy();
+        expect(captionWindow().style.color).toBe("white");
+        manager.destroy();
+      });
+
+      test("一開始就用存下來的大小", () => {
+        const { manager } = createManager({ captionZoom: 1.5 });
+
+        manager.start();
+
+        expect(captionWindow().style.zoom).toBe("1.5");
+        manager.destroy();
+      });
+
+      test("改了馬上變，調回 100% 就拿掉", () => {
+        const { manager } = createManager();
+        manager.start();
+
+        manager.setCaptionZoom(1.3);
+        expect(captionWindow().style.zoom).toBe("1.3");
+
+        manager.setCaptionZoom(1);
+        expect(captionWindow().style.zoom).toBe("");
+        manager.destroy();
+      });
+
+      // 直接換掉的話，寫了 1.5 倍的人按「＋」（115%）字幕反而變小
+      test("使用者在設定頁自己寫了 zoom：以它為準再放大，調回 100% 時和原本一樣", () => {
+        const { manager } = createManager({ captionZoom: 1 });
+        // jsdom 不認得 cssText 裡的 zoom：直接放上去代替
+        const setCssText = Object.getOwnPropertyDescriptor(
+          CSSStyleDeclaration.prototype,
+          "cssText"
+        ).set;
+        const spy = jest
+          .spyOn(CSSStyleDeclaration.prototype, "cssText", "set")
+          .mockImplementation(function setWithZoom(text) {
+            setCssText.call(this, text);
+            this.zoom = "1.1";
+          });
+        manager.start();
+        spy.mockRestore();
+        expect(captionWindow().style.zoom).toBe("1.1");
+
+        manager.setCaptionZoom(1.5);
+        expect(captionWindow().style.zoom).toBe("1.65");
+        manager.setCaptionZoom(1);
+        expect(captionWindow().style.zoom).toBe("1.1");
+        manager.destroy();
+      });
+
+      test("字幕還沒畫出來就改大小：畫出來時就是那個大小", () => {
+        const { manager } = createManager();
+
+        manager.setCaptionZoom(1.75);
+        manager.start();
+
+        expect(captionWindow().style.zoom).toBe("1.75");
+        manager.destroy();
+      });
+
+      describe("變高之後", () => {
+        let offsetHeight;
+        let lineHeight;
+
+        // 字幕框的高度跟著倍率變；lineHeight 是這一句在 100% 時的高度
+        beforeEach(() => {
+          lineHeight = 60;
+          offsetHeight = Object.getOwnPropertyDescriptor(
+            HTMLElement.prototype,
+            "offsetHeight"
+          );
+          Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+            configurable: true,
+            get() {
+              if (
+                !this.classList.contains("kiss-caption-paper") ||
+                this.style.display === "none"
+              ) {
+                return 0;
+              }
+              return lineHeight * Number(captionWindow().style.zoom || 1);
+            },
+          });
+        });
+
+        afterEach(() => {
+          Object.defineProperty(
+            HTMLElement.prototype,
+            "offsetHeight",
+            offsetHeight
+          );
+        });
+
+        test("放在上面的字幕不會超出播放器，調小又回到原本的地方", () => {
+          const { manager } = createManager({ captionBottomRatio: 0.8 });
+          manager.start();
+          expect(getCaptionBottom()).toBe(320);
+
+          manager.setCaptionZoom(2);
+          expect(getCaptionBottom()).toBe(400 - 120);
+
+          manager.setCaptionZoom(1);
+          expect(getCaptionBottom()).toBe(320);
+          manager.destroy();
+        });
+
+        test("下一句比較長、折成好幾行時也不會超出，換回短句又回到原本的地方", () => {
+          const videoEl = createVideoElement({ playerHeight: 400 });
+          const manager = new BilingualSubtitleManager({
+            videoEl,
+            formattedSubtitles: [
+              { start: 0, end: 1000, text: "short", translation: "短" },
+              { start: 1000, end: 2000, text: "long", translation: "長" },
+            ],
+            setting: { ...setting, captionBottomRatio: 0.8 },
+          });
+          manager.start();
+          expect(getCaptionBottom()).toBe(320);
+
+          lineHeight = 200;
+          videoEl.currentTime = 1.5;
+          manager.onTimeUpdate();
+          expect(getCaptionBottom()).toBe(200);
+
+          lineHeight = 60;
+          videoEl.currentTime = 0.5;
+          manager.onTimeUpdate();
+          expect(getCaptionBottom()).toBe(320);
+          manager.destroy();
+        });
+
+        test("為了讓開控制列往上移時，也不會從上面跑出去", () => {
+          const { videoEl, manager } = createManager({ captionZoom: 2 });
+          lineHeight = 190;
+          setControlBarVisible(videoEl, true);
+
+          manager.start();
+
+          // 20 加上控制列 40 是 60，但字幕框高 380，最多只能到 20
+          expect(getCaptionBottom()).toBe(20);
+          manager.destroy();
+        });
+
+        test("換句子時，滑鼠還停在上面的字幕留在原地", async () => {
+          const videoEl = createVideoElement({ playerHeight: 400 });
+          setControlBarVisible(videoEl, true);
+          const manager = new BilingualSubtitleManager({
+            videoEl,
+            formattedSubtitles: [
+              { start: 0, end: 1000, text: "one", translation: "一" },
+              { start: 1000, end: 2000, text: "two", translation: "二" },
+            ],
+            setting,
+          });
+          manager.start();
+          moveMouse(captionWindow(), "pointerenter");
+          setControlBarVisible(videoEl, false);
+          await waitForMutationObserver();
+          expect(getCaptionBottom()).toBe(60);
+
+          videoEl.currentTime = 1.5;
+          manager.onTimeUpdate();
+
+          expect(getCaptionLines()).toEqual(["two", "二"]);
+          expect(getCaptionBottom()).toBe(60);
+          manager.destroy();
+        });
+
+        test("正在拖的時候換句子，字幕不會從手上跳走", () => {
+          const videoEl = createVideoElement({ playerHeight: 400 });
+          const manager = new BilingualSubtitleManager({
+            videoEl,
+            formattedSubtitles: [
+              { start: 0, end: 1000, text: "one", translation: "一" },
+              { start: 1000, end: 2000, text: "two", translation: "二" },
+            ],
+            setting,
+          });
+          manager.start();
+          const container = document.querySelector(".kiss-caption-container");
+          const paper = document.querySelector(".kiss-caption-paper");
+          Object.defineProperty(container, "clientHeight", { value: 400 });
+          container.getBoundingClientRect = () => ({ bottom: 400 });
+          paper.getBoundingClientRect = () => ({
+            bottom: 400 - getCaptionBottom(),
+          });
+          captionWindow().dispatchEvent(
+            new MouseEvent("mousedown", { button: 0, clientY: 500 })
+          );
+          document.dispatchEvent(new MouseEvent("mousemove", { clientY: 420 }));
+          expect(getCaptionBottom()).toBe(100);
+
+          videoEl.currentTime = 1.5;
+          manager.onTimeUpdate();
+          expect(getCaptionLines()).toEqual(["two", "二"]);
+          expect(getCaptionBottom()).toBe(100);
+
+          document.dispatchEvent(new MouseEvent("mouseup", {}));
+          expect(getCaptionBottom()).toBe(100);
+          manager.destroy();
+        });
+      });
     });
 
     test("stops watching the player size when destroyed", () => {
@@ -1558,6 +2574,14 @@ describe("BilingualSubtitleManager", () => {
       [
         "used-up quota (429 insufficient_quota)",
         () => httpError(429, { error: { code: "insufficient_quota" } }),
+      ],
+      [
+        "an account that is not active yet (429 billing_not_active)",
+        () => httpError(429, { error: { code: "billing_not_active" } }),
+      ],
+      [
+        "a reached spending limit (400 billing_hard_limit_reached)",
+        () => httpError(400, { error: { code: "billing_hard_limit_reached" } }),
       ],
       ["a missing key", missingKeyError],
     ])(
@@ -2221,6 +3245,25 @@ describe("BilingualSubtitleManager", () => {
       expect(getCaptionLines()).toEqual(["line 300", "譯:line 300"]);
       manager.destroy();
     });
+
+    // 影片停著時按「上一句／下一句」，常常顯示的是前一句：一句的開頭也正好是上一句的結尾，
+    // 秒換算成毫秒還可能少一點點（1.005 秒算出來是 1004.9999999999999）
+    test.each([[2], [1.005]])(
+      "跳到一句的開頭（%s 秒），畫面上是那一句，不是上一句",
+      (seconds) => {
+        const boundary = Math.round(seconds * 1000);
+        const { videoEl, manager } = createManager([
+          { ...lineAt(0), end: boundary },
+          { ...lineAt(0), start: boundary, end: boundary + 2000, text: "next" },
+        ]);
+        manager.start();
+
+        jumpTo(manager, videoEl, seconds);
+
+        expect(getCaptionLines()[0]).toBe("next");
+        manager.destroy();
+      }
+    );
 
     test("playback ticks and newly arrived lines do not send anything while waiting", async () => {
       const shared = [lineAt(0), lineAt(300)];

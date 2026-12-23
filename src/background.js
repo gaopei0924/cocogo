@@ -80,7 +80,7 @@ import {
 import { markApiKeyNoticePending } from "./views/Options/apiKeyOnboarding";
 import { relayToFrames } from "./libs/frameRelay";
 import { pickFrameInheritPatch } from "./libs/ruleSecurity";
-import { OPTIONS_API_PATH, buildApiSettingPath } from "./libs/optionsLink";
+import { buildOptionsPath } from "./libs/optionsLink";
 import { getDomainOptions } from "./libs/url";
 import { createYouTubeCaptionHookSync } from "./subtitle/youtubeCaptionHook";
 
@@ -920,11 +920,11 @@ const queryTopFrameStateForSender = async (sender) => {
 };
 
 /**
- * 網頁面板的「儲存本站規則」與「一律翻譯這個網站」：代內容腳本把修改存成個人規則並同步。
+ * 網頁面板的「記住本站設定」與「一律翻譯這個網站」：代內容腳本把修改存成個人規則並同步。
  *
  * 🔒 面板掛在網頁裡，訊息內容不能全信：
  * - 頁面網址用瀏覽器給的 sender.tab.url，不收訊息裡帶的網址；沿用的基準也由 saveRule 自己從儲存算。
- * - 網域必須是這個網址在面板「網域」選單裡本來就有的選項，網頁不能藉面板把規則存到別的網站或 *。
+ * - 網域必須是這個網址在面板「套用到哪個網站」裡本來就有的選項，網頁不能藉面板把規則存到別的網站或 *。
  * - 欄位只收面板改得到的那幾個（saveRule 裡的 pickSiteRuleValues），選擇器、樣式、腳本都存不進來。
  * @param {{pattern?: string, values?: Object, inPlace?: boolean}} [args]
  * @param {Object} [sender] runtime.onMessage 的 sender
@@ -946,20 +946,15 @@ const saveRuleForSender = async ({ pattern, values, inPlace } = {}, sender) => {
 };
 
 // 后台消息指令与对应处理器映射表
-// 設定頁可以直接打開的分頁（hash 路由）。🔒 只接受這份清單裡的路徑：
-// 網頁內的 Cocogo 面板也會送這個訊息，不能讓它開任意網址
-const OPTIONS_PAGE_PATHS = Object.freeze([OPTIONS_API_PATH]);
-
 /**
- * 打開設定頁；指定了清單裡的分頁（例如 API 設定）就直接開那一頁。
- * API 設定可以再指定先選哪個服務（apiSlug，格式不合就忽略，見 libs/optionsLink）。
- * @param {{path?: string, apiSlug?: string}} [args]
+ * 打開設定頁；指定了可以直接打開的分頁（例如 API 設定）就直接開那一頁。
+ * 🔒 網頁內的 Cocogo 面板、網頁上的錯誤說明也會送這個訊息，不能讓它開任意網址：
+ * 只接受固定的幾個分頁，服務代號與欄位代號格式不合就忽略（見 libs/optionsLink 的 buildOptionsPath）。
+ * @param {{path?: string, apiSlug?: string, focus?: string}} [args]
  */
 function openOptionsPage(args) {
-  const path = args?.path;
-  if (OPTIONS_PAGE_PATHS.includes(path)) {
-    const hash =
-      path === OPTIONS_API_PATH ? buildApiSettingPath(args?.apiSlug) : path;
+  const hash = buildOptionsPath(args?.path, args);
+  if (hash) {
     return browser.tabs.create({
       url: browser.runtime.getURL(`options.html#${hash}`),
     });

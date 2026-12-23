@@ -35,6 +35,7 @@ import {
 } from "./utils";
 import { escapeHTML } from "./html";
 import { apiTranslate } from "../apis";
+import { getKeyFallbackInfo } from "../apis/keyFallback";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "../apis/textFormat";
 import { isKeyFallbackActive } from "../config/setting";
 import { createMissingServiceError } from "./missingService";
@@ -49,20 +50,38 @@ import { tryDetectLang } from "./detect";
 import { trustedTypesHelper } from "./trustedTypes";
 import { setElementHtml } from "./xmlDocument";
 import { createHostRelayout } from "./hostRelayout";
-import { isReaderSite } from "./readerPage";
-import { pickReadAhead } from "./readAhead";
+import { createReaderPlace, STAND_IN_CLASS } from "./readerPlace";
+import {
+  createPassingCheck,
+  getReaderPageBounds,
+  getReaderVisibleArea,
+  isReaderSite,
+  watchPageShown,
+} from "./readerPage";
+import { findContinued, pickReadAhead } from "./readAhead";
 import { injectJs, INJECTOR } from "../injectors";
 import { injectInternalCss } from "./injector";
 import { isExt } from "./client";
 import { sendBgMsg } from "./msg";
 import { getDocInfo } from "./docInfo";
-import { DEFAULT_UI_LANG } from "./uiLanguage";
+import { DEFAULT_UI_LANG, toDocumentLang } from "./uiLanguage";
 import {
   collectConfiguredKeys,
   formatErrorLogText,
+  formatPageErrorReason,
   formatPageErrorText,
   isTransientTranslateError,
 } from "./pageErrorText";
+import {
+  FAILED_REASON_CLASS,
+  getReasonRoom,
+  insertFailedReason,
+  isSpotCovered,
+  keepPointerEventsInside,
+} from "./failedReason";
+import { canRetryServiceError, needsApiSetting } from "./serviceRetry";
+import { openOptions } from "./openOptions";
+import { OPTIONS_API_PATH } from "./optionsLink";
 import {
   isContextInvalidatedError,
   isExtContextLost,
@@ -212,6 +231,7 @@ export class Translator {
     retry: `${DOM_PREFIX}-retry`,
     backup: `${DOM_PREFIX}-backup`,
     hoverBubble: `${DOM_PREFIX}-hover-bubble`,
+    reason: FAILED_REASON_CLASS,
   };
 
   // 内置过滤与跳过翻译的正则表达式规则（URL、邮箱、路径、数字、日期、模板等）
@@ -363,7 +383,7 @@ export class Translator {
   }
 
   // 内置忽略元素
-  static KISS_IGNORE_SELECTOR = `.${Translator.KISS_CLASS.warpper}, .${Translator.KISS_CLASS.hoverBubble}, .kiss-caption-container, .kiss-subtitle-controls, #kiss-youtube-subtitle-list-container,
+  static KISS_IGNORE_SELECTOR = `.${Translator.KISS_CLASS.warpper}, .${STAND_IN_CLASS}, .${Translator.KISS_CLASS.hoverBubble}, .kiss-caption-container, .kiss-subtitle-controls, #kiss-youtube-subtitle-list-container,
   #${APP_CONSTS.fabID}, .${APP_CONSTS.fabID}_warpper,
   #${APP_CONSTS.boxID}, .${APP_CONSTS.boxID}_warpper,
   #${APP_CONSTS.popupID}, .${APP_CONSTS.popupID}_warpper`;
@@ -467,6 +487,9 @@ export class Translator {
   // 使用者按懸停快捷鍵指定要翻的段落（force）：「重新翻譯畫面上的段落」整段重翻時要照樣帶著，
   // 否則語言偵測又把它判成譯文語言、跳過，按了按鈕譯文反而不見（見 retranslateVisible）
   #forcedHosts = new WeakSet();
+  // 閱讀器裡從前面的頁延續到眼前這一頁的段落：譯文要自成一塊（見 #separate）
+  #continuedHosts = new WeakSet();
+  #ownBlocks = new WeakSet(); // 自成一塊的譯文容器
   #rootNodes = new Set(); // 已监控的根节点
   #skipMoNodes = new WeakSet(); // 忽略变化的节点
   #plainTextPreprocessingNodes = new WeakSet(); // 正在流式预处理的纯文本 pre
@@ -489,6 +512,7 @@ export class Translator {
   #dmm; // DebounceMouseMover
   // Kobo 等閱讀器的章節 iframe：譯文讓頁數對不上時請閱讀器重排（見 libs/hostRelayout.js），其他頁面是 null
   #hostRelayout = null;
+  #stopPageWatch = null; // 閱讀器的章節：不再看翻到了哪一頁（見 #syncPage）
 
   // 翻譯失敗、只剩重試圖示的各組（譯文容器 → 重送這一組要用的資料）。
   // 失敗的容器刻意不放進 #translationNodes（那裡只放完成的譯文，見 #hasPendingTranslation），
@@ -497,6 +521,9 @@ export class Translator {
   #failedGroups = new Map();
   // 看各個重試圖示有沒有進到畫面上（不加 rootMargin，要的是真的看得到），見 #createFailedObserver
   #failedIo = this.#createFailedObserver();
+  #closeErrorPanel = null; // 關掉現在開著的錯誤浮層（同一時間只開一個）
+  // 寫在畫面上第一個失敗段落旁邊的一句原因 { wrapper, node, room, inView, cut }；沒有時是 null（見 #updateFailedReason）
+  #failedReason = null;
   #recoveryWatching = false; // 有失敗的組時才聽「網路恢復」與「回到分頁」
   #recoveryTimer = null; // 收到上面的事件後，稍等一下才補翻的計時器
   #boundRecoveryHandler = (event) => this.#handleRecoveryEvent(event);
@@ -511,11 +538,29 @@ export class Translator {
   // 進行中的視口錨點保護（見 #withViewportAnchor），巢狀呼叫共用這一份
   #viewportAnchorScope = null;
 
+  // 這個點上屬於網頁的元素：跳過 Cocogo 自己的面板、懸浮球、翻譯框，拿底下的那一個；沒有就是 null。
+  // 窄視窗裡面板會蓋住畫面正中央，它的 host 又排在網頁最底下，整頁多了多少譯文它就往下移多少：
+  // 拿它當基準的話，按「翻譯」「隱藏原文」時頁面會自己跳走，正在讀的那幾段就不見了
+  #pageElementFromPoint(x, y) {
+    const isOwn = (el) => Object.values(APP_CONSTS).includes(el?.id);
+    const element = document.elementFromPoint(x, y);
+    if (!isOwn(element)) return element;
+    return document.elementsFromPoint?.(x, y).find((el) => !isOwn(el)) ?? null;
+  }
+
   // 获取当前视口中的稳定锚点，用于 DOM 高度/结构发生改变（如插入译文）后保持滚动条位置，防止页面视觉闪烁或滚动位置发生偏移
   #captureViewportAnchor() {
-    // 閱讀器的章節 iframe 不能捲動（scrolling="no"），還原時也補償不了，不必花力氣量版面
-    if (this.#hostRelayout) return null;
+    // 閱讀器的章節 iframe 不能捲動（scrolling="no"），還原時也補償不了，不必花力氣量版面；
+    // 讀到哪裡由版面監看記著
+    if (this.#hostRelayout) {
+      this.#hostRelayout.beforeChange();
+      return null;
+    }
     if (!document.elementFromPoint || !window.scrollBy) return null;
+    // 還停在網頁最上面（剛打開就翻譯）：讀者看的是標題和開頭幾段。照畫面中間的段落捲回去的話，
+    // 前面的譯文有多高就會往下捲多少，標題反而被推出畫面。瀏覽器自己的捲動錨定在最上面時也不補償
+    const scroller = document.scrollingElement || document.documentElement;
+    if (scroller && scroller.scrollTop < 1) return null;
 
     // 测试视口中部的三个不同纵坐标点（50%, 33%, 66%），确保抓取到一个有效的可视 DOM 节点
     const points = [0.5, 0.33, 0.66];
@@ -525,7 +570,7 @@ export class Translator {
         0,
         Math.min(window.innerHeight - 1, Math.floor(window.innerHeight * ratio))
       );
-      const element = document.elementFromPoint(x, y);
+      const element = this.#pageElementFromPoint(x, y);
       const anchor = this.#normalizeViewportAnchor(element);
       if (!anchor?.isConnected) continue;
 
@@ -604,9 +649,11 @@ export class Translator {
 
     const currentTop = anchor.element.getBoundingClientRect().top;
     const offset = currentTop - anchor.top;
-    // 如果位移差超过 0.5 像素，则平滑滚动以补偿该差值
+    // 如果位移差超过 0.5 像素，则滚动以补偿该差值。
+    // 一定要馬上到位：網頁設了 scroll-behavior: smooth 時，scrollBy(0, y) 會播動畫，
+    // 讀者正在捲的那一下（空白鍵、滾輪）會被它打斷，幾乎捲不動
     if (Math.abs(offset) > 0.5) {
-      window.scrollBy(0, offset);
+      window.scrollBy({ top: offset, behavior: "instant" });
     }
   }
 
@@ -1190,13 +1237,32 @@ export class Translator {
     this.#boundMouseMoveHandler = this.#handleMouseMove.bind(this);
     this.#boundKeyDownHandler = this.#handleKeyDown.bind(this);
 
+    const relayout = createHostRelayout({
+      // 還在載入中的譯文（aria-busy）先不量，等這一頁的譯文都回來再請閱讀器重排
+      busySelector: `${this.#translationTagName} [aria-busy="true"]`,
+      createPlace: () =>
+        createReaderPlace({
+          wrapperSelector: `.${Translator.KISS_CLASS.warpper}`,
+        }),
+    });
+    this.#hostRelayout = relayout;
+    if (relayout) {
+      this.#stopPageWatch = watchPageShown(
+        () => {
+          // 先照閱讀器的規則記下讀到哪裡，再動這一頁的內容
+          relayout.pageStopped(true);
+          this.#syncPage();
+        },
+        window,
+        {
+          onMove: relayout.pageMoving,
+          onAway: () => relayout.pageStopped(false),
+        }
+      );
+    }
     this.#io = this.#createIntersectionObserver();
     this.#mo = this.#createMutationObserver();
     this.#dmm = this.#createDebounceMouseMover();
-    // 還在載入中的譯文（aria-busy）先不量，等這一頁的譯文都回來再請閱讀器重排
-    this.#hostRelayout = createHostRelayout({
-      busySelector: `${this.#translationTagName} [aria-busy="true"]`,
-    });
 
     this.#windowMessageHandler = this.#handleWindowMessage.bind(this);
     this.#debouncedFindShadowRoot = debounce(
@@ -1419,57 +1485,158 @@ export class Translator {
     // 第一批進入畫面的段落馬上處理（同一輪回呼的段落一起），
     // 接著連續捲進來的段落再照 transInterval 合併
     const pending = new Set();
-    // 這一批各段落在畫面上、下方還是上方（見 #viewportBand）
-    const bands = new Map();
+    const isPassing = createPassingCheck();
     const flush = debounceLeading(() => {
+      // 在閱讀器裡跳到同一章的別的地方：正在滑過中間的好幾頁，等停好再看眼前是哪些段落。
+      // 現在就處理的話，沒有人看的也送了，載入中的符號還會先把要去的那一頁往後推
+      if (this.#hostRelayout && isPassing()) {
+        flush();
+        return;
+      }
+      const nodes = this.#takeOnScreen(pending);
       // 同一批段落的變動（切換僅顯示譯文、調整譯文位置、放上載入中的容器）只量一次版面
       this.#withViewportAnchor(
         () => {
-          const nodes = [...pending];
-          // 一般網頁的 rootMargin 會把畫面上下一大段也算進來，照文件順序處理時，
-          // 畫面上方看不到的段落會排在前面、先佔滿第一批請求。改成先處理畫面上的，
-          // 再處理下方（接下來會讀到）的，最後才是上方的；送出的段落不變，只是先後不同。
-          // 每一區裡面維持原本的文件順序，不照遠近上下交錯：同一批請求是一起交給 AI 的，
-          // 連續的段落才有前後文可以參考。
-          // 閱讀器的章節 iframe 維持文件順序：那裡只有目前這一頁會被回報，後面的由 #translateAhead 接手
-          if (!this.#hostRelayout) {
-            nodes.sort((a, b) => bands.get(a) - bands.get(b));
-          }
-          nodes.forEach((node) => this.#performSyncNode(node));
+          this.#syncNodes(nodes);
+          // 一段都沒挑到時也要呼叫：跨頁的長段落一直在畫面上，它後面的段落還是要先翻好
           this.#translateAhead();
         },
         { batch: true }
       );
-      pending.clear();
-      bands.clear();
     }, transInterval);
 
     return new IntersectionObserver(
       (entries) => {
+        let hasLeft = false;
         entries.forEach((entry) => {
           if (entry.isIntersecting) {
             this.#viewNodes.add(entry.target);
             pending.add(entry.target);
-            bands.set(entry.target, this.#viewportBand(entry));
             flush();
           } else {
             this.#viewNodes.delete(entry.target);
+            hasLeft = true;
           }
         });
+        // 閱讀器裡翻到（或直接打開）整頁都是同一段中間的那一頁時，沒有段落進來，
+        // 觀察者只會說剛才那些不在畫面上了；這時也要看一次眼前是哪一段（見 #findContinuedNode）
+        if (hasLeft && this.#hostRelayout && this.#enabled) flush();
       },
       { threshold: 0.01, rootMargin: `${rootMargin}px 0px ${rootMargin}px 0px` }
     );
   }
 
+  // 觀察者回報過的段落（pending）裡，挑出現在要處理的，照先後排好；挑走的從 pending 拿掉。
+  // 快速捲到底、在閱讀器裡連翻好幾頁時，經過的段落都會被回報，輪到處理時大多早就離開觀察範圍了。
+  // 沒有人在看的不處理：送了一樣要付費，還要排在讀者停下來的地方前面。
+  // 略過的段落沒有留下「處理過」的記號，捲回來時觀察者會再回報，那時才翻
+  #takeOnScreen(pending) {
+    const nodes = [...pending].filter((node) => this.#viewNodes.has(node));
+    pending.clear();
+
+    if (this.#hostRelayout) {
+      // 閱讀器的章節 iframe 維持文件順序：只有目前這一頁會被回報，後面的由 #translateAhead 接手。
+      // 從前面的頁延續到這一頁的那一段不會被回報，要另外找
+      const continued = this.#takeContinued();
+      return continued ? [continued, ...nodes] : nodes;
+    }
+
+    // 沒開翻譯時先後沒有差別，不必為了排順序量版面（大多數網頁都沒開）
+    if (!this.#enabled) return nodes;
+    // 一般網頁的 rootMargin 會把畫面上下一大段也算進來，照文件順序處理時，
+    // 畫面上方看不到的段落會排在前面、先佔滿第一批請求。改成先處理畫面上的，
+    // 再處理下方（接下來會讀到）的，最後才是上方的；範圍裡的段落都會送，只是先後不同。
+    // 每一區裡面維持原本的文件順序，不照遠近上下交錯：同一批請求是一起交給 AI 的，
+    // 連續的段落才有前後文可以參考
+    const bands = new Map(
+      nodes.map((node) => [node, this.#viewportBand(node)])
+    );
+    return nodes.sort((a, b) => bands.get(a) - bands.get(b));
+  }
+
+  // 閱讀器裡從前面的頁延續到這一頁的段落：觀察者說它不在畫面上，讀者卻看得到（見 libs/readAhead.js）。
+  // 可能只佔最上面幾行，也可能整頁都是它。譯文放進來之後版面會動，所以要用的時候才找，不記下來
+  #findContinuedNode() {
+    if (!this.#hostRelayout) return null;
+    return findContinued({
+      first: this.#firstViewNode(),
+      area: getReaderVisibleArea(),
+      root: document,
+      isUnit: (el) => this.#observedNodes.has(el),
+      skip: (el) => el.localName === this.#translationTagName,
+      pageAt: (x) => getReaderPageBounds(x),
+    });
+  }
+
+  // 延續過來的那一段。要翻譯的先記下來，它的譯文自成一塊（見 #separate）
+  #takeContinued() {
+    const node = this.#findContinuedNode();
+    if (node && !this.#isUpToDate(node)) this.#continuedHosts.add(node);
+    return node;
+  }
+
+  // 把這幾段改成和現在的規則一樣。先一次看好哪幾段的開頭在前面的頁：邊改邊看的話，
+  // 每改一段瀏覽器就要重新排版一次
+  #syncNodes(nodes) {
+    const area = this.#hostRelayout && getReaderVisibleArea();
+    const isContinuing = nodes.map((node) => this.#startsBefore(node, area));
+    nodes.forEach((node, i) =>
+      this.#performSyncNode(node, { isContinuing: isContinuing[i] })
+    );
+  }
+
+  // 翻過了，服務和語言也和現在一樣：不用重翻，最多只差顯示方式
+  #isUpToDate(node) {
+    const appliedRule = this.#processedNodes.get(node);
+    return Boolean(appliedRule && !this.#needsRetranslate(appliedRule));
+  }
+
+  // 開頭在眼前這一頁（area）的前面
+  #startsBefore(node, area) {
+    const start = area && node.getClientRects()[0];
+    return Boolean(start && start.right <= area.left);
+  }
+
+  // 眼前這一頁（area）看得到這一段的原文
+  #showsOriginal(node, area) {
+    return Array.from(this.#findTranslationWrappers(node)).some((wrapper) => {
+      const { nodes, isHide } = this.#translationNodes.get(wrapper) || {};
+      if (!nodes?.length || isHide) return false;
+      const range = document.createRange();
+      range.setStartBefore(nodes[0]);
+      range.setEndAfter(nodes[nodes.length - 1]);
+      return Array.from(range.getClientRects()).some(
+        ({ left, right }) => right > area.left && left < area.right
+      );
+    });
+  }
+
+  // 翻到的那一頁可能沒有任何段落是從那裡開始的（整頁都是同一段的中間，或只剩一段的結尾）。
+  // 剛離開的那一頁也沒有的話（在另一章、整頁都是插圖），#io 什麼都不會說；雙頁並排、翻頁的動畫
+  // 還在跑時也可能沒找到。所以每次翻頁停好都再看一次眼前的這一段（見 watchPageShown）。
+  // 翻好的也再看一次顯示方式：往回翻、還在滑的時候就回報的段落，那時開頭還在前面的頁，先沒有改
+  // （見 #syncDisplayOnly），之後一直看得到，不會再回報。
+  // 其他還沒翻的照 #io 回報的處理；翻過的（包含失敗的）不會因為這樣重送
+  #syncPage() {
+    if (!this.#enabled) return;
+    const continued = this.#takeContinued();
+    const nodes = [...this.#viewNodes].filter(
+      (node) => node.isConnected && this.#isUpToDate(node)
+    );
+    if (continued) nodes.unshift(continued);
+    this.#withViewportAnchor(() => this.#syncNodes(nodes), { batch: true });
+  }
+
   // 段落在真正的畫面的哪一區：就在畫面上是 0，在下方（rootMargin 多看的那一段）是 1，在上方是 2，
-  // 數字小的先處理。用觀察者回報時順便帶的位置，不另外量版面；
-  // 沒帶位置時一律當成在畫面上，順序就和原本一樣
-  #viewportBand(entry) {
-    const rect = entry.boundingClientRect;
+  // 數字小的先處理。輪到處理時才量，不用觀察者回報時帶的位置：往下捲時段落都是從畫面下方進到範圍裡的，
+  // 停下來時回報的位置已經過期，早就捲到上面去的段落會排在眼前的段落前面。
+  // 這時還沒有開始改頁面，量幾段都只排一次版；量不到（全部是 0）時當成在畫面上，順序就是文件順序
+  #viewportBand(node) {
+    const { top, bottom } = node.getBoundingClientRect();
     const height = window.innerHeight;
-    if (!rect || !(height > 0)) return 0;
-    if (rect.top > height) return 1;
-    if (rect.bottom < 0) return 2;
+    if (!(height > 0)) return 0;
+    if (top > height) return 1;
+    if (bottom < 0) return 2;
     return 0;
   }
 
@@ -1579,6 +1746,8 @@ export class Translator {
   #originalTextLength(node) {
     let length = node.textContent?.length || 0;
     node.querySelectorAll?.(this.#translationTagName).forEach((el) => {
+      // 譯文裡面還有一個（見 libs/readerPlace.js 的替身）：外層已經算過了
+      if (el.parentElement?.closest(this.#translationTagName)) return;
       length -= el.textContent?.length || 0;
       length +=
         this.#getTranslationBackup(el)?.content?.textContent?.length || 0;
@@ -1967,6 +2136,11 @@ export class Translator {
   // 重新观察可视范围内全部节点
   #reIOViewNodes() {
     this.#viewNodes.forEach((n) => this.#reIO(n));
+    if (this.#viewNodes.size) return;
+    // 閱讀器裡整頁都是同一段的中間時，觀察者一段都沒有回報：改成重新觀察眼前這一段，
+    // 觀察者會再說一次它不在畫面上，就會輪到它（見 #createIntersectionObserver）
+    const continued = this.#findContinuedNode();
+    if (continued) this.#reIO(continued);
   }
 
   // 监控shadowroot
@@ -2201,8 +2375,12 @@ export class Translator {
 
   // 拿來偵測語言的文字：不含 script、style 這類非內容元素（維基百科資訊框的儲存格裡常有行內的 <style>）。
   // 這些本來就不會送去翻譯，卻會把偵測結果、連帶送出請求時指定的原文語言帶偏
+  // 失敗段落旁邊的那句原因是介面文字，也不算（懸停氣泡翻譯的段落可能還留著整頁翻譯失敗的圖示）
   #detectionText(node) {
-    return this.#textWithout(node, Translator.NON_CONTENT_SELECTOR);
+    return this.#textWithout(
+      node,
+      `${Translator.NON_CONTENT_SELECTOR}, .${Translator.KISS_CLASS.reason}`
+    );
   }
 
   // 处理一个待翻译的节点
@@ -2650,12 +2828,14 @@ export class Translator {
   // 创建带错误信息浮层的重试按钮，浮层内支持直接复制错误内容。
   // retryHint 是浮層裡「按一下圖示會重新翻譯」的說明；重試也沒用的錯誤（擴充功能已失效，
   // 錯誤文字已經請讀者重新整理分頁）不顯示。
+  // fixFirst：金鑰不對、額度用完這類不先處理好、按幾次都一樣的錯誤，說明改成先處理再按。
+  // openSettings：有給就多放一顆「打開 API 設定」，讀者按了才呼叫（見 #apiSettingOpener）。
   // exposeClose 會收到「關掉浮層」的函式：浮層掛在 body 上，圖示不是被讀者按掉而是被我們換掉時
   // （自動補翻、按別的圖示整批重試）沒有 mouseleave，要由呼叫端自己關（見 #forgetFailedGroup）
   #createRetryErrorNode(
     errorText,
     onRetry,
-    { retryHint = true, exposeClose } = {}
+    { retryHint = true, fixFirst = false, openSettings, exposeClose } = {}
   ) {
     const i18n = newI18n(this.#setting.uiLang || DEFAULT_UI_LANG);
     const copyText = i18n("copy") || "Copy";
@@ -2674,14 +2854,24 @@ export class Translator {
       ? "0 8px 24px rgba(0, 0, 0, 0.42)"
       : "0 8px 24px rgba(0, 0, 0, 0.16)";
     const errorColor = isDarkMode ? "#ff8a80" : "#d32f2f";
-    const buttonBg = isDarkMode
-      ? "rgba(8, 145, 178, 0.14)"
-      : "rgba(8, 145, 178, 0.08)";
-    const buttonHoverBg = isDarkMode
-      ? "rgba(8, 145, 178, 0.24)"
-      : "rgba(8, 145, 178, 0.16)";
-    // 按鈕文字不用品牌主色 #0891B2（白底只有 3.68:1，見 config/brand.js），深色底用淺青色
-    const buttonText = isDarkMode ? "#67E8F9" : BRAND_COLOR_STRONG;
+    // 按鈕文字不用品牌主色 #0891B2（白底只有 3.68:1，見 config/brand.js），深色底用淺青色。
+    // 主要的一顆（打開 API 設定）是實心的，和「複製」分得出輕重
+    const buttonLook = {
+      normal: {
+        color: isDarkMode ? "#67E8F9" : BRAND_COLOR_STRONG,
+        background: `rgba(8, 145, 178, ${isDarkMode ? 0.14 : 0.08})`,
+        hoverBackground: `rgba(8, 145, 178, ${isDarkMode ? 0.24 : 0.16})`,
+        border: "rgba(8, 145, 178, 0.35)",
+        hoverBorder: "rgba(8, 145, 178, 0.55)",
+      },
+      primary: {
+        color: "#ffffff",
+        background: BRAND_COLOR_STRONG,
+        hoverBackground: "#155E75",
+        border: BRAND_COLOR_STRONG,
+        hoverBorder: "#155E75",
+      },
+    };
 
     const container = document.createElement("span");
     container.style.cssText =
@@ -2734,36 +2924,70 @@ export class Translator {
     const hint = document.createElement("span");
     hint.style.cssText = "display: block; margin-top: 6px; font-size: 1em;";
 
-    const copyButton = document.createElement("button");
-    copyButton.type = "button";
-    copyButton.textContent = copyText;
-    copyButton.style.cssText = [
-      "display: flex",
-      "align-items: center",
-      "justify-content: center",
-      "width: fit-content",
-      "margin-top: 8px",
-      "padding: 3px 8px",
-      "border: 1px solid rgba(8, 145, 178, 0.35)",
-      "border-radius: 4px",
-      `background: ${buttonBg}`,
-      `color: ${buttonText}`,
-      "font-size: 12px",
-      "line-height: 1.4",
-      "font-weight: 500",
-      "cursor: pointer",
-      "transition: background 0.2s ease, border-color 0.2s ease",
-    ].join("; ");
-    copyButton.addEventListener("mouseenter", () => {
-      copyButton.style.background = buttonHoverBg;
-      copyButton.style.borderColor = "rgba(8, 145, 178, 0.55)";
-    });
-    copyButton.addEventListener("mouseleave", () => {
-      copyButton.style.background = buttonBg;
-      copyButton.style.borderColor = "rgba(8, 145, 178, 0.35)";
-    });
+    // 浮層最下面的一排按鈕；放不下時換到下一排，不會超出浮層
+    const actions = document.createElement("span");
+    actions.style.cssText =
+      "display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 1em;";
+    const addButton = (text, look) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = text;
+      // 浮層在網頁的 body 底下，網頁替 <button> 設的寬高、大寫、陰影會套進來，用得到的都寫明
+      button.style.cssText = [
+        "display: flex",
+        "align-items: center",
+        "justify-content: center",
+        "box-sizing: border-box",
+        "width: fit-content",
+        "min-width: 0",
+        "height: auto",
+        "min-height: 0",
+        "margin: 0",
+        "padding: 3px 8px",
+        `border: 1px solid ${look.border}`,
+        "border-radius: 4px",
+        `background: ${look.background}`,
+        `color: ${look.color}`,
+        "font-family: inherit",
+        "font-size: 12px",
+        "line-height: 1.4",
+        "font-weight: 500",
+        "letter-spacing: normal",
+        "text-transform: none",
+        "box-shadow: none",
+        "cursor: pointer",
+        "transition: background 0.2s ease, border-color 0.2s ease",
+      ].join("; ");
+      button.addEventListener("mouseenter", () => {
+        button.style.background = look.hoverBackground;
+        button.style.borderColor = look.hoverBorder;
+      });
+      button.addEventListener("mouseleave", () => {
+        button.style.background = look.background;
+        button.style.borderColor = look.border;
+      });
+      actions.appendChild(button);
+      return button;
+    };
+
+    if (openSettings) {
+      addButton(i18n("open_api_setting"), buttonLook.primary).addEventListener(
+        "click",
+        (e) => {
+          // 🔒 浮層在網頁的 DOM 裡：網頁反覆 click() 會一直打開設定頁，只認真實的點擊
+          if (!isTrustedEvent(e)) return;
+          e.preventDefault();
+          // 讀者會切到新分頁：先收起來，回來時移到圖示上照舊打得開。
+          // 用鍵盤按的（detail 是 0）把焦點放回圖示，才不會掉到網頁最上面
+          hidePanel();
+          if (e.detail === 0) focusIcon();
+          openSettings();
+        }
+      );
+    }
+
+    const copyButton = addButton(copyText, buttonLook.normal);
     copyButton.addEventListener("click", async (e) => {
-      e.stopPropagation();
       e.preventDefault();
 
       try {
@@ -2782,12 +3006,23 @@ export class Translator {
       }
     });
 
+    // 按鈕上的點擊、觸控不往外傳：閱讀器會把章節裡的這些事件拿去翻頁、收起工具列
+    keepPointerEventsInside(actions);
+
     let hideTimer = null;
 
     const clearHideTimer = () => {
       if (!hideTimer) return;
       clearTimeout(hideTimer);
       hideTimer = null;
+    };
+
+    // 焦點回到圖示、但不要因此又打開浮層
+    let isQuietFocus = false;
+    const focusIcon = () => {
+      isQuietFocus = true;
+      retryIcon.focus({ preventScroll: true });
+      isQuietFocus = false;
     };
 
     // 浮层挂到 body，避免被正文节点的 stacking context 或 overflow 裁剪。
@@ -2800,10 +3035,24 @@ export class Translator {
       const anchorRect = container.getBoundingClientRect();
       const viewportGap = 8;
       const panelGap = 6;
+      // 閱讀器的章節是整章那麼寬的 iframe，一次只露出一頁：左右邊界要用圖示所在的那一頁，
+      // 否則靠近頁面右邊的圖示，浮層和裡面的按鈕會伸進看不到的下一頁
+      const page = getReaderPageBounds(anchorRect.left + anchorRect.width / 2);
+      if (page) {
+        // 閱讀器有 html * { max-width: 欄寬 !important }，不寫 important 會被它蓋掉
+        panel.style.setProperty(
+          "max-width",
+          `${Math.min(420, page.width - viewportGap * 2)}px`,
+          "important"
+        );
+      }
+      const pageLeft = page ? page.left : 0;
+      const pageRight = page ? page.left + page.width : window.innerWidth;
       const panelRect = panel.getBoundingClientRect();
       const panelWidth = panelRect.width;
       const panelHeight = panelRect.height;
-      const maxLeft = window.innerWidth - panelWidth - viewportGap;
+      const minLeft = pageLeft + viewportGap;
+      const maxLeft = pageRight - panelWidth - viewportGap;
       const maxTop = window.innerHeight - panelHeight - viewportGap;
 
       let left = anchorRect.left;
@@ -2813,16 +3062,24 @@ export class Translator {
         top = anchorRect.top - panelHeight - panelGap;
       }
 
-      panel.style.left = `${Math.max(viewportGap, Math.min(left, maxLeft))}px`;
+      panel.style.left = `${Math.max(minLeft, Math.min(left, maxLeft))}px`;
       panel.style.top = `${Math.max(viewportGap, Math.min(top, maxTop))}px`;
       panel.style.visibility = "visible";
     };
 
     const showPanel = () => {
       clearHideTimer();
-      if (retryHint) {
-        // 打開時才數：還有其他段落失敗的話，說明按一個就會全部重試
-        const failedCount = this.#resendableFailedGroups().length;
+      // 同一時間只開一個：移到別的圖示時，前一個不等它自己收
+      if (this.#closeErrorPanel !== hidePanel) {
+        this.#closeErrorPanel?.();
+        this.#closeErrorPanel = hidePanel;
+      }
+      // 打開時才數：還有其他段落失敗的話，說明按一個就會全部重試。
+      // 數的時候也會清掉已經被網頁拿掉的段落（連同它們還開著的浮層），所以用不到數字時照樣數
+      const failedCount = this.#resendableFailedGroups().length;
+      if (fixFirst) {
+        hint.textContent = i18n("page_retry_hint_after_fix");
+      } else if (retryHint) {
         hint.textContent =
           failedCount > 1
             ? i18n("page_retry_hint_all").replace("{count}", failedCount)
@@ -2840,6 +3097,7 @@ export class Translator {
 
     const hidePanel = () => {
       clearHideTimer();
+      if (this.#closeErrorPanel === hidePanel) this.#closeErrorPanel = null;
       window.removeEventListener("scroll", updatePanelPosition, true);
       window.removeEventListener("resize", updatePanelPosition);
       panel.style.display = "none";
@@ -2848,6 +3106,7 @@ export class Translator {
     };
     exposeClose?.(hidePanel);
 
+    // 圖示和浮層之間有空隙：太快收掉的話，慢慢移過去要按裡面的按鈕時會按不到
     const hidePanelSoon = () => {
       clearHideTimer();
       hideTimer = setTimeout(() => {
@@ -2862,12 +3121,14 @@ export class Translator {
         }
 
         hidePanel();
-      }, 80);
+      }, 200);
     };
 
     container.addEventListener("mouseenter", showPanel);
     container.addEventListener("mouseleave", hidePanelSoon);
-    container.addEventListener("focusin", showPanel);
+    container.addEventListener("focusin", () => {
+      if (!isQuietFocus) showPanel();
+    });
     container.addEventListener("focusout", (e) => {
       if (panel.contains(e.relatedTarget)) return;
       if (container.contains(e.relatedTarget)) return;
@@ -2891,21 +3152,74 @@ export class Translator {
     });
     retryIcon.addEventListener("keydown", (e) => {
       if (!isTrustedEvent(e)) return;
+      if (panel.isConnected && e.key === "Tab" && !e.shiftKey) {
+        // 浮層掛在 body 的最後面，照瀏覽器的順序要一路按到網頁底才到得了裡面的按鈕
+        e.stopPropagation();
+        e.preventDefault();
+        actions.firstElementChild.focus();
+        return;
+      }
+      if (panel.isConnected && e.key === "Escape") {
+        e.stopPropagation();
+        e.preventDefault();
+        hidePanel();
+        return;
+      }
       if (e.key !== "Enter" && e.key !== " ") return;
       e.stopPropagation();
       e.preventDefault();
       hidePanel();
       onRetry();
     });
+    actions.addEventListener("keydown", (e) => {
+      if (!["Enter", " ", "Escape", "Tab"].includes(e.key)) return;
+      // 按鈕自己用掉的鍵不往外傳：空白鍵在閱讀器裡是翻頁，Esc 可能是離開這本書
+      e.stopPropagation();
+      if (!isTrustedEvent(e)) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        hidePanel();
+        focusIcon();
+      } else if (e.key === "Tab" && e.shiftKey) {
+        if (e.target !== actions.firstElementChild) return;
+        e.preventDefault();
+        retryIcon.focus({ preventScroll: true });
+      } else if (e.key === "Tab" && e.target === actions.lastElementChild) {
+        // 不擋瀏覽器原本的動作，只把起點換回圖示：接著走到圖示後面的下一個，不是網頁的最後面
+        hidePanel();
+        focusIcon();
+      }
+    });
+    actions.addEventListener("keyup", (e) => e.stopPropagation());
 
     panel.appendChild(message);
     if (retryHint) {
       panel.appendChild(hint);
     }
-    panel.appendChild(copyButton);
+    panel.appendChild(actions);
     container.appendChild(retryIcon);
 
     return container;
+  }
+
+  // 翻譯實際送去的服務代號：選的服務沒填金鑰、改用 Google 翻譯時是 Google 的
+  get #usedApiSlug() {
+    const apiSetting = this.#apiSetting;
+    const fallback = getKeyFallbackInfo(
+      apiSetting,
+      isKeyFallbackActive(this.#setting)
+    );
+    return (fallback || apiSetting).apiSlug;
+  }
+
+  // 錯誤要到設定頁的「API 設定」處理（金鑰、網址、模型）時，回傳打開那一頁並選好服務的函式；
+  // 其他錯誤回傳 null，不放按鈕。
+  // 章節 iframe 的 sandbox 不能開新視窗也沒關係：擴充功能是請背景頁開的（見 libs/openOptions.js）；
+  // 油猴腳本要有網頁版的設定頁才開得了
+  #apiSettingOpener(err, apiSlug) {
+    if (!needsApiSetting(err)) return null;
+    if (!isExt && !process.env.REACT_APP_OPTIONSPAGE) return null;
+    return () => openOptions({ path: OPTIONS_API_PATH, apiSlug });
   }
 
   // 翻译内联节点。
@@ -2944,6 +3258,8 @@ export class Translator {
     // 不能動到同一段落其他組的譯文，也不能動到關閉再開啟或重新掃描後新一輪的 wrapper
     let wrapper = null;
     const currentRunId = this.#runId;
+    // 這一次實際送去的服務。等回應的期間使用者可能換了服務，失敗時要說的是當時那一個
+    const apiSlug = this.#usedApiSlug;
     // 串流預覽排好的下一個畫格。放在 try 外面，失敗時 catch 才能取消，
     // 否則畫格會在重試圖示畫好之後執行，把它換回暫時譯文
     let rafId = null;
@@ -2983,7 +3299,6 @@ export class Translator {
       // 将 <br> 作为 wrapper 的子节点，以便 toggleTranslationOnly 统一管理
       if (processedString.length > newlineLength) {
         const br = document.createElement("br");
-        br.hidden = hideOrigin;
         if (transOrder === "translation-first") {
           // 译文在上：inner → br
           wrapper.appendChild(inner);
@@ -2992,12 +3307,12 @@ export class Translator {
           // 原文在上：br → inner
           wrapper.appendChild(br);
           wrapper.appendChild(inner);
+          if (this.#canOwnBlock(nodes, hostNode)) this.#ownBlocks.add(wrapper);
         }
       } else {
         const space = document.createElement("span");
         space.textContent = " ";
         space.className = Translator.KISS_CLASS.space;
-        space.hidden = hideOrigin;
         if (transOrder === "translation-first") {
           wrapper.appendChild(inner);
           wrapper.appendChild(space);
@@ -3006,6 +3321,7 @@ export class Translator {
           wrapper.appendChild(inner);
         }
       }
+      this.#separate(wrapper, hideOrigin);
 
       this.#withViewportAnchor(() => {
         // 根据 transOrder 选项决定译文显示位置
@@ -3035,6 +3351,7 @@ export class Translator {
 
       // 异步刷新临时文本缓冲区到 DOM 中
       const flushPendingText = () => {
+        this.#hostRelayout?.beforeChange();
         if (!placeholderTexts) {
           placeholderTexts = this.#getPlaceholderPreviewTexts(placeholderMap);
         }
@@ -3160,10 +3477,7 @@ export class Translator {
         setElementHtml(inner, trustedHTML);
         inner.removeAttribute("aria-busy");
 
-        const separator = wrapper.querySelector(
-          `:scope > br, :scope > span.${Translator.KISS_CLASS.space}`
-        );
-        if (separator) separator.hidden = hideNow;
+        this.#separate(wrapper, hideNow);
         this.#translationNodes.set(wrapper, {
           nodes,
           isHide: hideNow,
@@ -3232,6 +3546,12 @@ export class Translator {
       }
 
       const errorText = this.#formatPageError(err);
+      const openSettings = this.#apiSettingOpener(err, apiSlug);
+      // 逾時、連不上、5xx、一般的限流：之後可能自己好，可以自動補翻一次。
+      // AI 服務的逾時除外：服務商可能已經在產生、照樣計費，等讀者自己按重試
+      const transient = isTransientTranslateError(err, {
+        apiType: this.#apiSetting.apiType,
+      });
 
       // 失败重试按钮：只放進自己這組的 wrapper，不能蓋掉其他組已完成的譯文
       try {
@@ -3248,11 +3568,10 @@ export class Translator {
             force,
             // 重新翻譯失敗的一組：重試也不讀快取，否則拿回來的是原本想換掉的舊譯文
             refresh,
-            // 逾時、連不上、5xx、一般的限流：之後可能自己好，可以自動補翻一次。
-            // AI 服務的逾時除外：服務商可能已經在產生、照樣計費，等讀者自己按重試
-            transient: isTransientTranslateError(err, {
-              apiType: this.#apiSetting.apiType,
-            }),
+            transient,
+            // 寫在圖示旁邊的一句原因（見 #updateFailedReason）。會自動補翻的不寫
+            reason: transient ? null : this.#failedReasonText(err),
+            openSettings,
             marker: null, // 重試圖示（下面建好再填），用來看它有沒有進到畫面上
             inView: undefined, // 圖示上一次回報時在不在畫面上；還沒回報過是 undefined
             closePanel: null, // 關掉這個圖示的錯誤浮層（下面建好再填）
@@ -3267,6 +3586,8 @@ export class Translator {
             },
             {
               retryHint: !isContextInvalidatedError(err),
+              fixFirst: !canRetryServiceError(err),
+              openSettings,
               exposeClose: (close) => {
                 failedGroup.closePanel = close;
               },
@@ -3382,6 +3703,13 @@ export class Translator {
     // 圖示要被換掉了：浮層如果還開著（讀者正停在圖示上看錯誤原因）一起關掉，
     // 否則會留一塊「翻譯失敗」蓋在已經翻好的文字上；章節 iframe 不會捲動，沒有別的機會清掉
     group.closePanel?.();
+    if (this.#failedReason?.wrapper === wrapper) {
+      // 旁邊的那句原因跟著容器一起拿掉，換到畫面上另一個還失敗的段落。
+      // 等這一輪做完再換：按重試、換服務時，其他失敗的段落馬上也會一起清掉
+      this.#failedIo.unobserve(this.#failedReason.node);
+      this.#failedReason = null;
+      queueMicrotask(() => this.#updateFailedReason());
+    }
     if (!this.#failedGroups.size) {
       this.#stopRecoveryWatch();
     }
@@ -3391,6 +3719,8 @@ export class Translator {
     this.#failedGroups.forEach((group) => group.closePanel?.());
     this.#failedGroups.clear();
     this.#failedIo.disconnect();
+    this.#failedReason?.node.remove();
+    this.#failedReason = null;
     this.#stopRecoveryWatch();
   }
 
@@ -3425,7 +3755,17 @@ export class Translator {
     return new IntersectionObserver(
       (entries) => {
         const entered = new Set();
+        const reason = this.#failedReason;
+        // 剛寫上去的那句原因一定會先回報一次，是我們自己引起的：不必再看一次要不要換位置
+        const isOwnFirstReport =
+          entries.length === 1 &&
+          entries[0].target === reason?.node &&
+          reason.inView === undefined;
         entries.forEach((entry) => {
+          if (entry.target === reason?.node) {
+            reason.inView = entry.isIntersecting;
+            return;
+          }
           const wrapper = entry.target.closest?.(
             `.${Translator.KISS_CLASS.warpper}`
           );
@@ -3437,9 +3777,117 @@ export class Translator {
           group.inView = entry.isIntersecting;
         });
         this.#autoRetryFailedGroups(entered);
+        if (!isOwnFirstReport) this.#updateFailedReason();
       },
-      { threshold: 0.01 }
+      // 每露出、遮住 1% 就回報一次：圖示只看有沒有進到畫面，寫好的那句原因則要在捲動途中
+      // 一直看有沒有被固定在上方的選單蓋住（見 libs/failedReason.js 的 WATCH_ABOVE）
+      { threshold: Array.from({ length: 100 }, (_, i) => (i + 1) / 100) }
     );
+  }
+
+  // 一句原因的完整寫法，與地方不夠時用的短句；這種失敗不寫原因時是 null
+  #failedReasonText(err) {
+    const options = {
+      uiLang: this.#setting.uiLang || DEFAULT_UI_LANG,
+      secrets: this.#errorSecrets(),
+    };
+    const full = formatPageErrorReason(err, options);
+    if (!full) return null;
+    return {
+      full,
+      brief: formatPageErrorReason(err, { ...options, brief: true }),
+    };
+  }
+
+  // 整頁都是紅色圖示時，在畫面上第一個失敗的段落旁邊直接寫一句原因，讀者不必把滑鼠移到圖示上才知道
+  // 金鑰不對還是額度用完。其他段落照舊只有圖示：同一時間整個 frame 只有一句。
+  // 圖示進出畫面（捲動、翻頁、剛失敗）與失敗的組減少時呼叫，換到現在畫面上的第一個；
+  // 沒有可以寫的就拿掉。位置沒變時什麼都不做
+  #updateFailedReason() {
+    const target = this.#frozen ? null : this.#pickReasonTarget();
+    const current = this.#failedReason;
+    if (
+      target?.wrapper === current?.wrapper &&
+      target?.room === current?.room
+    ) {
+      return;
+    }
+
+    const iconTop = target?.group.marker.getBoundingClientRect().top;
+    this.#withViewportAnchor(() => {
+      if (current) {
+        this.#failedIo.unobserve(current.node);
+        current.node.remove();
+        this.#failedReason = null;
+      }
+      if (!target) return;
+
+      const { wrapper, group, room } = target;
+      const uiLang = this.#setting.uiLang || DEFAULT_UI_LANG;
+      const node = insertFailedReason(group.marker, {
+        ...group.reason,
+        lang: toDocumentLang(uiLang),
+        room,
+        // 章節是分頁的，多一行字後面整個往後推、還可能多一頁：只能用圖示那一行
+        oneLine: !!this.#hostRelayout,
+        openText: newI18n(uiLang)("open_api_setting"),
+        onOpenSettings: group.openSettings,
+      });
+      if (!node) {
+        // 量的時候夠寬、放了卻折到下一行（旁邊有圖片繞著）：這一組不再試，換下一個
+        group.reason = null;
+        queueMicrotask(() => this.#updateFailedReason());
+        return;
+      }
+      this.#skipMoNodes.add(node);
+      this.#failedReason = { wrapper, node, room, inView: undefined };
+      // 這一句折成兩行時，圖示先離開畫面、第二行還看得到：連它一起看，整句離開了才換下一段
+      this.#failedIo.observe(node);
+    });
+
+    // 寫在畫面最上面那一段、又折成好幾行時，頁面跟著捲（讓下面的內文不動），前面幾行會被推出畫面、
+    // 或推到固定的選單底下：換到下一段。記下圖示原本的高度，要比它低才會再試這一段，不會來回換
+    if (this.#failedReason && isSpotCovered(target.group.marker)) {
+      this.#failedReason.cut = true;
+      target.group.cutTop = iconTop;
+      this.#updateFailedReason();
+    }
+  }
+
+  // 原因要寫在哪一組：照文件順序，畫面上第一個放得下、沒被蓋住、寫上去之後也看得到第一行的。
+  // 選單、按鈕、並排的小卡片放不下一句話（見 getReasonRoom），跳過；
+  // 沒有這樣的（全部都在固定於畫面上方的選單、通知底下）時才放在第一個放得下的
+  #pickReasonTarget() {
+    const holder = this.#failedReason;
+    const visible = this.#resendableFailedGroups()
+      .filter(
+        ([wrapper, group]) =>
+          group.reason &&
+          (group.inView ||
+            (wrapper === holder?.wrapper && holder.inView !== false))
+      )
+      .sort(([a], [b]) =>
+        a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+      );
+
+    let covered = null;
+    for (const [wrapper, group] of visible) {
+      const room = getReasonRoom(group.marker);
+      if (!room) continue;
+      const target = { wrapper, group, room };
+      const isHolder = wrapper === holder?.wrapper;
+      // 寫在這裡時前面幾行會被推出畫面（見 #updateFailedReason）；
+      // 補償捲動可能差不到 1px，高度差 2px 以內當成沒有變
+      const cut = isHolder
+        ? holder.cut && isSpotCovered(group.marker)
+        : group.marker.getBoundingClientRect().top <=
+          (group.cutTop ?? -Infinity) + 2;
+      if (!cut && !isSpotCovered(group.marker, isHolder ? holder.node : null)) {
+        return target;
+      }
+      covered = covered || target;
+    }
+    return covered;
   }
 
   // 按了重試圖示：先重送被按的那一組，再把這個 frame 其他還失敗的組一起重送
@@ -3642,8 +4090,12 @@ overflow-wrap: anywhere !important;`;
     if (!Translator.isElementOrFragment(node)) return;
     if (this.#hoverBubbleTarget === node && this.#hoverBubbleNode) return;
 
-    // 注音（振假名）的讀音不送翻譯，和整頁翻譯一樣（見 #serializeForTranslation）
-    const text = this.#textWithout(node, Translator.RUBY_ANNOTATION_SELECTOR);
+    // 注音（振假名）的讀音不送翻譯，和整頁翻譯一樣（見 #serializeForTranslation）；
+    // 整頁翻譯失敗時寫在段落旁邊的那句原因也不能送出去
+    const text = this.#textWithout(
+      node,
+      `${Translator.RUBY_ANNOTATION_SELECTOR}, .${Translator.KISS_CLASS.reason}`
+    );
     if (this.#isInvalidText(text)) {
       this.#hideHoverBubble();
       return;
@@ -4240,6 +4692,36 @@ overflow-wrap: anywhere !important;`;
     });
   }
 
+  // 這一段是從前面的頁延續過來的，譯文又放在它的最後面：可以自成一塊
+  #canOwnBlock(nodes, hostNode) {
+    if (!this.#continuedHosts.has(hostNode)) return false;
+    let next = nodes[nodes.length - 1].nextSibling;
+    while (next && !next.textContent.trim() && next.nodeName !== "BR") {
+      next = next.nextSibling;
+    }
+    return (
+      !next &&
+      nodes[0].parentNode === hostNode &&
+      window.getComputedStyle(hostNode).display === "block"
+    );
+  }
+
+  // 隔開原文和譯文（換行或空白），原文收起來時不用。
+  // 閱讀器裡從前面的頁延續過來的段落改成譯文自成一塊：瀏覽器至少讓一段的兩行排在同一頁，
+  // 結尾只剩一行時會把前一頁的最後一行帶過來。用換行接上譯文的話就不只一行了，那一行會退回前一頁，
+  // 讀者眼前的第一行就不見了；自成一塊時原文和譯文分開算，原文留在原地
+  #separate(wrapper, isOriginalHidden) {
+    const isOwnBlock = this.#ownBlocks.has(wrapper);
+    if (isOwnBlock) {
+      wrapper.style.display = isOriginalHidden ? "" : "block";
+      wrapper.style.textIndent = isOriginalHidden ? "" : "0";
+    }
+    const separator = wrapper.querySelector(
+      `:scope > br, :scope > span.${Translator.KISS_CLASS.space}`
+    );
+    if (separator) separator.hidden = isOwnBlock || isOriginalHidden;
+  }
+
   // 恢复原文
   #restoreOriginal(el, nodes) {
     if (nodes) {
@@ -4265,34 +4747,26 @@ overflow-wrap: anywhere !important;`;
   #toggleTranslationOnly(node, transOnly) {
     const { transOrder = "original-first" } = this.#rule;
     this.#findTranslationWrappers(node).forEach((el) => {
-      const br = el.querySelector(":scope > br");
-      const space = el.querySelector(
-        `:scope > span.${Translator.KISS_CLASS.space}`
-      );
       const entry = this.#translationNodes.get(el);
       if (!entry) {
         // 還在等回應（或失敗後只剩重試圖示）的容器還沒有登記原文節點：只切換分隔，
         // 不能登記成已完成的譯文，否則 #hasPendingTranslation 會把它當成已完成，
         // 懸停再觸發時就把進行中的容器移除。原文留到回應回來時由 #translateNodeGroup 依當下的規則處理
-        const hidden = transOnly === "true";
-        if (br) br.hidden = hidden;
-        if (space) space.hidden = hidden;
+        this.#separate(el, transOnly === "true");
         return;
       }
       const { nodes } = entry;
       if (transOnly === "true") {
         // 双语变为仅译文
         this.#withViewportAnchor(() => {
-          if (br) br.hidden = true;
-          if (space) space.hidden = true;
+          this.#separate(el, true);
           this.#removeNodes(nodes, el);
         });
         this.#translationNodes.set(el, { nodes, isHide: true });
       } else {
         // 仅译文变为双语
         this.#withViewportAnchor(() => {
-          if (br) br.hidden = false;
-          if (space) space.hidden = false;
+          this.#separate(el, false);
           if (nodes && nodes.length) {
             const frag = document.createDocumentFragment();
             nodes.forEach((n) => frag.appendChild(n));
@@ -4345,14 +4819,17 @@ overflow-wrap: anywhere !important;`;
     }
   }
 
-  // 更新样式
+  // 更新样式。有的樣式行高不同，有的多了框線和內距，段落會變高或變矮：
+  // 和換譯文位置一樣要留住畫面，閱讀器也要重新量頁數，不然這一章最後的內容可能翻不到
   #updateStyle(node, oldStyle, newStyle) {
     this.#findTranslationWrappers(node).forEach((el) => {
       const inner = el.querySelector(
         `:scope > .${Translator.KISS_CLASS.inner}`
       );
-      inner.classList.remove(this.#textClass[oldStyle]);
-      inner.classList.add(this.#textClass[newStyle]);
+      this.#withViewportAnchor(() => {
+        inner.classList.remove(this.#textClass[oldStyle]);
+        inner.classList.add(this.#textClass[newStyle]);
+      });
     });
   }
 
@@ -4393,7 +4870,8 @@ overflow-wrap: anywhere !important;`;
   }
 
   // 使指定节点的状态与当前的全局同步
-  #performSyncNode(node) {
+  // isContinuing：這一段從前面的頁延續過來（見 #syncDisplayOnly）
+  #performSyncNode(node, { isContinuing = false } = {}) {
     // 凍結之後不同步：規則不同時會先清掉這一段的譯文再重翻，凍結後只剩清掉
     if (this.#frozen) return;
     const appliedRule = this.#processedNodes.get(node);
@@ -4429,12 +4907,12 @@ overflow-wrap: anywhere !important;`;
       return;
     }
 
-    this.#syncDisplayOnly(node, appliedRule);
+    this.#syncDisplayOnly(node, appliedRule, { isContinuing });
   }
 
   // 只同步顯示方式（譯文樣式、譯文位置、要不要收起原文）。都是搬動已經在頁面上的節點，
   // 不會送出請求：服務或語言改了要重新翻譯的判斷留在 #performSyncNode
-  #syncDisplayOnly(node, appliedRule) {
+  #syncDisplayOnly(node, appliedRule, { isContinuing = false } = {}) {
     const { textStyle, transOnly, transOrder = "original-first" } = this.#rule;
 
     // 样式规则过时
@@ -4444,6 +4922,11 @@ overflow-wrap: anywhere !important;`;
       this.#updateStyle(node, oldStyle, textStyle);
     }
 
+    // 閱讀器裡從前面的頁延續過來的：原文一收起來，這一頁的內容會整個移走，讀到哪裡就找不到了。
+    // 所以等翻回它開頭的那一頁再改。樣式照樣馬上換：行高不同時頂多一到三行退到前一頁，
+    // 不換的話，這一頁最上面（有時是整頁）看起來像按了沒有反應
+    if (isContinuing) return;
+
     // 文本顺序规则过时
     if (appliedRule.transOrder !== transOrder) {
       appliedRule.transOrder = transOrder;
@@ -4451,10 +4934,23 @@ overflow-wrap: anywhere !important;`;
     }
 
     // 切换原文显示
-    if (appliedRule.transOnly !== transOnly) {
+    if (
+      appliedRule.transOnly !== transOnly ||
+      this.#isHiddenOtherwise(node, transOnly === "true")
+    ) {
       appliedRule.transOnly = transOnly;
       this.#toggleTranslationOnly(node, transOnly);
     }
+  }
+
+  // 這一段裡有沒有哪一組譯文，原文收起來沒有和 isHide 不同。譯文回來時一律照當時的規則收起原文
+  // （見 #translateNodeGroup），可能和段落記下的不同：還在載入時按了「隱藏原文」，
+  // 而它從前面的頁延續過來、先不動；譯文回來之後再按「顯示原文」，記下的就和規則一樣，原文卻還收著
+  #isHiddenOtherwise(node, isHide) {
+    return Array.from(this.#findTranslationWrappers(node)).some((wrapper) => {
+      const entry = this.#translationNodes.get(wrapper);
+      return Boolean(entry) && entry.isHide !== isHide;
+    });
   }
 
   // 規則只改了顯示方式時，把頁面上已經有譯文的段落一次同步完，不等它們各自捲進畫面。
@@ -4482,15 +4978,29 @@ overflow-wrap: anywhere !important;`;
 
     // 閱讀器的章節 iframe（Kobo）：只同步畫面上第一段和它後面的段落。
     // 章節不能捲動、補償不了：前面幾頁一起變短（或變長）的話，目前這一頁的內容會整個移走，
-    // 讀到哪裡就找不到了。前面的段落照舊等翻回去時才同步；畫面上沒有段落時整章都照舊
+    // 讀到哪裡就找不到了。前面的段落照舊等翻回去時才同步（從前面的頁延續過來的那一段先只換樣式，
+    // 見 #syncDisplayOnly）；畫面上沒有段落時整章都照舊
     let isInScope = () => true;
+    let isShown = () => true;
     // 開著「立即翻譯全部段落」（transAllnow）時段落不經過可見性觀察，沒有「翻回去時才同步」這回事：
     // 留著不同步就永遠不會變，所以整章一次同步（以前是整章清掉重翻，版面的變化一樣，只是不再重送請求）
     if (this.#hostRelayout && !this.#scanAllnow) {
-      const first = this.#firstViewNode();
+      const area = getReaderVisibleArea();
+      const starting = this.#firstViewNode(
+        (node) => !this.#startsBefore(node, area)
+      );
+      const continued = this.#findContinuedNode();
+      // 這一頁沒有段落從這裡開始（整頁都是同一段的中間）：從那一段開始，不然按了整頁都沒有變
+      const first = starting || this.#firstViewNode() || continued;
       if (!first) return;
+      isShown = (host) => host === continued || this.#viewNodes.has(host);
+      // 看得到的只有它的譯文時不用收原文：原文在前面的頁，收了之後譯文整個往前移，眼前反而變成空白
+      const isIncluded =
+        starting ||
+        this.#rule.transOnly !== "true" ||
+        this.#showsOriginal(first, area);
       isInScope = (host) => {
-        if (host === first) return true;
+        if (host === first) return isIncluded;
         const position = first.compareDocumentPosition(host);
         return (
           !(position & Node.DOCUMENT_POSITION_DISCONNECTED) &&
@@ -4506,8 +5016,9 @@ overflow-wrap: anywhere !important;`;
           // 一段出錯不拖累其他段落
           try {
             const appliedRule = this.#processedNodes.get(host);
-            if (appliedRule && isInScope(host)) {
-              this.#syncDisplayOnly(host, appliedRule);
+            const isContinuing = !isInScope(host);
+            if (appliedRule && (!isContinuing || isShown(host))) {
+              this.#syncDisplayOnly(host, appliedRule, { isContinuing });
             }
           } catch (err) {
             kissLog("sync translated host", err);
@@ -4518,10 +5029,10 @@ overflow-wrap: anywhere !important;`;
   }
 
   // 畫面上的段落裡，照文件順序最前面的那一個
-  #firstViewNode() {
+  #firstViewNode(isWanted = () => true) {
     let first = null;
     this.#viewNodes.forEach((node) => {
-      if (!node.isConnected) return;
+      if (!node.isConnected || !isWanted(node)) return;
       if (
         !first ||
         node.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -4544,6 +5055,7 @@ overflow-wrap: anywhere !important;`;
     this.#translationNodes = new WeakMap();
     this.#processedNodes = new WeakMap();
     this.#forcedHosts = new WeakSet();
+    this.#continuedHosts = new WeakSet();
     this.#plainTextPreprocessingNodes = new WeakSet();
     this.#forgetAllFailedGroups(); // 停止時也在這裡拿掉網路恢復的監聽與計時器
     this.#io = this.#createIntersectionObserver();
@@ -4927,7 +5439,10 @@ overflow-wrap: anywhere !important;`;
   retranslateVisible() {
     if (!this.#enabled || this.#frozen) return 0;
 
-    const candidates = new Set(this.#viewNodes);
+    // 閱讀器裡從前面的頁延續到這一頁的那一段也在畫面上，只是觀察者不會回報
+    const continued = this.#findContinuedNode();
+    const candidates = new Set(continued ? [continued] : []);
+    this.#viewNodes.forEach((node) => candidates.add(node));
     // 「立即翻譯全部段落」時段落不經過可見性觀察，#viewNodes 是空的：改從頁面上的譯文找段落。
     // 章節 iframe 不這樣找（它的視窗是整章的寬度，量位置分不出哪一頁在畫面上）；
     // 跨來源的子 iframe 也不這樣找：量不到自己在外層視窗的位置，整個 iframe 在畫面外時
@@ -4947,7 +5462,7 @@ overflow-wrap: anywhere !important;`;
       (host) =>
         this.#processedNodes.has(host) &&
         this.#findTranslationWrappers(host).length > 0 &&
-        this.#isOnScreen(host) &&
+        (host === continued || this.#isOnScreen(host)) &&
         !this.#hasPendingTranslation(host)
     );
     if (!hosts.length) return 0;
@@ -5037,6 +5552,7 @@ overflow-wrap: anywhere !important;`;
     this.#removeInjector();
     // 停止後不再回頭請閱讀器重排（restart 會建新的 Translator，由它自己的監看接手）
     this.#hostRelayout?.stop();
+    this.#stopPageWatch?.();
     this.#isInitialized = false;
   }
 
@@ -5045,8 +5561,8 @@ overflow-wrap: anywhere !important;`;
   // 和 stop() 不同，已經翻好的譯文留在頁面上：讀者還在讀，「僅顯示譯文」時原文也收在譯文容器裡；
   // 只停掉之後會送請求或改動頁面的東西，再把等不到譯文的載入中容器拿掉。
   // - 不遞增 #runId：過期請求的處理在 wrapper 還在頁面上時會重送一次，重送只會再失敗。
-  // - 不停 #hostRelayout：它不碰擴充功能 API，拿掉載入中的容器後章節變短要請閱讀器重排一次，
-  //   之後讀者改字級時譯文還在頁面上，也還需要它對頁數。
+  // - 不停 #hostRelayout，也不停看翻頁的（它要知道讀者翻到了哪裡）：都不碰擴充功能 API，
+  //   拿掉載入中的容器後章節變短要請閱讀器重排一次，之後讀者改字級時譯文還在頁面上，也還需要它對頁數。
   // - 失敗的重試圖示留著（#failedGroups 不清）：按了會改成提示重新整理（見 #retryFailedGroups）。
   freeze() {
     if (this.#frozen) return;
@@ -5067,14 +5583,17 @@ overflow-wrap: anywhere !important;`;
     // 經 #removeOwnWrapper 拿掉：一併從失敗紀錄移除；整批只量一次版面、只請閱讀器重排一次
     const wrapperSelector = `.${Translator.KISS_CLASS.warpper}`;
     this.#withViewportAnchor(
-      () =>
+      () => {
         this.#rootNodes.forEach((root) =>
           root
             .querySelectorAll(`${wrapperSelector} [aria-busy="true"]`)
             .forEach((inner) =>
               this.#removeOwnWrapper(inner.closest(wrapperSelector))
             )
-        ),
+        );
+        // 失敗段落旁邊的那句原因也拿掉：之後捲動、翻頁不會再跟著換位置，裡面的連結也打不開設定頁了
+        this.#updateFailedReason();
+      },
       { batch: true }
     );
   }

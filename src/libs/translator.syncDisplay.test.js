@@ -20,6 +20,7 @@ const mockSchedule = jest.fn();
 
 const { apiTranslate } = require("../apis");
 const { createHostRelayout } = require("./hostRelayout");
+const { fakeHostRelayout } = require("./hostRelayout.testUtils");
 const { Translator } = require("./translator");
 const { genTextClass } = require("./style");
 const {
@@ -100,6 +101,8 @@ describe("Translator syncs display-only rule changes across the page", () => {
     anchor.getBoundingClientRect = () => ({ top: 10, width: 100, height: 20 });
     document.elementFromPoint = jest.fn(() => anchor);
     window.scrollBy = jest.fn();
+    // 已經往下捲了一段：停在最上面時不量（見 translator.viewportAnchor.test.js）
+    document.documentElement.scrollTop = 1000;
 
     createHostRelayout.mockImplementation(() => null);
     apiTranslate.mockImplementation(({ text, toLang }) =>
@@ -133,6 +136,7 @@ describe("Translator syncs display-only rule changes across the page", () => {
     global.IntersectionObserver = originalIntersectionObserver;
     global.CSSStyleSheet = originalCSSStyleSheet;
     delete document.elementFromPoint;
+    document.documentElement.scrollTop = 0;
     jest.runOnlyPendingTimers();
     jest.useRealTimers();
     jest.clearAllMocks();
@@ -228,7 +232,10 @@ describe("Translator syncs display-only rule changes across the page", () => {
         ALL.forEach((n) => expect(textOf(n)).toBe(translationOnly(n)));
         expect(document.elementFromPoint).toHaveBeenCalledTimes(1);
         // 第 3 段（離中間最近）從 300 移到 100：往回捲 200，它就留在原位
-        expect(window.scrollBy).toHaveBeenCalledWith(0, -200);
+        expect(window.scrollBy).toHaveBeenCalledWith({
+          top: -200,
+          behavior: "instant",
+        });
       });
 
       test("畫面正中間就是內文以外的元素（圖片、廣告）：照舊用它當基準", async () => {
@@ -242,6 +249,22 @@ describe("Translator syncs display-only rule changes across the page", () => {
         expect(document.elementFromPoint.mock.results[0].value).toBe(anchor);
         // 它沒有移動，不用捲
         expect(window.scrollBy).not.toHaveBeenCalled();
+      });
+
+      test("換成行高不同的譯文樣式，前面的段落變矮了：正在看的那一段留在原位", async () => {
+        const translator = await translateAll({ visible: [2, 3, 4] });
+        const before = innerOf(1).className;
+        layout(() => innerOf(1).className !== before);
+        document.elementFromPoint = jest.fn(() => paragraph(3));
+
+        translator.toggleStyle();
+
+        ALL.forEach((n) => expect(innerOf(n).className).not.toBe(before));
+        expect(document.elementFromPoint).toHaveBeenCalledTimes(1);
+        expect(window.scrollBy).toHaveBeenCalledWith({
+          top: -200,
+          behavior: "instant",
+        });
       });
     });
 
@@ -398,10 +421,9 @@ describe("Translator syncs display-only rule changes across the page", () => {
 
   describe("閱讀器的章節 iframe（有版面監看）", () => {
     beforeEach(() => {
-      createHostRelayout.mockImplementation(() => ({
-        schedule: mockSchedule,
-        stop: jest.fn(),
-      }));
+      createHostRelayout.mockImplementation(() =>
+        fakeHostRelayout({ schedule: mockSchedule })
+      );
     });
 
     test("只同步畫面上第一段和後面的段落，只請閱讀器重排一次；前面的等翻回去才同步", async () => {
@@ -425,6 +447,31 @@ describe("Translator syncs display-only rule changes across the page", () => {
       expect(textOf(2)).toBe(translationOnly(2));
       expect(textOf(1)).toBe(bilingual(1));
       expect(apiTranslate).not.toHaveBeenCalled();
+    });
+
+    // 有的樣式行高不同，有的多了框線：頁數變了沒有量的話，這一章最後的內容可能翻不到
+    test("換譯文樣式：請閱讀器重新量一次頁數；翻回前一頁才換的也要，沒有要換的就不用", async () => {
+      const translator = await translateAll({ visible: [3] });
+      const before = innerOf(1).className;
+      const changed = () => ALL.filter((n) => innerOf(n).className !== before);
+
+      translator.toggleStyle();
+      expect(changed()).toEqual([3, 4, 5]);
+      expect(mockSchedule).toHaveBeenCalledTimes(1);
+      await flushAsync();
+
+      mockSchedule.mockClear();
+      hide(3);
+      show(2);
+      await flushAsync();
+      expect(changed()).toEqual([2, 3, 4, 5]);
+      expect(mockSchedule).toHaveBeenCalledTimes(1);
+
+      mockSchedule.mockClear();
+      hide(2);
+      show(3);
+      await flushAsync();
+      expect(mockSchedule).not.toHaveBeenCalled();
     });
 
     test("畫面上有好幾段：從文件順序最前面的那一段開始同步", async () => {
@@ -462,8 +509,8 @@ describe("Translator syncs display-only rule changes across the page", () => {
       const api = { ...baseApi, transAllnow: true };
       const translator = createTranslator({}, api);
       await flushAsync();
-      // 沒有任何段落被觀察：之後不會有回呼替它們同步
-      expect(observed).toHaveLength(0);
+      // 沒有任何段落被觀察（觀察 <html> 是看整章什麼時候翻到畫面上）：之後不會有回呼替它們同步
+      expect(observed.filter((el) => el.localName === "p")).toHaveLength(0);
       const before = ALL.map((n) => wrapperOf(n));
       ALL.forEach((n) => expect(textOf(n)).toBe(bilingual(n)));
       apiTranslate.mockClear();

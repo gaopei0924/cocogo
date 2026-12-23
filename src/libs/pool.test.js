@@ -595,10 +595,11 @@ describe("TaskPool rate limit", () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  // OpenAI 的額度用完（insufficient_quota）也回 429，但等多久都不會恢復
+  // OpenAI 的額度用完（insufficient_quota）、帳號還沒付款（billing_not_active）也回 429，但等多久都不會恢復
   test.each([
     ["error.code", { code: "insufficient_quota" }],
     ["error.type", { type: "insufficient_quota" }],
+    ["error.code (billing_not_active)", { code: "billing_not_active" }],
   ])(
     "does not retry or cool down when %s says the quota is used up",
     async (_, apiError) => {

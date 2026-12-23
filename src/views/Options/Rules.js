@@ -21,7 +21,15 @@ import {
   OPT_HIGHLIGHT_WORDS_ALL,
   SYNC_FILE_PREFIX,
 } from "../../config";
-import { useState, useEffect, useMemo } from "react";
+import {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
+import { flushSync } from "react-dom";
 import { useI18n } from "../../hooks/I18n";
 import Typography from "@mui/material/Typography";
 import EmptyState from "./EmptyState";
@@ -73,7 +81,11 @@ import { kissLog } from "../../libs/log";
 import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
 import { useApiList } from "../../hooks/Api";
 import ShowMoreButton from "./ShowMoreButton";
-import { getStaleApiSelect } from "./staleApiSelect";
+import { getApiSelect } from "./apiMenuItems";
+import RefreshHint from "./RefreshHint";
+import UnsavedChangesDialog from "./UnsavedChangesDialog";
+import useInAppLinkGuard from "./useInAppLinkGuard";
+import useFieldsAboveBar from "./useFieldsAboveBar";
 import { useConfirm } from "../../hooks/Confirm";
 import { useAllTextStyles } from "../../hooks/CustomStyles";
 
@@ -90,10 +102,45 @@ const calculateInitialValues = (rule) => {
   return { ...base, ...(rule || {}) };
 };
 
+// 規則在別處變了（標題列的開關、別的分頁、同步、匯入）之後，表單要顯示的內容：
+// 已經改過、還沒儲存的欄位留著，其他換成新的。啟用與否在標題列上改，表單裡沒有這一格，一律用新的
+const keepEdits = (values, before, after) => {
+  const edited = Object.entries(values).filter(
+    ([name, value]) => name !== "enabled" && value !== before[name]
+  );
+  return { ...after, ...Object.fromEntries(edited) };
+};
+
+// 編輯中：儲存那一列固定在畫面下方。表單很長，改了上面的欄位也看得到還沒儲存
+// （和「API 設定」的操作列一樣，見 ApiActionBar.js）
+const EDITING_BAR_SX = {
+  position: "sticky",
+  bottom: 0,
+  zIndex: 1,
+  py: 1.5,
+  bgcolor: "background.paper",
+  borderTop: 1,
+  borderColor: "divider",
+};
+
+// 畫面上的規則表單（同時可以打開好幾條）。換分頁、離開這一頁會把它們收掉，要先看有沒有還沒儲存的
+const OpenFormsContext = createContext(null);
+
+// 使用者自己的這一條規則是不是改到一半、還沒儲存
+const useIsBeingEdited = () => {
+  const openForms = useContext(OpenFormsContext);
+  return ({ pattern }) =>
+    [...openForms].some(
+      ({ current }) => current.isModified && current.editedPattern === pattern
+    );
+};
+
 // 规则编辑/添加表单字段组件
 function RuleFields({ rule, rules, setShow, setKeyword }) {
   // 判断当前是编辑已有规则模式还是添加新规则模式
   const editMode = useMemo(() => !!rule, [rule]);
+  // 搜尋設定跳到規則的欄位時，看的是全域規則（見 revealSetting.js 的 data-setting-gate、data-setting-skip）
+  const isGlobalRule = !!rules && rule?.pattern === GLOBAL_KEY;
 
   const i18n = useI18n();
   const confirm = useConfirm();
@@ -118,10 +165,13 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
   const { allTextStyles } = useAllTextStyles();
 
   // 当传入的 rule 发生改变时（如切换了编辑的规则），同步更新表单的初始值和当前值
+  const shownRuleRef = useRef(rule);
   useEffect(() => {
-    const newInitialValues = calculateInitialValues(rule);
-    setInitialFormValues(newInitialValues);
-    setFormValues(newInitialValues);
+    const before = calculateInitialValues(shownRuleRef.current);
+    const after = calculateInitialValues(rule);
+    shownRuleRef.current = rule;
+    setInitialFormValues(after);
+    setFormValues((values) => keepEdits(values, before, after));
   }, [rule]);
 
   // 从当前表单状态中解构各个字段，提供默认值
@@ -233,9 +283,8 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
     }));
   };
 
-  // 规则表单保存/新增提交处理器
-  const handleSubmit = (e) => {
-    e.preventDefault();
+  // 规则表单保存/新增；欄位沒填好就不存，在那一格下面說明。回傳有沒有存
+  const save = () => {
     const errors = {};
     // 校验 pattern 不能为空
     if (!pattern.trim()) {
@@ -251,7 +300,7 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
     }
     if (Object.keys(errors).length > 0) {
       setErrors(errors);
-      return;
+      return false;
     }
 
     if (editMode) {
@@ -271,7 +320,34 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
       setShow(false);
       setFormValues(initialFormValues);
     }
+    return true;
   };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    save();
+  };
+
+  // 讓外層在換分頁、離開這一頁之前知道這裡有沒有還沒儲存的修改
+  const openForms = useContext(OpenFormsContext);
+  const formRef = useRef(null);
+  formRef.current = {
+    isModified: !disabled && isModified,
+    editedPattern: rule?.pattern,
+    save,
+    // 新增到一半、還沒填網址時，用它所在的分頁稱呼它
+    name: isGlobalRule
+      ? i18n("global_rule")
+      : rule?.pattern || pattern.trim() || i18n("personal_rules"),
+  };
+  useEffect(() => {
+    openForms.add(formRef);
+    return () => {
+      openForms.delete(formRef);
+    };
+  }, [openForms]);
+
+  const fieldEvents = useFieldsAboveBar();
 
   // 全局继承选项（仅在非全局配置项本身编辑时展示，用于子配置继承全局配置值）
   // 值還是 "*"（存檔格式不變），但選單與欄位顯示「跟隨全域規則」：只寫一個星號看不出意思
@@ -280,20 +356,25 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
       {i18n("follow_global_rule")}
     </MenuItem>
   );
-  // 規則選的翻譯服務已被刪除或停用時，選單補上一個標示用的選項，不留一片空白（見 staleApiSelect.js）。
+  // 選服務的選單：能直接用的排前面，沒填金鑰、停用、已刪除的標出來（見 apiMenuItems.js）。
   // 訂閱規則只能看不能改（沒有 rules），不提示「請重新選擇」
-  const staleApi = getStaleApiSelect({
+  const apiSelect = getApiSelect({
     value: apiSlug,
     options: enabledApis,
     transApis,
     i18n,
+    leading: [GlobalItem],
   });
   // 語言欄位用簡短名稱顯示（renderShortLang），選到「跟隨全域規則」時也要顯示文字而不是 "*"
   const globalLangFallback = (code) =>
     code === GLOBAL_KEY ? i18n("follow_global_rule") : String(code);
 
   return (
-    <form onSubmit={handleSubmit}>
+    <form
+      {...fieldEvents}
+      onSubmit={handleSubmit}
+      data-setting-skip={isGlobalRule ? undefined : ""}
+    >
       <Stack spacing={2}>
         {/* 规则匹配模式输入框（如域名或通配符 '*'） */}
         <CodeField
@@ -386,20 +467,15 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
                 size="small"
                 fullWidth
                 name="apiSlug"
+                SelectProps={{ renderValue: apiSelect.renderValue }}
                 value={apiSlug}
                 label={i18n("translate_service")}
                 disabled={disabled}
                 onChange={handleChange}
-                error={!!rules && staleApi.error}
-                helperText={rules ? staleApi.helperText : ""}
+                error={!!rules && apiSelect.error}
+                helperText={rules ? apiSelect.helperText : ""}
               >
-                {GlobalItem}
-                {enabledApis.map((api) => (
-                  <MenuItem key={api.apiSlug} value={api.apiSlug}>
-                    {api.apiName}
-                  </MenuItem>
-                ))}
-                {staleApi.items}
+                {apiSelect.items}
               </TextField>
             </Grid>
             {/* 源语言设置 */}
@@ -818,11 +894,17 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
         {rules &&
           (editMode ? (
             // 编辑已有规则模式
-            <Stack direction="row" spacing={2}>
+            <Stack
+              data-fixed-bar={disabled ? undefined : ""}
+              direction="row"
+              spacing={2}
+              sx={disabled ? undefined : EDITING_BAR_SX}
+            >
               {disabled ? (
                 <>
                   {/* 点击开启表单编辑 */}
                   <Button
+                    data-setting-unlock=""
                     size="small"
                     variant="contained"
                     onClick={(e) => {
@@ -891,7 +973,11 @@ function RuleFields({ rule, rules, setShow, setKeyword }) {
                 </>
               )}
               {/* 高级选项折叠展示开关 */}
-              <ShowMoreButton showMore={showMore} onChange={setShowMore} />
+              <ShowMoreButton
+                showMore={showMore}
+                onChange={setShowMore}
+                data-setting-gate={isGlobalRule ? "" : undefined}
+              />
             </Stack>
           ) : (
             // 新建添加规则模式
@@ -929,8 +1015,10 @@ function RuleAccordion({ rule, rules, sourceUrl, isExpanded = false }) {
   // 面板展开状态
   const [expanded, setExpanded] = useState(isExpanded);
   const isPersonalRule = !!rules && rule.pattern !== GLOBAL_KEY;
+  const isGlobalRule = !!rules && !isPersonalRule;
   const isSubRule = !rules;
   const isRuleEnabled = isPersonalRule ? rule.enabled !== false : true;
+  const isBeingEdited = useIsBeingEdited();
 
   // 用户是否手动禁用了该订阅规则
   const [disabledByUser, setDisabledByUser] = useState(false);
@@ -971,7 +1059,10 @@ function RuleAccordion({ rule, rules, sourceUrl, isExpanded = false }) {
 
   return (
     <Accordion expanded={expanded} onChange={handleChange}>
-      <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+      <AccordionSummary
+        expandIcon={<ExpandMoreIcon />}
+        data-setting-gate={isGlobalRule ? "" : undefined}
+      >
         <Stack
           direction="row"
           alignItems="center"
@@ -1038,7 +1129,10 @@ function RuleAccordion({ rule, rules, sourceUrl, isExpanded = false }) {
         </Stack>
       </AccordionSummary>
       <AccordionDetails>
-        {expanded && <RuleFields rule={rule} rules={rules} />}
+        {/* 改到一半收起來時表單還留著（只是看不到）：再打開內容還在，離開這一頁也會先問 */}
+        {(expanded || (rules && isBeingEdited(rule))) && (
+          <RuleFields rule={rule} rules={rules} />
+        )}
       </AccordionDetails>
     </Accordion>
   );
@@ -1106,6 +1200,7 @@ function UserRules({ subRules, rules }) {
   const [keyword, setKeyword] = useState("");
   // 全局确认弹框
   const confirm = useConfirm();
+  const isBeingEdited = useIsBeingEdited();
 
   // 是否注入订阅的翻译规则
   const injectRules = !!setting?.injectRules;
@@ -1274,11 +1369,14 @@ function UserRules({ subRules, rules }) {
 
       {/* 用户自定义的域名/网址规则列表（支持输入匹配过滤，排除 '*' 全局配置） */}
       <Box>
+        {/* 新增時邊打網址邊篩出相近的規則；改到一半的那一條留著，篩掉的話改的內容就不見了 */}
         {rules.list
           .filter(
             (rule) =>
               rule.pattern !== "*" &&
-              (rule.pattern.includes(keyword) || keyword.includes(rule.pattern))
+              (rule.pattern.includes(keyword) ||
+                keyword.includes(rule.pattern) ||
+                isBeingEdited(rule))
           )
           .map((rule) => (
             <RuleAccordion key={rule.pattern} rule={rule} rules={rules} />
@@ -1638,14 +1736,80 @@ export default function Rules() {
   const subRules = useSubRules();
   const rules = useRules();
 
+  const [openForms] = useState(() => new Set());
+  const findUnsaved = () =>
+    [...openForms].map((ref) => ref.current).filter((form) => form.isModified);
+
+  // 問完「還沒儲存」之後要做的事；open 關掉後保留名稱，對話框淡出時文字才不會跳動
+  const [pendingAction, setPendingAction] = useState({
+    open: false,
+    action: null,
+    names: "",
+  });
+  const runAfterUnsavedCheck = (action) => {
+    const unsaved = findUnsaved();
+    if (unsaved.length === 0) {
+      action();
+      return;
+    }
+    const names = unsaved
+      .map(({ name }) => name)
+      .join(i18n("import_setting_list_separator"));
+    setPendingAction({ open: true, action, names });
+  };
+
+  const closePendingAction = () => {
+    setPendingAction((prev) => ({ ...prev, open: false, action: null }));
+  };
+
+  const handlePendingDiscard = () => {
+    closePendingAction();
+    pendingAction.action?.();
+  };
+
+  const handlePendingSave = () => {
+    let saved = true;
+    // 規則是畫面更新之後才寫進儲存的，和離開這一頁擠在同一次更新的話就不會寫：先存好再走
+    flushSync(() => {
+      closePendingAction();
+      saved = findUnsaved()
+        .map((form) => form.save())
+        .every(Boolean);
+    });
+    if (saved) {
+      pendingAction.action?.();
+      return;
+    }
+    // 有欄位沒填好（存檔時只檢查這兩格）：留在原地，捲到那裡才看得到原因。收起來的那一條先打開
+    const field = document.querySelector(
+      'main [name="pattern"][aria-invalid="true"], main [name="selector"][aria-invalid="true"]'
+    );
+    field
+      ?.closest(".MuiAccordion-root")
+      ?.querySelector('.MuiAccordionSummary-root[aria-expanded="false"]')
+      ?.click();
+    field?.scrollIntoView?.({ block: "center" });
+  };
+
   // 标签页切换处理器
   const handleTabChange = (e, newValue) => {
-    setActiveTab(newValue);
+    runAfterUnsavedCheck(() => setActiveTab(newValue));
   };
+
+  // 側欄、搜尋結果這些頁內連結也會收掉表單。還在這一頁的連結不會，要不要換分頁由上面那一條問
+  useInAppLinkGuard((proceed, href) => {
+    if (/^#\/rules(\?|$)/.test(href) || findUnsaved().length === 0) {
+      return false;
+    }
+    runAfterUnsavedCheck(proceed);
+    return true;
+  });
 
   return (
     <Box>
       <Stack spacing={3}>
+        <RefreshHint kind="save" />
+
         {/* 顶部规则警示/说明提示框 */}
         <Alert severity="info">
           {i18n("rules_warn_1")}
@@ -1658,26 +1822,42 @@ export default function Rules() {
         {/* 规则分类选项卡导航 */}
         <Box sx={{ borderBottom: 1, borderColor: "divider" }}>
           <Tabs value={activeTab} onChange={handleTabChange}>
-            <Tab label={i18n("global_rule")} />
-            <Tab label={i18n("personal_rules")} />
-            <Tab label={i18n("subscribe_rules")} />
+            <Tab label={i18n("global_rule")} data-setting-gate="" />
+            <Tab label={i18n("personal_rules")} data-setting="personalRules" />
+            <Tab
+              label={i18n("subscribe_rules")}
+              data-setting="subscribeRules"
+            />
             {/* <Tab label={i18n("overwrite_subscribe_rules")} /> */}
           </Tabs>
         </Box>
-        {/* 全局默认规则视图 (Tab 0) */}
-        <div hidden={activeTab !== 0}>
-          {activeTab === 0 && <GlobalRule rules={rules} />}
-        </div>
-        {/* 个人自定义规则视图 (Tab 1) */}
-        <div hidden={activeTab !== 1}>
-          {activeTab === 1 && <UserRules subRules={subRules} rules={rules} />}
-        </div>
-        {/* 外部规则订阅视图 (Tab 2) */}
-        <div hidden={activeTab !== 2}>
-          {activeTab === 2 && <SubRules subRules={subRules} />}
-        </div>
-        {/* <div hidden={activeTab !== 3}>{activeTab === 3 && <OwSubRule />}</div> */}
+        <OpenFormsContext.Provider value={openForms}>
+          {/* 全局默认规则视图 (Tab 0) */}
+          <div hidden={activeTab !== 0}>
+            {activeTab === 0 && <GlobalRule rules={rules} />}
+          </div>
+          {/* 个人自定义规则视图 (Tab 1) */}
+          <div hidden={activeTab !== 1}>
+            {activeTab === 1 && <UserRules subRules={subRules} rules={rules} />}
+          </div>
+          {/* 外部规则订阅视图 (Tab 2) */}
+          <div hidden={activeTab !== 2}>
+            {activeTab === 2 && <SubRules subRules={subRules} />}
+          </div>
+          {/* <div hidden={activeTab !== 3}>{activeTab === 3 && <OwSubRule />}</div> */}
+        </OpenFormsContext.Provider>
       </Stack>
+      <UnsavedChangesDialog
+        open={pendingAction.open}
+        kind="continue"
+        message={i18n("unsaved_rule_message").replace(
+          "{name}",
+          () => pendingAction.names
+        )}
+        onSave={handlePendingSave}
+        onDiscard={handlePendingDiscard}
+        onCancel={closePendingAction}
+      />
     </Box>
   );
 }

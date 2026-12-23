@@ -1,5 +1,4 @@
 import IconButton from "@mui/material/IconButton";
-import Tooltip from "@mui/material/Tooltip";
 import CloseIcon from "@mui/icons-material/Close";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
@@ -8,9 +7,7 @@ import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import Logo from "../../components/Logo";
 import { useI18n } from "../../hooks/I18n";
 import { BRAND_NAME } from "../../config/brand";
-
-// 網頁內浮動面板跑在 Shadow DOM 裡，Tooltip 不能 portal 到宿主頁面的 body
-const TOOLTIP_POPPER_PROPS = { disablePortal: true };
+import HintTooltip from "./HintTooltip";
 
 /**
  * 帶 Tooltip 與 aria-label 的圖示按鈕，確保螢幕閱讀器念得出用途。
@@ -21,11 +18,11 @@ const TOOLTIP_POPPER_PROPS = { disablePortal: true };
  */
 function HeaderIconButton({ label, pressed, children, ...props }) {
   return (
-    <Tooltip title={label} PopperProps={TOOLTIP_POPPER_PROPS}>
+    <HintTooltip title={label}>
       <IconButton aria-label={label} aria-pressed={pressed} {...props}>
         {children}
       </IconButton>
-    </Tooltip>
+    </HintTooltip>
   );
 }
 
@@ -48,7 +45,11 @@ export default function Header({
 
   // 打开项目主页/官方网站
   const handleHomepage = () => {
-    window.open(process.env.REACT_APP_HOMEPAGE, "_blank", "noopener,noreferrer");
+    window.open(
+      process.env.REACT_APP_HOMEPAGE,
+      "_blank",
+      "noopener,noreferrer"
+    );
   };
 
   return (

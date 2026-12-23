@@ -19,8 +19,8 @@ const MOCK_TEXTS = {
   api_option_disabled: "{name}（已停用）",
   api_option_missing_helper: "找不到原本選的服務（可能已經刪除），請重新選擇。",
   api_option_disabled_helper: "選的服務已經停用。",
-  popup_rule_saved: "已儲存本站規則：{0}",
-  popup_rule_save_failed: "本站規則儲存失敗，請稍後再試。",
+  popup_rule_saved: "已記住這個網站的設定：{0}",
+  popup_rule_save_failed: "這個網站的設定沒有存起來，請稍後再試。",
 };
 
 jest.mock("../../libs/msg", () => ({
@@ -54,7 +54,14 @@ jest.mock("../../libs/cache", () => ({
   tryClearCaches: jest.fn(() => Promise.resolve(true)),
 }));
 
-// 「儲存本站規則」只存面板上改得到的欄位（SITE_RULE_KEYS），也會讀「一律翻譯這個網站」的狀態
+// 「更多選項」展開還是收起存在儲存裡（libs/storage.js 會連帶載入擴充功能 API）。
+// 這裡要看的東西多半在裡面，當成使用者上次留著展開；收起時的樣子見 PopupCont.moreOptions.test.js
+jest.mock("../../libs/storage", () => ({
+  getPanelState: async () => ({ moreOptions: true }),
+  putPanelState: async () => {},
+}));
+
+// 「記住本站設定」只存面板上改得到的欄位（SITE_RULE_KEYS），也會讀「一律翻譯這個網站」的狀態
 // （getSiteRuleState）。rules.js 連帶載入擴充功能 API，這裡照 PopupCont.test.js 的寫法只留用到的
 jest.mock("../../libs/rules", () => ({
   SITE_RULE_KEYS: [
@@ -95,10 +102,18 @@ async function flush() {
   });
 }
 
+// 說明本身的文字，不含後面接的「API 設定」連結
+const noteText = (node) =>
+  [...(node?.childNodes ?? [])]
+    .filter((child) => child.nodeType === Node.TEXT_NODE)
+    .map((child) => child.textContent)
+    .join("")
+    .trim();
+
 async function render({
   apiSlug = "openai",
   transApis = [openai()],
-  handleOpenApiSetting,
+  handleOpenSetting = jest.fn(),
 } = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -116,8 +131,7 @@ async function render({
         setting={{ transApis }}
         setRule={jest.fn()}
         setSetting={jest.fn()}
-        handleOpenSetting={jest.fn()}
-        handleOpenApiSetting={handleOpenApiSetting}
+        handleOpenSetting={handleOpenSetting}
       />
     )
   );
@@ -134,9 +148,7 @@ async function render({
         .closest(".MuiInputBase-root")
         .querySelector('[role="combobox"]').textContent,
     captions: () =>
-      [...container.querySelectorAll(".MuiTypography-caption")].map(
-        (node) => node.textContent
-      ),
+      [...container.querySelectorAll(".MuiTypography-caption")].map(noteText),
     serviceField: () =>
       container
         .querySelector('input[name="apiSlug"]')
@@ -152,7 +164,7 @@ async function render({
       )
         .split(" ")
         .filter(Boolean)
-        .map((id) => document.getElementById(id)?.textContent),
+        .map((id) => noteText(document.getElementById(id))),
     unmount: () => {
       act(() => root.unmount());
       container.remove();
@@ -172,7 +184,11 @@ describe("PopupCont service that no longer exists", () => {
     const view = await render();
 
     expect(view.serviceText()).toBe("OpenAI");
-    expect(view.captions()).toEqual([]);
+    expect(view.serviceDescriptions()).toEqual([]);
+    expect(view.captions()).not.toContain(MOCK_TEXTS.api_option_missing_helper);
+    expect(view.captions()).not.toContain(
+      MOCK_TEXTS.api_option_disabled_helper
+    );
     view.unmount();
   });
 
@@ -244,27 +260,30 @@ describe("PopupCont service that no longer exists", () => {
 describe("PopupCont link from the stale service note", () => {
   // 停用的服務要到「API設定」才能重新啟用，說明後面直接給連結，點了就開到那個服務
   test("the note links to the API settings of the chosen service", async () => {
-    const handleOpenApiSetting = jest.fn();
+    const handleOpenSetting = jest.fn();
     const view = await render({
       apiSlug: "claude",
       transApis: [
         openai(),
         { apiSlug: "claude", apiName: "My Claude", isDisabled: true },
       ],
-      handleOpenApiSetting,
+      handleOpenSetting,
     });
 
     const link = view.button("apis_setting");
     expect(link).toBeDefined();
     act(() => link.click());
 
-    expect(handleOpenApiSetting).toHaveBeenCalledTimes(1);
-    expect(handleOpenApiSetting).toHaveBeenCalledWith("claude");
+    expect(handleOpenSetting).toHaveBeenCalledTimes(1);
+    expect(handleOpenSetting).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "click" }),
+      { path: "/apis", apiSlug: "claude" }
+    );
     view.unmount();
   });
 
   test("no link when the service is fine", async () => {
-    const view = await render({ handleOpenApiSetting: jest.fn() });
+    const view = await render();
 
     expect(view.button("apis_setting")).toBeUndefined();
     view.unmount();
@@ -295,11 +314,11 @@ describe("PopupCont message bar timing", () => {
       view.button("save_rule").click();
     });
     await flush();
-    expect(alertNode(view).textContent).toContain("本站規則儲存失敗");
+    expect(alertNode(view).textContent).toContain("這個網站的設定沒有存起來");
 
     advance(3500);
     expect(alertNode(view)).not.toBeNull();
-    expect(alertNode(view).textContent).toContain("本站規則儲存失敗");
+    expect(alertNode(view).textContent).toContain("這個網站的設定沒有存起來");
 
     advance(5500);
     expect(alertNode(view)).not.toBeNull();
@@ -309,7 +328,7 @@ describe("PopupCont message bar timing", () => {
     const fading = alertNode(view);
     expect(fading).not.toBeNull();
     expect(fading.className).toContain("MuiAlert-filledError");
-    expect(fading.textContent).toContain("本站規則儲存失敗");
+    expect(fading.textContent).toContain("這個網站的設定沒有存起來");
     expect(view.container.querySelector(".MuiAlert-filledSuccess")).toBeNull();
 
     advance(1000);
@@ -324,7 +343,7 @@ describe("PopupCont message bar timing", () => {
       view.button("save_rule").click();
     });
     await flush();
-    expect(alertNode(view).textContent).toContain("已儲存本站規則");
+    expect(alertNode(view).textContent).toContain("已記住這個網站的設定");
 
     advance(2900);
     expect(alertNode(view)).not.toBeNull();

@@ -6,6 +6,7 @@ import Box from "@mui/material/Box";
 import Link from "@mui/material/Link";
 import { useI18n } from "../../hooks/I18n";
 import DarkModeButton from "./DarkModeButton";
+import SettingsSearch from "./SettingsSearch";
 import Typography from "@mui/material/Typography";
 import Logo from "../../components/Logo";
 
@@ -28,6 +29,8 @@ function Header(props) {
       position="sticky"
       sx={{
         zIndex: 1300, // 确保 Header 在侧边栏和抽屉之上的层级
+        // 操作後的提示放在頁首下面，和搜尋清單同一個地方：正在搜尋時清單要疊在上面
+        "&:focus-within": { zIndex: (theme) => theme.zIndex.snackbar + 1 },
       }}
     >
       <Toolbar variant="dense">
@@ -42,15 +45,22 @@ function Header(props) {
             <MenuIcon />
           </IconButton>
         </Box>
-        {/* 设置页左侧标题：品牌標記＋名稱，版本與建置識別用小字（和 Popup 標題一致）；点击可跳转回项目主页 */}
-        <Typography component="div" sx={{ flexGrow: 1, minWidth: 0 }}>
+        {/* 设置页左侧标题：品牌標記＋名稱，版本與建置識別用小字（和 Popup 標題一致）；点击可跳转回项目主页。
+            標題和右邊的按鈕區分到一樣寬，搜尋框才會在正中間 */}
+        <Typography component="div" sx={{ flex: "1 1 0", minWidth: 0, mr: 2 }}>
           <Link
             underline="none"
             color="inherit"
             href={process.env.REACT_APP_HOMEPAGE}
             target="_blank"
             rel="noopener noreferrer"
-            sx={{ display: "inline-flex", alignItems: "center", gap: 1 }}
+            // 版本文字長、視窗窄時用「…」收尾，不要伸到搜尋框底下
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 1,
+              maxWidth: "100%",
+            }}
           >
             <Logo size={22} alt="" />
             {/* 名稱與版本包在同一個 span：拆成兩個 flex 項目的話，頁面文字會變成兩行
@@ -76,8 +86,19 @@ function Header(props) {
             </Box>
           </Link>
         </Typography>
+        {/* 搜尋設定：視窗很窄時收成一顆放大鏡 */}
+        <SettingsSearch />
         {/* 深色模式/浅色模式切换按钮 */}
-        <DarkModeButton />
+        <Box
+          sx={{
+            display: "flex",
+            justifyContent: "flex-end",
+            flex: { sm: "1 1 0" },
+            ml: { sm: 2 },
+          }}
+        >
+          <DarkModeButton />
+        </Box>
       </Toolbar>
     </AppBar>
   );

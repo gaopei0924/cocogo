@@ -444,6 +444,17 @@ export const isModelUnavailableError = (detail) => {
   );
 };
 
+/**
+ * 這把金鑰不能用這個模型：OpenAI 的專案沒有開放某個模型時，回的是 403 與 model_not_found。
+ * 和 isModelUnavailableError 分開：那個會說成「模型已停用」，這裡的模型還在，換一個、或到服務商開放就能用。
+ *
+ * @param {{status: number, response: *}|null|undefined} detail parseHttpError 的結果
+ * @returns {boolean}
+ */
+export const isModelForbidden = (detail) =>
+  detail?.status === 403 &&
+  matchesAny(MODEL_GONE_PATTERNS, stringifyBody(detail.response));
+
 // 各家錯誤訊息放的位置：OpenAI／Anthropic／Gemini／OpenRouter 在 error.message，
 // SiliconFlow 在 message，Ollama 的 error 直接是字串，也有服務直接回純文字
 const pickProviderMessage = (response) => {
@@ -479,11 +490,16 @@ export const extractProviderMessage = (response) => {
 // Gemini 等服務金鑰錯誤回 400，只能從服務商訊息認出來
 export const API_KEY_MESSAGE_RE = /api[\s_-]?key/i;
 
-// OpenAI（與照它格式回錯誤的相容服務）額度用完時回 429 與這個代碼
-const QUOTA_EXHAUSTED_CODE = "insufficient_quota";
+// OpenAI（與照它格式回錯誤的相容服務）要讀者去付款或調高上限時的代碼：
+// 額度用完、帳號還沒付款（都是 429）、用到自己設的上限（400）
+const QUOTA_EXHAUSTED_CODES = new Set([
+  "insufficient_quota",
+  "billing_not_active",
+  "billing_hard_limit_reached",
+]);
 
 /**
- * 額度用完：狀態碼和一般限流一樣是 429，但等多久都不會恢復，重送幾次都一樣。
+ * 額度用完或還沒付款：狀態碼可能和一般限流一樣是 429，但等多久都不會恢復，重送幾次都一樣。
  *
  * @param {{status: number, response: *}|null|undefined} detail parseHttpError 的結果
  * @returns {boolean}
@@ -491,8 +507,8 @@ const QUOTA_EXHAUSTED_CODE = "insufficient_quota";
 export const isQuotaExhausted = (detail) => {
   const apiError = detail?.response?.error;
   return (
-    apiError?.code === QUOTA_EXHAUSTED_CODE ||
-    apiError?.type === QUOTA_EXHAUSTED_CODE
+    QUOTA_EXHAUSTED_CODES.has(apiError?.code) ||
+    QUOTA_EXHAUSTED_CODES.has(apiError?.type)
   );
 };
 

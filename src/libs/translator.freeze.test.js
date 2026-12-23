@@ -13,6 +13,10 @@ jest.mock("./log", () => ({
 }));
 // CRA 的 Jest 設定 resetMocks: true：預設回傳 undefined（一般網頁），要當成章節 iframe 時在測試裡設定
 jest.mock("./hostRelayout", () => ({ createHostRelayout: jest.fn() }));
+jest.mock("./readerPage", () => ({
+  ...jest.requireActual("./readerPage"),
+  watchPageShown: jest.fn(),
+}));
 // 擴充功能的 runtime：id 有值是還活著，沒有就是已失效（見 libs/extContext.js）
 jest.mock("./browser", () => ({
   get browser() {
@@ -31,6 +35,8 @@ jest.mock("./trustedEvent", () => {
 
 const { apiTranslate } = require("../apis");
 const { createHostRelayout } = require("./hostRelayout");
+const { fakeHostRelayout } = require("./hostRelayout.testUtils");
+const { watchPageShown } = require("./readerPage");
 const { Translator } = require("./translator");
 const { DEFAULT_API_LIST } = require("../config");
 const { CONTEXT_INVALIDATED_MESSAGE, onContextLost } = require("./extContext");
@@ -309,10 +315,13 @@ describe("Translator after the extension context is lost", () => {
       expect(idle.rule.toLang).toBe("zh-TW");
     });
 
-    // 章節 iframe：拿掉載入中的容器後章節變短，要請閱讀器重排一次；監看不能停，譯文還在頁面上
+    // 章節 iframe：拿掉載入中的容器後章節變短，要請閱讀器重排一次；監看不能停，譯文還在頁面上。
+    // 看翻頁的也不能停：不知道讀者翻到哪裡，重排之後會被帶到別的一頁
     test("asks the reader to re-measure once and keeps the layout watch alive", async () => {
-      const relayout = { schedule: jest.fn(), stop: jest.fn() };
+      const relayout = fakeHostRelayout();
+      const stopPageWatch = jest.fn();
       createHostRelayout.mockReturnValue(relayout);
+      watchPageShown.mockReturnValue(stopPageWatch);
       const translator = await start();
       await succeed(["Alpha"]);
       relayout.schedule.mockClear();
@@ -321,6 +330,11 @@ describe("Translator after the extension context is lost", () => {
 
       expect(relayout.schedule).toHaveBeenCalledTimes(1);
       expect(relayout.stop).not.toHaveBeenCalled();
+      expect(stopPageWatch).not.toHaveBeenCalled();
+
+      translator.stop();
+      expect(relayout.stop).toHaveBeenCalledTimes(1);
+      expect(stopPageWatch).toHaveBeenCalledTimes(1);
     });
 
     test("a retry icon left on the page asks for the reload hint instead of resending", async () => {

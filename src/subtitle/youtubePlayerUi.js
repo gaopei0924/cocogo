@@ -3,6 +3,7 @@ import { SUBTITLE_WINDOW_BG } from "../config/setting.js";
 import DomManager from "../libs/domManager.js";
 import { createLogoSVG } from "../libs/svg.js";
 import { Menus } from "./Menus.js";
+import { readYtCcState } from "./captionStatus.js";
 
 /**
  * YouTube 播放器 UI 层。
@@ -17,6 +18,9 @@ export const YT_SUBTITLE_BUTTON_SELECTOR = "button.ytp-subtitles-button";
 
 // 通知淡出的時間（毫秒）：淡出完才把字清掉
 const NOTIFICATION_FADE_MS = 300;
+// CC 按鈕的樣子變了之後等這麼久（毫秒）再重寫選單：播完廣告時，廣告的標記先拿掉、
+// 圖示晚約 90 毫秒才恢復，馬上重寫會閃一下「這部影片沒有字幕」
+const CC_STATE_SETTLE_MS = 300;
 
 /**
  * 异步等待目标 DOM 元素挂载并执行回调。
@@ -62,6 +66,9 @@ export class YouTubePlayerUi {
   #notificationClearTimeout = null;
   // 錯誤說明要顯示到這個時間點；在那之前，一般的進度通知不能把它蓋掉
   #errorNotificationUntil = 0;
+  // 選單開著時留意 YouTube 的 CC 按鈕與廣告狀態（見 #watchCcState）
+  #ccStateObserver = null;
+  #ccStateTimer = null;
 
   /**
    * 创建播放器 UI 管理器。
@@ -107,6 +114,7 @@ export class YouTubePlayerUi {
     this.#toggleButton?.setAttribute("aria-expanded", "true");
     this.#menuManager.show();
     this.updateMenuProps();
+    this.#watchCcState();
     // 用 capture：YouTube 播放器會攔下一部分事件，冒泡階段不一定收得到
     document.addEventListener("pointerdown", this.#onDocumentPointerDown, true);
     document.addEventListener("keydown", this.#onDocumentKeyDown, true);
@@ -119,6 +127,7 @@ export class YouTubePlayerUi {
    */
   #closeMenu() {
     this.#removeMenuDismissListeners();
+    this.#unwatchCcState();
     if (!this.#isMenuShow) return;
     this.#isMenuShow = false;
     this.#toggleButton?.replaceChildren(createLogoSVG());
@@ -133,6 +142,45 @@ export class YouTubePlayerUi {
       true
     );
     document.removeEventListener("keydown", this.#onDocumentKeyDown, true);
+  }
+
+  /**
+   * 選單開著時留意 YouTube 的 CC 按鈕：選單最下面那一行（CC 沒開、沒有字幕…）看的就是它，
+   * 而它會自己變——播完廣告、換影片、字幕軌清單晚一點才載入。狀態真的不一樣了才重寫選單。
+   *
+   * @returns {void}
+   */
+  #watchCcState() {
+    const player = this.#toggleButton?.closest(".html5-video-player");
+    const ccButton = player?.querySelector(YT_SUBTITLE_BUTTON_SELECTOR);
+    if (!ccButton) return;
+
+    let state = readYtCcState(ccButton);
+    this.#ccStateObserver = new MutationObserver(() => {
+      clearTimeout(this.#ccStateTimer);
+      this.#ccStateTimer = setTimeout(() => {
+        const newState = readYtCcState(ccButton);
+        if (newState === state) return;
+        state = newState;
+        this.updateMenuProps();
+      }, CC_STATE_SETTLE_MS);
+    });
+    // 廣告的標記（ad-showing）在播放器的 class 上；「沒有字幕」畫在按鈕裡的圖示上
+    this.#ccStateObserver.observe(player, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+    this.#ccStateObserver.observe(ccButton, {
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+  }
+
+  #unwatchCcState() {
+    clearTimeout(this.#ccStateTimer);
+    this.#ccStateObserver?.disconnect();
+    this.#ccStateObserver = null;
   }
 
   /**
@@ -215,6 +263,7 @@ export class YouTubePlayerUi {
   removeToggleButton() {
     this.#isMenuShow = false;
     this.#removeMenuDismissListeners();
+    this.#unwatchCcState();
     this.#menuManager?.destroy();
     this.#menuManager = null;
     const kissControls =

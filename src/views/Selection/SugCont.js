@@ -1,7 +1,6 @@
 import Typography from "@mui/material/Typography";
 import CircularProgress from "@mui/material/CircularProgress";
 import Divider from "@mui/material/Divider";
-import Alert from "@mui/material/Alert";
 import { apiBaiduSuggest, apiYoudaoSuggest } from "../../apis";
 import Stack from "@mui/material/Stack";
 import { useEffect } from "react";
@@ -11,7 +10,8 @@ import { useI18n } from "../../hooks/I18n";
 import { kissLog } from "../../libs/log";
 
 /**
- * 聯想詞查詢失敗：原始錯誤只寫進 kissLog，畫面只放一句說明（翻譯框在網頁讀得到的 open shadow root 裡）。
+ * 聯想詞查詢失敗：建議只是附帶的，用一行小字帶過，不跳紅框（字典也失敗時會疊成兩個紅框）。
+ * 原始錯誤只寫進 kissLog（翻譯框在網頁讀得到的 open shadow root 裡）。
  *
  * @param {Object} props
  * @param {string} props.error useAsyncNow 回傳的錯誤訊息
@@ -21,7 +21,11 @@ function SugError({ error }) {
   useEffect(() => {
     kissLog("suggest lookup error: ", error);
   }, [error]);
-  return <Alert severity="error">{i18n("dict_lookup_failed")}</Alert>;
+  return (
+    <Typography variant="caption" component="div" color="text.secondary">
+      {i18n("dict_source_failed").replace("{0}", () => i18n("english_suggest"))}
+    </Typography>
+  );
 }
 
 /**

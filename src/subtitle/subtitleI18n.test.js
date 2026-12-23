@@ -1,4 +1,5 @@
 import { I18N, newI18n } from "../config/i18n";
+import { getCaptionLangName } from "./captionStatus";
 
 // YouTube 字幕翻譯失敗、AI 斷句失敗時給使用者看的文案：五種介面語言都要有，繁中用台灣說法與全形標點
 const UI_LANG_CODES = ["zh", "en", "zh_TW", "ja", "ko"];
@@ -90,6 +91,85 @@ describe("字幕失敗提示的文案", () => {
       ]);
     });
     expect(I18N.show_subtitle_list.zh_TW).toBe("顯示字幕清單");
+  });
+});
+
+// 沒有雙語字幕時，選單最下面那一行寫的原因
+describe("選單上沒有雙語字幕的原因", () => {
+  const REASON_KEYS = [
+    "subtitles_cc_off",
+    "subtitles_none",
+    "subtitles_already_target_lang",
+    "subtitles_pick_other_lang",
+  ];
+
+  test.each(REASON_KEYS)("%s 五種介面語言都有文字，各不相同", (key) => {
+    const texts = UI_LANG_CODES.map((lang) => I18N[key]?.[lang]);
+    texts.forEach((text, index) => {
+      expect([UI_LANG_CODES[index], typeof text]).toEqual([
+        UI_LANG_CODES[index],
+        "string",
+      ]);
+      expect(text.trim()).not.toBe("");
+    });
+    expect(new Set(texts).size).toBe(UI_LANG_CODES.length);
+  });
+
+  test("CC 沒開時說清楚要按哪裡", () => {
+    expect(I18N.subtitles_cc_off.zh_TW).toBe("CC 字幕沒開，按這裡打開");
+    expect(I18N.subtitles_none.zh_TW).toBe("這部影片沒有字幕");
+  });
+
+  test("字幕已經是目標語言時，用介面語言說出是哪一種語言", () => {
+    UI_LANG_CODES.forEach((lang) => {
+      expect([lang, I18N.subtitles_already_target_lang[lang]]).toEqual([
+        lang,
+        expect.stringContaining("{lang}"),
+      ]);
+    });
+    const sentence = (uiLang, captionLang) =>
+      newI18n(uiLang)("subtitles_already_target_lang").replace(
+        "{lang}",
+        getCaptionLangName(captionLang, uiLang)
+      );
+    // 影片常常也有別的語言的字幕，是 YouTube 自己選了中文那一軌：說清楚是「現在選的」
+    expect(sentence("zh_TW", "zh-Hant")).toBe(
+      "現在選的就是中文字幕，不用翻譯。"
+    );
+    expect(sentence("zh_TW", "en-US")).toBe("現在選的就是英文字幕，不用翻譯。");
+    expect(sentence("zh", "zh-CN")).toBe("现在选的就是中文字幕，不用翻译。");
+    expect(sentence("en", "zh-TW")).toBe(
+      "The selected subtitles are already in Chinese. No translation needed."
+    );
+    expect(sentence("ja", "zh-TW")).toBe(
+      "選択中の字幕は中国語なので、翻訳は不要です。"
+    );
+    expect(sentence("ko", "zh-TW")).toBe(
+      "지금 선택한 자막이 중국어이므로 번역할 필요가 없습니다."
+    );
+  });
+});
+
+describe("選單的「字幕大小」", () => {
+  test.each(["subtitle_size", "subtitle_size_smaller", "subtitle_size_larger"])(
+    "%s 五種介面語言都有文字",
+    (key) => {
+      UI_LANG_CODES.forEach((lang) => {
+        expect([lang, typeof I18N[key]?.[lang]]).toEqual([lang, "string"]);
+        expect(I18N[key][lang].trim()).not.toBe("");
+      });
+    }
+  );
+
+  test("兩顆按鈕的名稱聽得出是哪一顆", () => {
+    expect(I18N.subtitle_size.zh_TW).toBe("字幕大小");
+    expect(I18N.subtitle_size_smaller.zh_TW).toBe("縮小字幕");
+    expect(I18N.subtitle_size_larger.zh_TW).toBe("放大字幕");
+    UI_LANG_CODES.forEach((lang) => {
+      expect(I18N.subtitle_size_smaller[lang]).not.toBe(
+        I18N.subtitle_size_larger[lang]
+      );
+    });
   });
 });
 

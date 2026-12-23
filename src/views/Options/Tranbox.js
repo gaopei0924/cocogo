@@ -34,7 +34,8 @@ import { isExt } from "../../libs/client";
 import { useApiList } from "../../hooks/Api";
 import ValidationInput from "../../hooks/ValidationInput";
 import { usePromptList } from "../../hooks/Prompt";
-import { getStaleApiSelect } from "./staleApiSelect";
+import { getApiSelect } from "./apiMenuItems";
+import RefreshHint from "./RefreshHint";
 
 /**
  * 划词翻译框 (Tranbox) 样式与交互配置面板组件
@@ -111,24 +112,35 @@ export default function Tranbox() {
     blacklist = "",
   } = tranboxSetting;
 
-  // 選用的服務已被刪除或停用時，選單補上標示用的選項，不留一片空白（見 staleApiSelect.js）；
+  // 選服務的選單：能直接用的排前面，沒填金鑰、停用、已刪除的標出來（見 apiMenuItems.js）；
   // 多選的翻譯服務每一個找不到的各補一個，點一下就能從清單拿掉
-  const staleApis = getStaleApiSelect({
+  const apisSelect = getApiSelect({
     value: apiSlugs,
     options: enabledApis,
     transApis,
     i18n,
   });
-  const staleAiDictApi = getStaleApiSelect({
+  const aiDictSelect = getApiSelect({
     value: aiDictApiSlug,
     options: aiEnabledApis,
     transApis,
     i18n,
+    leading: [
+      <MenuItem key="-" value="-">
+        {i18n("disable")}
+      </MenuItem>,
+    ],
+    aiUsage: {
+      off: i18n("ai_dict_api_off_helper"),
+      on: i18n("ai_dict_api_on_helper"),
+    },
   });
 
   return (
     <Box>
       <Stack spacing={3}>
+        <RefreshHint />
+
         {/* 开关：是否启用划词翻译触发小按钮与悬浮翻译框 */}
         <FormControlLabel
           control={
@@ -160,16 +172,12 @@ export default function Tranbox() {
                 onChange={handleChange}
                 SelectProps={{
                   multiple: true,
+                  renderValue: apisSelect.renderValue,
                 }}
-                error={staleApis.error}
-                helperText={staleApis.helperText}
+                error={apisSelect.error}
+                helperText={apisSelect.helperText}
               >
-                {enabledApis.map((api) => (
-                  <MenuItem key={api.apiSlug} value={api.apiSlug}>
-                    {api.apiName}
-                  </MenuItem>
-                ))}
-                {staleApis.items}
+                {apisSelect.items}
               </TextField>
             </Grid>
             {/* 对单个英文单词是否跳过完整的大模型/机翻 (直接使用词典)，以此提高查词效率与节省 token 额度 */}
@@ -277,19 +285,14 @@ export default function Tranbox() {
                 select
                 size="small"
                 name="aiDictApiSlug"
+                SelectProps={{ renderValue: aiDictSelect.renderValue }}
                 value={aiDictApiSlug}
                 label={i18n("ai_dict_api", "AI词典接口")}
                 onChange={handleChange}
-                error={staleAiDictApi.error}
-                helperText={staleAiDictApi.helperText}
+                error={aiDictSelect.error}
+                helperText={aiDictSelect.helperText}
               >
-                <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
-                {aiEnabledApis.map((api) => (
-                  <MenuItem value={api.apiSlug} key={api.apiSlug}>
-                    {api.apiName}
-                  </MenuItem>
-                ))}
-                {staleAiDictApi.items}
+                {aiDictSelect.items}
               </TextField>
             </Grid>
             {/* AI 词典提示词来源：跟随接口默认配置，或指定全局词典提示词。 */}
@@ -550,6 +553,7 @@ export default function Tranbox() {
                   value={tranboxShortcut}
                   onChange={handleShortcutInput}
                   label={i18n("trigger_tranbox_shortcut")}
+                  anchor="tranboxShortcut"
                 />
               </Grid>
             )}

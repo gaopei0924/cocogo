@@ -28,6 +28,7 @@ import {
   MSG_TRANS_GETRULE,
   MSG_TRANS_PUTRULE,
   MSG_TRANS_REFRESH,
+  MSG_TRANS_STATE_CHANGED,
   MSG_OPEN_TRANBOX,
   MSG_TRANSBOX_TOGGLE,
   MSG_POPUP_TOGGLE,
@@ -54,6 +55,8 @@ import { createReloadHintTexts, showReloadHint } from "./reloadHint";
 import { pickTopFrameState, pickUsableFramePatch } from "./frameState";
 import { getSettingWithDefault, onStorageKeyChanged } from "./storage";
 import { diffLiveSetting } from "./liveSetting";
+import { isReaderSite } from "./readerPage";
+import { watchReaderPagePress } from "./readerPagePress";
 
 /**
  * 解析網頁可觸達管道（油猴模式的 window message）送來的訊息。
@@ -123,6 +126,9 @@ export default class TranslatorManager {
   #frameContextLostHandler = null;
   #reloadHintTexts = null; // 「請重新整理頁面」的文字，趁執行環境還活著時先準備好
   #reloadHintRequested = false; // 子 frame 只請頂層提示一次
+
+  // 閱讀器的章節 frame：點書頁、按 Esc 時請頂層收起面板（見 libs/readerPagePress.js）
+  #stopReaderPagePressWatch = null;
 
   // 設定頁存了新的翻譯服務、金鑰、提示詞時，開著的分頁直接換上（見 #refreshLiveSetting）。
   // 只用於擴充功能模式；每個分頁的每個 frame 都會收到通知，先等一下合併連續的寫入再讀
@@ -212,6 +218,9 @@ export default class TranslatorManager {
     if (!this.#transboxOnly) {
       this.#setupSpaListeners();
     }
+    if (!this.#transboxOnly && this.#isIframe && isReaderSite()) {
+      this.#stopReaderPagePressWatch = watchReaderPagePress();
+    }
     if (!this.#isUserscript) {
       this.#setupContextWatch();
       this.#setupSettingWatch();
@@ -266,6 +275,8 @@ export default class TranslatorManager {
     this.#teardownSpaListeners();
     this.#teardownContextWatch();
     this.#teardownSettingWatch();
+    this.#stopReaderPagePressWatch?.();
+    this.#stopReaderPagePressWatch = null;
 
     if (this.#isUserscript) {
       // 🔒 與 #setupMessageListeners 對稱：只有油猴 iframe 註冊過 window message 監聽
@@ -331,6 +342,11 @@ export default class TranslatorManager {
       this._fabManager = new FabManager({
         processActions: this.#processActions.bind(this),
         fabConfig: this.#cloneConfig(this.#fabConfig),
+        // 網站換頁時換掉整個 <body>，懸浮球會用這份設定重建（見 restart）：
+        // 記下使用者剛拖到的地方，球才不會跳回載入網頁時的位置
+        onMoved: (position) => {
+          this.#fabConfig = { ...this.#fabConfig, ...position };
+        },
       });
     }
   }
@@ -842,16 +858,23 @@ export default class TranslatorManager {
   /**
    * 处理扩展 background 发送的 runtime 消息。
    *
-   * 頂層 frame 經 background 廣播的轉發（frameRelay）另外處理，不回覆：
+   * 頂層 frame 經 background 廣播的轉發（frameRelay）另外處理，除了重新翻譯了幾段都不回覆：
    * background 不需要結果，回覆內容也不該帶出設定。
    */
   #handleBrowserMessage(message, sender, sendResponse) {
-    if (message?.frameRelay) {
-      this.#handleFrameRelay(message);
-      return false;
-    }
+    const result = message?.frameRelay
+      ? this.#handleFrameRelay(message)
+      : this.#processActions(message, true);
 
-    const result = this.#processActions(message, true);
+    // 「重新翻譯畫面上的段落」只有真的重送了的 frame 回覆 { retranslated: 段數 }：訊息送到每個 frame，
+    // 先回覆的算數，沒有東西可送的 frame（例如 Kobo 的頂層）回覆了，按按鈕的人就以為一段都沒送
+    if (message?.action === MSG_TRANS_REFRESH) {
+      if (!result?.retranslated) return false;
+      sendResponse({ retranslated: result.retranslated });
+      return true;
+    }
+    if (message?.frameRelay) return false;
+
     // 「打開翻譯框」只有接手的 frame 回覆 { handled: true }，其餘 frame 不回覆：
     // 背景頁靠有沒有人回覆，判斷要不要再請頂層開空白框（見 libs/tranboxRouting.js）。
     // 這個指令的回覆也不必再附上規則與設定
@@ -898,10 +921,11 @@ export default class TranslatorManager {
    * 頂層 frame 是發起端、動作已在本地套用過，所以忽略；iframe 只接受可轉發的動作，
    * 並以 fromExt 處理，不再轉發一次（background 的廣播本來就送達每個 frame）。
    * @param {{action?: unknown, args?: unknown}} message
+   * @returns {Object|undefined} 同 #processActions；忽略時是 undefined
    */
   #handleFrameRelay({ action, args } = {}) {
     if (!this.#isIframe || !isFrameRelayAction(action)) return;
-    this.#processActions({ action, args }, true);
+    return this.#processActions({ action, args }, true);
   }
 
   /**
@@ -1039,6 +1063,8 @@ export default class TranslatorManager {
    * - 油猴模式：沒有 background，沿用 postMessage 轉發給直接子 iframe，由子 iframe 再往下轉發。
    * @param {string} action
    * @param {unknown} args
+   * @returns {Promise<unknown>|undefined} background 的回答（見 libs/frameRelay.js 的 relayToFrames）；
+   *   送不出去時是 undefined，沒有經 background 轉發時不是 Promise
    */
   #relayToFrames(action, args) {
     const relayArgs = sanitizeFrameRelayArgs(action, args);
@@ -1051,14 +1077,22 @@ export default class TranslatorManager {
     }
     if (this.#isIframe) return;
 
-    // 單向通知：擴充功能 context 失效等失敗只記錄；同步丟出的錯誤也接住
+    // 擴充功能 context 失效等失敗只記錄；同步丟出的錯誤也接住
     try {
-      Promise.resolve(
+      return Promise.resolve(
         sendBgMsg(MSG_RELAY_TO_FRAMES, { action, args: relayArgs })
       ).catch((err) => kissLog("relay to frames", err));
     } catch (err) {
       kissLog("relay to frames", err);
     }
+  }
+
+  /**
+   * 請網頁上開著的面板跟著更新：快速鍵、手勢、懸浮球、工具列面板都能開關翻譯，
+   * 面板不更新的話，開關會和頁面相反（見 views/Action）。沒有開著面板時沒有人在聽。
+   */
+  #notifyPanel() {
+    publishInnerAction({ action: MSG_TRANS_STATE_CHANGED });
   }
 
   /**
@@ -1092,26 +1126,31 @@ export default class TranslatorManager {
 
     // 非 background 指令需要主动同步给子 iframe，保持多 frame 页面状态一致。
     // background 的指令本來就會送達每個 frame，不再二次廣播。
-    if (!fromExt && isFrameRelayAction(action)) {
-      this.#relayToFrames(action, args);
-    }
+    const relayed =
+      !fromExt && isFrameRelayAction(action)
+        ? this.#relayToFrames(action, args)
+        : undefined;
 
     logger.debug("process action:", action, args);
 
     switch (action) {
       case MSG_TRANS_TOGGLE:
         this._translator?.toggle();
+        this.#notifyPanel();
         break;
       case MSG_TRANS_TOGGLE_ONLY:
         this._translator?.toggleTransOnly();
+        this.#notifyPanel();
         break;
       case MSG_TRANS_TOGGLE_STYLE:
         this._translator?.toggleStyle();
+        this.#notifyPanel();
         break;
       case MSG_TRANS_GETRULE:
         break;
       case MSG_TRANS_PUTRULE:
         this.#applyRulePatch(args);
+        this.#notifyPanel();
         break;
       case MSG_OPEN_TRANBOX:
         // 走模組內的通道而不是 document 事件，網頁無法直接偽造 cocogo_inner（見 libs/innerChannel.js）。
@@ -1138,10 +1177,17 @@ export default class TranslatorManager {
       case MSG_HOVERNODE_TOGGLE:
         this._translator?.toggleHoverNode();
         break;
-      case MSG_TRANS_REFRESH:
-        // 各 frame 各自重送自己畫面上的段落；畫面上沒有段落的 frame 什麼都不做
-        this._translator?.retranslateVisible();
-        break;
+      case MSG_TRANS_REFRESH: {
+        // 各 frame 各自重送自己畫面上的段落；畫面上沒有段落的 frame 什麼都不做。
+        // 回報重送了幾段，按鈕才不會一段都沒送也說「已要求」
+        const retranslated = this._translator?.retranslateVisible() || 0;
+        if (fromExt || retranslated > 0) return { retranslated };
+        // 網頁面板還要看 iframe 有沒有：Kobo 畫面上的段落在章節 iframe 裡，頂層自己是 0 段。
+        // 頂層自己有重送時不必等，說明才能馬上出現
+        return Promise.resolve(relayed).then((reply) => ({
+          retranslated: reply?.retranslated || 0,
+        }));
+      }
       case MSG_INPUT_TRANSLATE:
         this._inputTranslator?.handleTranslate();
         break;

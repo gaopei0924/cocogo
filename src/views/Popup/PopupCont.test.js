@@ -23,8 +23,8 @@ const MOCK_TEXTS = {
   translate_alt: "翻譯",
   text_style_alt: "譯文樣式",
   lang_auto_detect: "自動偵測",
-  popup_rule_saved: "已儲存本站規則：{0}",
-  popup_rule_save_failed: "本站規則儲存失敗，請稍後再試。",
+  popup_rule_saved: "已記住這個網站的設定：{0}",
+  popup_rule_save_failed: "這個網站的設定沒有存起來，請稍後再試。",
   popup_rule_disabled_exists: "{0} 已經有一條停用的規則。",
   popup_blacklist_added: "已加入黑名單：{0}",
   popup_blacklist_removed_one: "已移出黑名單：{0}",
@@ -79,6 +79,13 @@ jest.mock("../../hooks/CustomStyles", () => ({
 
 jest.mock("../../libs/cache", () => ({
   tryClearCaches: jest.fn(() => Promise.resolve(true)),
+}));
+
+// 「更多選項」展開還是收起存在儲存裡（libs/storage.js 會連帶載入擴充功能 API）。
+// 這裡要看的東西多半在裡面，當成使用者上次留著展開；收起時的樣子見 PopupCont.moreOptions.test.js
+jest.mock("../../libs/storage", () => ({
+  getPanelState: async () => ({ moreOptions: true }),
+  putPanelState: async () => {},
 }));
 
 // rules.js 連帶載入儲存與擴充功能 API，這裡只留 PopupCont 用到的；
@@ -162,6 +169,22 @@ async function render(props = {}) {
         combobox.dispatchEvent(
           new MouseEvent("mousedown", { bubbles: true, button: 0 })
         );
+      });
+    },
+    // 「套用到哪個網站」：面板上最後一個下拉選單
+    pickSite: async (site) => {
+      const combobox = [...container.querySelectorAll('[role="combobox"]')].at(
+        -1
+      );
+      await act(async () => {
+        combobox.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, button: 0 })
+        );
+      });
+      await act(async () => {
+        container
+          .querySelector(`[role="option"][data-value="${site}"]`)
+          .click();
       });
     },
     unmount: () => {
@@ -382,15 +405,208 @@ describe("PopupCont", () => {
       expect.objectContaining({ pattern: "example.com" })
     );
     // 還沒存好就不能說存好了
-    expect(view.container.textContent).not.toContain("已儲存本站規則");
+    expect(view.container.textContent).not.toContain("已記住這個網站的設定");
 
     await act(async () => {
       finishSave();
     });
     await flush();
 
-    expect(view.container.textContent).toContain("已儲存本站規則：example.com");
+    expect(view.container.textContent).toContain(
+      "已記住這個網站的設定：example.com"
+    );
     expect(view.query(".MuiAlert-filledSuccess")).not.toBe(null);
+    view.unmount();
+  });
+
+  // 版面實際怎麼排由 e2e 第 24 組驗；這裡守住「以頁尾為準、往上長、整條寬」這幾個設定
+  test.each([
+    ["網頁上的面板", true],
+    ["工具列面板", false],
+  ])("%s：操作後的提示放在「設定」正上方", async (_name, isContent) => {
+    sendBgMsg.mockResolvedValue([]);
+    saveRule.mockResolvedValue(undefined);
+    const view = await render({ isContent });
+    await act(async () => view.button("save_rule").click());
+    await flush();
+
+    const snackbar = view.query(".MuiSnackbar-root");
+    expect(snackbar.textContent).toContain("已記住這個網站的設定");
+    // 行內樣式才蓋得掉 MUI 在寬畫面上置中的 @media 規則
+    expect(snackbar.style.position).toBe("absolute");
+    expect(snackbar.style.bottom).toBe("calc(100% + 8px)");
+    expect(snackbar.style.left).toBe("8px");
+    expect(snackbar.style.right).toBe("8px");
+    expect(snackbar.style.transform).toBe("none");
+    // 提示還沒消失就打開下拉選單：選單（MUI 的 modal 是 1300）在上面，選項不會被蓋住
+    expect(Number(snackbar.style.zIndex)).toBeLessThan(1300);
+
+    const footer = snackbar.parentElement;
+    expect(getComputedStyle(footer).position).toBe("relative");
+    expect(footer.contains(view.button("setting"))).toBe(true);
+    expect(footer.contains(view.query('input[name="transOnly"]'))).toBe(false);
+    view.unmount();
+  });
+
+  // 提示往上長，越長越靠近「隱藏原文」：太長的網域（或本機檔案的路徑）只留頭尾
+  test("提示裡太長的網域只留頭尾，存進去的還是完整的", async () => {
+    const LONG = "a-really-long-subdomain.some-company-name.example.com";
+    getCurTab.mockResolvedValue({ id: 1, url: `https://${LONG}/a` });
+    const view = await render();
+    await act(async () => view.button("save_rule").click());
+    await flush();
+
+    const message = view.query(".MuiSnackbar-root").textContent;
+    expect(message).toMatch(
+      /^已記住這個網站的設定：a-really-long-s\.\.\..*example\.com$/
+    );
+    expect(message).not.toContain(LONG);
+    expect(saveRule).toHaveBeenCalledWith(
+      expect.objectContaining({ pattern: LONG })
+    );
+    view.unmount();
+  });
+
+  test.each([
+    ["一般的提示 3 秒後收起來", null, 3000],
+    ["錯誤要讀完、照著做，留 10 秒", new Error("storage quota"), 10000],
+  ])("%s", async (_name, error, duration) => {
+    jest.useFakeTimers();
+    try {
+      if (error) saveRule.mockRejectedValue(error);
+      const view = await render();
+      await act(async () => view.button("save_rule").click());
+      await flush();
+
+      const message = () => view.query(".MuiSnackbar-root");
+      expect(message().textContent).not.toBe("");
+      act(() => jest.advanceTimersByTime(duration - 100));
+      expect(message()).not.toBeNull();
+      act(() => jest.advanceTimersByTime(200));
+      act(() => jest.advanceTimersByTime(1000)); // 收起來的動畫也跑完
+      expect(message()).toBeNull();
+      view.unmount();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  describe("前一則提示還在的時候", () => {
+    // 網頁上的面板把點擊攔在面板裡（Action/Draggable.js），MUI 掛在 document 上的監聽收不到
+    const keepInside = (e) => e.stopPropagation();
+    const advance = (ms) => act(() => jest.advanceTimersByTime(ms));
+    const message = (view) => view.query(".MuiSnackbar-root");
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      document.body.addEventListener("click", keepInside);
+    });
+    afterEach(() => {
+      document.body.removeEventListener("click", keepInside);
+      jest.useRealTimers();
+    });
+
+    const renderPanel = (
+      processActions = jest.fn(() => ({ retranslated: 1 }))
+    ) =>
+      render({
+        rule: { transOpen: "true", textStyle: "", apiSlug: "", toLang: "ja" },
+        processActions,
+        isContent: true,
+      });
+    const press = async (view, name) => {
+      await act(async () => view.button(name).click());
+      await flush();
+    };
+
+    // 提示蓋在「更多選項」上面，錯誤還會留 10 秒。收的時機不能太早：
+    // 點擊才進行到一半就重畫，開關會被還原成原來的樣子，按了沒有反應
+    test("按面板上別的開關：照樣切換，提示也收起來", async () => {
+      const processActions = jest.fn();
+      const view = await renderPanel(processActions);
+      sendBgMsg.mockRejectedValue(new Error("storage quota"));
+      await press(view, "save_rule");
+      expect(view.query(".MuiAlert-filledError")).not.toBeNull();
+
+      await act(async () => view.query('input[name="transOnly"]').click());
+      expect(processActions).toHaveBeenCalledWith({
+        action: MSG_TRANS_PUTRULE,
+        args: { transOnly: "true" },
+      });
+      advance(1000); // 收起來的動畫
+      expect(message(view)).toBeNull();
+      view.unmount();
+    });
+
+    // 以前第二則會照第一則剩下的時間收掉，只閃一下
+    test.each([
+      ["別的提示", "save_rule", "已記住這個網站的設定：localhost"],
+      ["同樣的提示", "retranslate_visible", "popup_retranslate_sent"],
+    ])("接著又來%s：從頭計時", async (_name, button, text) => {
+      const view = await renderPanel();
+      sendBgMsg.mockResolvedValue({ pattern: "localhost", removed: false });
+
+      await press(view, "retranslate_visible");
+      expect(message(view).textContent).toBe("popup_retranslate_sent");
+      advance(2900);
+      await press(view, button);
+      expect(view.queryAll(".MuiSnackbar-root")).toHaveLength(1);
+      expect(message(view).textContent).toBe(text);
+      // 分兩次走：時間到了之後，收起來的動畫要下一次才跑得完
+      advance(1500);
+      advance(1300);
+      expect(message(view)).not.toBeNull();
+
+      advance(300);
+      advance(1000);
+      expect(message(view)).toBeNull();
+      view.unmount();
+    });
+
+    // 滑鼠停在提示上時 MUI 會停止倒數：去按被它蓋住的「更多選項」，提示就一直不走
+    test("滑鼠停在提示上不會自己收，點提示的任何地方就收起來", async () => {
+      const view = await renderPanel();
+      await press(view, "retranslate_visible");
+      const text = view.query(".MuiAlert-message");
+      act(() => {
+        text.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      });
+      advance(5000);
+      advance(1000);
+      expect(message(view)).not.toBeNull();
+
+      await act(async () => text.click());
+      advance(1000);
+      expect(message(view)).toBeNull();
+      view.unmount();
+    });
+
+    test("提示上的叉叉跟著介面語言，按了就收起來", async () => {
+      const view = await renderPanel();
+      await press(view, "retranslate_visible");
+      const close = message(view).querySelector("button");
+      expect(close.getAttribute("aria-label")).toBe("close");
+
+      await act(async () => close.click());
+      advance(1000);
+      expect(message(view)).toBeNull();
+      view.unmount();
+    });
+  });
+
+  test("「設定」只有一顆，而且固定在捲動的內容外面", async () => {
+    const view = await render();
+    const scroller = view
+      .queryAll("div")
+      .find((el) => getComputedStyle(el).overflowY === "auto");
+
+    expect(
+      view.queryAll("button").filter((b) => b.textContent === "setting")
+    ).toHaveLength(1);
+    expect(scroller.contains(view.button("setting"))).toBe(false);
+    // 內容都在捲動的那一層裡：最上面的開關與最下面的「重新翻譯」
+    expect(scroller.contains(view.query('input[name="transOnly"]'))).toBe(true);
+    expect(scroller.contains(view.button("retranslate_visible"))).toBe(true);
     view.unmount();
   });
 
@@ -404,9 +620,9 @@ describe("PopupCont", () => {
     await flush();
 
     expect(view.container.textContent).toContain(
-      "本站規則儲存失敗，請稍後再試。"
+      "這個網站的設定沒有存起來，請稍後再試。"
     );
-    expect(view.container.textContent).not.toContain("已儲存本站規則");
+    expect(view.container.textContent).not.toContain("已記住這個網站的設定");
     expect(view.query(".MuiAlert-filledError")).not.toBe(null);
     // 錯誤細節仍然留在記錄裡，方便查原因
     expect(kissLog).toHaveBeenCalledWith("save rule", expect.any(Error));
@@ -427,7 +643,9 @@ describe("PopupCont", () => {
     expect(view.container.textContent).toContain(
       "example.com 已經有一條停用的規則。"
     );
-    expect(view.container.textContent).not.toContain("本站規則儲存失敗");
+    expect(view.container.textContent).not.toContain(
+      "這個網站的設定沒有存起來"
+    );
     expect(view.query(".MuiAlert-filledError")).not.toBe(null);
     view.unmount();
   });
@@ -452,9 +670,9 @@ describe("PopupCont", () => {
     );
     expect(saveRule).not.toHaveBeenCalled();
     expect(view.container.textContent).toContain(
-      "本站規則儲存失敗，請稍後再試。"
+      "這個網站的設定沒有存起來，請稍後再試。"
     );
-    expect(view.container.textContent).not.toContain("已儲存本站規則");
+    expect(view.container.textContent).not.toContain("已記住這個網站的設定");
     view.unmount();
   });
 
@@ -475,7 +693,7 @@ describe("PopupCont", () => {
   // file:// 頁面的網域選項是解碼後的本機路徑，可能含有 $&、$$ 這類 String.replace 的替換樣式
   const DOLLAR_PATH = "/Users/me/Books/a$&b$$c.txt";
   test.each([
-    ["save_rule", "", `已儲存本站規則：${DOLLAR_PATH}`],
+    ["save_rule", "", `已記住這個網站的設定：${DOLLAR_PATH}`],
     ["add_to_blacklist", "", `已加入黑名單：${DOLLAR_PATH}`],
     ["remove_from_blacklist", DOLLAR_PATH, `已移出黑名單：${DOLLAR_PATH}`],
   ])(
@@ -498,12 +716,18 @@ describe("PopupCont", () => {
     }
   );
 
-  test.each([
+  // 收在「更多選項」裡的開關：說明看得見，也接在開關上
+  const INLINE_HINTS = [
     ["autoScan", "autoscan_hint"],
     ["scanAll", "scan_all_nodes_hint"],
     ["hasRichText", "richtext_hint"],
     ["isPlainText", "plain_text_hint"],
-  ])(
+    ["tranboxEnabled", "popup_selection_hint"],
+    // 這裡的假設定沒有這兩項的快速鍵
+    ["mouseHoverEnabled", "popup_hover_hint_no_key"],
+    ["inputTransEnabled", "popup_input_hint_no_key"],
+  ];
+  test.each(INLINE_HINTS)(
     "the %s switch input is described by its hint for screen readers",
     async (name, hintKey) => {
       const view = await render();
@@ -514,36 +738,115 @@ describe("PopupCont", () => {
       const hint = view.query(`[id="${describedBy}"]`);
 
       expect(hint.textContent).toBe(hintKey);
+      expect(hint.hidden).toBe(false);
       view.unmount();
     }
   );
 
-  test("hovering a switch shows its hint inside the panel, not on the host page", async () => {
-    const view = await render();
-    const label = view.query('input[name="autoScan"]').closest("label");
+  // 說明泡泡以前 0.1 秒就跳出來、還會接住滑鼠：從「翻譯」移到「隱藏原文」的路上跳出別的開關的說明，
+  // 剛好蓋在「隱藏原文」上，按下去沒有反應
+  describe("說明泡泡", () => {
+    const switchLabel = (view, name) =>
+      view.query(`input[name="${name}"]`).closest("label");
+    const send = (el, type) =>
+      act(() => {
+        el.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+      });
+    const advance = (ms) =>
+      act(() => {
+        jest.advanceTimersByTime(ms);
+      });
+    const hints = (view) =>
+      view.queryAll('[role="tooltip"]').map((el) => el.textContent);
 
-    await act(async () => {
-      label.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-      // MUI Tooltip 預設延遲 100ms 才打開
-      await new Promise((resolve) => setTimeout(resolve, 150));
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    // 「隱藏原文」打開時，底下的「滑鼠停留時顯示原文」也有說明
+    const renderWithHints = () =>
+      render({
+        rule: {
+          transOpen: "true",
+          transOnly: "true",
+          textStyle: "",
+          apiSlug: "",
+          fromLang: "auto",
+          toLang: "zh-TW",
+        },
+      });
+    const SITE_AUTO_HINT = "每次打開 example.com 都會自動翻譯";
+
+    test("滑鼠停住 0.6 秒才出現，畫在面板裡面，而且不接滑鼠", async () => {
+      const view = await renderWithHints();
+      const label = switchLabel(view, "siteAuto");
+
+      send(label, "mouseover");
+      advance(550);
+      expect(hints(view)).toEqual([]);
+
+      advance(100);
+      expect(hints(view)).toEqual([SITE_AUTO_HINT]);
+      expect(
+        getComputedStyle(view.query('[role="tooltip"]')).pointerEvents
+      ).toBe("none");
+      // 開關原本的名稱不能被說明蓋掉（Tooltip 預設會在子元素加 aria-label）
+      expect(label.hasAttribute("aria-label")).toBe(false);
+      view.unmount();
     });
 
-    const tooltip = view.query('[role="tooltip"]');
-    expect(tooltip.textContent).toBe("autoscan_hint");
-    // 開關原本的名稱不能被說明蓋掉（Tooltip 預設會在子元素加 aria-label）
-    expect(label.hasAttribute("aria-label")).toBe(false);
-    view.unmount();
+    test("滑鼠只是經過就不出現；出現過一次之後，移到下一個開關一樣要停住", async () => {
+      const view = await renderWithHints();
+      const first = switchLabel(view, "siteAuto");
+      const second = switchLabel(view, "transOnlyRevert");
+
+      send(first, "mouseover");
+      advance(300);
+      send(first, "mouseout");
+      advance(1000);
+      expect(hints(view)).toEqual([]);
+
+      send(first, "mouseover");
+      advance(650);
+      expect(hints(view)).toEqual([SITE_AUTO_HINT]);
+      send(first, "mouseout");
+      send(second, "mouseover");
+      advance(550);
+      expect(hints(view)).not.toContain("transonly_revert_hint");
+      advance(100);
+      expect(hints(view)).toContain("transonly_revert_hint");
+      view.unmount();
+    });
+
+    test("用鍵盤移到開關上，說明照樣出現", async () => {
+      const view = await renderWithHints();
+
+      act(() => view.query('input[name="siteAuto"]').focus());
+      advance(650);
+
+      expect(hints(view)).toEqual([SITE_AUTO_HINT]);
+      view.unmount();
+    });
+
+    test("「更多選項」裡的說明直接寫在開關下面，不再跳泡泡", async () => {
+      const view = await renderWithHints();
+
+      send(switchLabel(view, "autoScan"), "mouseover");
+      advance(2000);
+
+      expect(hints(view)).toEqual([]);
+      view.unmount();
+    });
   });
 
-  test("each hint id is unique so the four switches are not mixed up", async () => {
+  test("each hint id is unique so the switches are not mixed up", async () => {
     const view = await render();
 
-    const ids = ["autoScan", "scanAll", "hasRichText", "isPlainText"].map(
+    const ids = ["siteAuto", ...INLINE_HINTS.map(([name]) => name)].map(
       (name) =>
         view.query(`input[name="${name}"]`).getAttribute("aria-describedby")
     );
 
-    expect(new Set(ids).size).toBe(4);
+    expect(new Set(ids).size).toBe(INLINE_HINTS.length + 1);
     view.unmount();
   });
 
@@ -599,7 +902,9 @@ describe("PopupCont service without an API key", () => {
     });
 
     const note = [...view.queryAll(".MuiTypography-caption")].find(
-      (node) => node.textContent === "Google 翻譯（OpenAI 尚未設定金鑰）"
+      // 後面還有「填入金鑰」的連結
+      (node) =>
+        node.textContent.startsWith("Google 翻譯（OpenAI 尚未設定金鑰）")
     );
     expect(note).toBeTruthy();
     const combobox = serviceField(view).querySelector('[role="combobox"]');
@@ -655,28 +960,39 @@ describe("PopupCont service without an API key", () => {
 
   // 提示旁的「填入金鑰」直接打開設定頁的 API 設定（Popup 與網頁內面板各自傳入怎麼打開）
   test("offers a button that opens the API settings", async () => {
-    const handleOpenApiSetting = jest.fn();
+    const handleOpenSetting = jest.fn();
     const view = await renderWith(
       { transApis: [openai()], thirdPartyConsent: "unset" },
-      { handleOpenApiSetting }
+      { handleOpenSetting }
     );
 
     const button = view.button("填入金鑰");
     expect(button).toBeTruthy();
     act(() => button.click());
-    expect(handleOpenApiSetting).toHaveBeenCalledTimes(1);
-    // 帶上缺金鑰的服務，設定頁才會直接選好它，不用在清單裡找
-    expect(handleOpenApiSetting).toHaveBeenCalledWith(openai().apiSlug);
+    expect(handleOpenSetting).toHaveBeenCalledTimes(1);
+    // 帶上缺金鑰的服務，設定頁才會直接選好它，不用在清單裡找；
+    // 事件也要交出去，網頁面板才分得出是不是使用者真的點的
+    expect(handleOpenSetting).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "click" }),
+      { path: "/apis", apiSlug: openai().apiSlug }
+    );
     view.unmount();
   });
 
-  test("shows no button when no handler is given", async () => {
-    const view = await renderWith({
-      transApis: [openai()],
-      thirdPartyConsent: "unset",
-    });
+  // 頁尾的「翻譯服務」連結也一樣：打開後先選好這一頁正在用的服務
+  test("the footer link opens the API settings of the service in use", async () => {
+    const handleOpenSetting = jest.fn();
+    const view = await renderWith(
+      { transApis: [openai()], thirdPartyConsent: "unset" },
+      { handleOpenSetting }
+    );
 
-    expect(view.button("填入金鑰")).toBeUndefined();
+    act(() => view.button("translate_service").click());
+
+    expect(handleOpenSetting).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "click" }),
+      { path: "/apis", apiSlug: openai().apiSlug }
+    );
     view.unmount();
   });
 });
@@ -711,7 +1027,7 @@ describe("PopupCont language selects", () => {
   });
 });
 
-// 「儲存本站規則」只送面板改得到的欄位；網址與沿用值由 saveRule（網頁面板是背景頁）自己算
+// 「記住本站設定」只送面板改得到的欄位；網址與沿用值由 saveRule（網頁面板是背景頁）自己算
 describe("PopupCont save rule payload", () => {
   const FULL_RULE = {
     transOpen: "true",
@@ -755,8 +1071,8 @@ describe("PopupCont save rule payload", () => {
       href: "https://example.com/a",
       pattern: "example.com",
       inPlace: false,
+      // transOpen 不在裡面：這一頁正在翻譯，不代表使用者要它每次打開都自動翻譯
       values: {
-        transOpen: "true",
         apiSlug: "openai",
         fromLang: "auto",
         toLang: "zh-TW",
@@ -786,6 +1102,7 @@ describe("PopupCont save rule payload", () => {
     expect(call[1].values).not.toHaveProperty("selector");
     expect(call[1].values).not.toHaveProperty("injectCss");
     expect(call[1].values).not.toHaveProperty("isPlainText");
+    expect(call[1].values).not.toHaveProperty("transOpen");
     expect(call[1].inPlace).toBe(false);
     expect(saveRule).not.toHaveBeenCalled();
     view.unmount();
@@ -865,6 +1182,116 @@ describe("PopupCont always translate this site", () => {
     view.unmount();
   });
 
+  test("a wider site picked by the user is saved for that site, not only where a rule already exists", async () => {
+    getCurTab.mockResolvedValue({ id: 1, url: "https://news.example.com/a" });
+    const view = await renderSiteAuto();
+    await view.pickSite("*.example.com");
+
+    await toggleSiteAuto(view);
+
+    expect(saveRule).toHaveBeenCalledWith({
+      href: "https://news.example.com/a",
+      pattern: "*.example.com",
+      values: { transOpen: "true" },
+      inPlace: false,
+    });
+    view.unmount();
+  });
+
+  // 改的是這個網站現在套用的那一條；選的範圍自己也有一條時跟著一起關（見 libs/rules.js）
+  test("turning it off changes the rule in use and passes the picked site along", async () => {
+    getCurTab.mockResolvedValue({ id: 1, url: "https://news.example.com/a" });
+    getSiteRuleState.mockResolvedValue({
+      transOpen: true,
+      pattern: "news.example.com",
+    });
+    saveRule.mockResolvedValue({ pattern: "*.example.com", removed: true });
+    const view = await renderSiteAuto();
+    await view.pickSite("*.example.com");
+
+    await toggleSiteAuto(view);
+
+    expect(saveRule).toHaveBeenCalledWith({
+      href: "https://news.example.com/a",
+      pattern: "*.example.com",
+      values: { transOpen: "false" },
+      inPlace: true,
+    });
+    expect(view.container.textContent).toContain(
+      "已取消自動翻譯：*.example.com"
+    );
+    view.unmount();
+  });
+
+  // 說明寫的網域要和按下去會改的一樣：選了別的範圍才打開，存的是選的那一個；
+  // 那個範圍自己也開著的話，按下去會一起關
+  const NEWS_ONLY = ["news.example.com"];
+  const BOTH = ["news.example.com", "*.example.com"];
+  test.each([
+    ["off, this site", [], "news.example.com", "news.example.com"],
+    ["off, a wider site", [], "*.example.com", "*.example.com"],
+    [
+      "on, a wider site that is off",
+      NEWS_ONLY,
+      "*.example.com",
+      "news.example.com",
+    ],
+    ["on, a wider site that is on too", BOTH, "*.example.com", "*.example.com"],
+    [
+      "on together with a wider site, this site",
+      BOTH,
+      "news.example.com",
+      "news.example.com",
+    ],
+  ])(
+    "the hint names what the switch is about: %s",
+    async (_name, autoPatterns, picked, named) => {
+      getCurTab.mockResolvedValue({ id: 1, url: "https://news.example.com/a" });
+      getSiteRuleState.mockResolvedValue({
+        transOpen: autoPatterns.length > 0,
+        pattern: "news.example.com",
+        autoPatterns,
+      });
+      const view = await renderSiteAuto();
+      if (picked !== "news.example.com") await view.pickSite(picked);
+
+      const hintId = siteAutoInput(view).getAttribute("aria-describedby");
+      expect(view.query(`[id="${hintId}"]`).textContent).toBe(
+        `每次打開 ${named} 都會自動翻譯`
+      );
+      view.unmount();
+    }
+  );
+
+  // 變成不能按的那一刻，用鍵盤按的人焦點就掉到網頁上了
+  test("stays usable while saving; more presses are ignored until it is done", async () => {
+    let finish;
+    saveRule.mockReturnValue(
+      new Promise((resolve) => {
+        finish = () => resolve({ pattern: "example.com", removed: false });
+      })
+    );
+    const view = await renderSiteAuto();
+    const input = siteAutoInput(view);
+    input.focus();
+
+    await toggleSiteAuto(view);
+    expect(input.disabled).toBe(false);
+    expect(document.activeElement).toBe(input);
+
+    await toggleSiteAuto(view);
+    expect(saveRule).toHaveBeenCalledTimes(1);
+
+    getSiteRuleState.mockResolvedValue({
+      transOpen: true,
+      pattern: "example.com",
+    });
+    finish();
+    await flush();
+    expect(input.checked).toBe(true);
+    view.unmount();
+  });
+
   test("does not flip translation off when the page is already translating", async () => {
     const view = await renderSiteAuto({
       rule: {
@@ -932,7 +1359,7 @@ describe("PopupCont always translate this site", () => {
     await toggleSiteAuto(view);
 
     expect(view.container.textContent).toContain(
-      "本站規則儲存失敗，請稍後再試。"
+      "這個網站的設定沒有存起來，請稍後再試。"
     );
     expect(sendTabMsg).not.toHaveBeenCalled();
     expect(siteAutoInput(view).checked).toBe(false);

@@ -314,6 +314,9 @@ const NAVIGATE_USAGE = /\bnavigate\s*\(|<Navigate\b|\buseNavigate\b/;
 const REVIEWED_ROUTER_LINK_TARGETS = Object.freeze({
   // LinkItem 的 url 只來自同檔寫死的 NAV_GROUPS 選單
   "views/Options/Navigator.js": Object.freeze(["url"]),
+  // 搜尋結果的路徑與欄位代號都寫死在 settingsIndex.js；翻譯服務的代號先過 optionsLink.js 的
+  // isLinkableApiSlug（只有英數、底線與連字號），settingsIndex.test.js 有測試守著
+  "views/Options/SettingsSearch.js": Object.freeze(["settingPath(item)"]),
 });
 
 const STATIC_STRING = /^"[^"]*"$|^'[^']*'$|^`[^`$]*`$/;

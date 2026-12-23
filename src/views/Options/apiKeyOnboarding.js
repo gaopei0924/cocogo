@@ -22,9 +22,11 @@ import { kissLog } from "../../libs/log";
 // 背景頁也會載入這個檔案：keyFallback.js 只依賴設定常數與文字工具，不會帶進 React／MUI
 import {
   API_TYPES_REQUIRING_KEY,
-  hasApiKey,
   needsKeyFallback,
 } from "../../apis/keyFallback";
+import { getBuiltinKeys, hasUserKey } from "./userApiKey";
+
+export { hasUserApiKey } from "./userApiKey";
 
 export const APIKEY_NOTICE_STORAGE_KEY = `${STORAGE_PREFIX}_apikey_notice`;
 
@@ -49,10 +51,6 @@ const KEYLESS_CONFIG_FIELDS = ["url", "model"];
 
 const trimText = (value) => (typeof value === "string" ? value.trim() : "");
 
-// 只有分隔符號的金鑰不算（與翻譯引擎相同）；內建的公開金鑰也不算
-const hasUserKey = (api, builtinKeys) =>
-  hasApiKey(api.key) && trimText(api.key) !== builtinKeys.get(api.apiType);
-
 const hasCustomizedKeylessSetup = (api, defaultsByType) => {
   if (!KEYLESS_TYPES.has(api.apiType)) {
     return false;
@@ -71,9 +69,7 @@ const isActiveKeylessService = (api, activeApiSlug) =>
 
 // 判斷時要對照的內建預設值：內建金鑰、各類服務的預設網址與模型
 const createServiceContext = (defaultApis, activeApiSlug = "") => ({
-  builtinKeys: new Map(
-    defaultApis.filter((api) => api.key).map((api) => [api.apiType, api.key])
-  ),
+  builtinKeys: getBuiltinKeys(defaultApis),
   defaultsByType: new Map(defaultApis.map((api) => [api.apiType, api])),
   activeApiSlug,
 });
@@ -114,22 +110,6 @@ export function hasConfiguredAiService(
 
   const context = createServiceContext(defaultApis, activeApiSlug);
   return enabled.some((api) => isConfiguredService(api, context));
-}
-
-/**
- * 使用者是否替這個服務填了自己的金鑰。只有分隔符號的不算，內建的公開金鑰也不算
- * （例如 Google 2 預設就帶著一把公開金鑰）。API 設定清單的「已填金鑰」標記用；只回答有沒有，不透露金鑰內容或長度。
- *
- * @param {Object|null|undefined} api 翻譯服務設定
- * @param {Object} [options]
- * @param {Array<Object>} [options.defaultApis] 內建服務預設值，用來排除內建金鑰
- * @returns {boolean}
- */
-export function hasUserApiKey(api, { defaultApis = DEFAULT_API_LIST } = {}) {
-  return (
-    Boolean(api) &&
-    hasUserKey(api, createServiceContext(defaultApis).builtinKeys)
-  );
 }
 
 /**

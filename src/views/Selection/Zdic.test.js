@@ -102,6 +102,8 @@ describe("Zdic", () => {
 
     expect(container.textContent).toContain("查不到這個字。");
     expect(container.textContent).not.toContain("暂无字典数据");
+    // 查不到不是失敗，不放「重試」
+    expect(container.querySelector("button")).toBeNull();
   });
 
   test("下一個字查詢失敗：不留著上一個字的解釋，錯誤寫進 kissLog", async () => {
@@ -116,14 +118,26 @@ describe("Zdic", () => {
     await flush();
 
     expect(container.textContent).toContain("火");
-    expect(container.textContent).toContain("查詢失敗，請稍候再試。");
+    expect(container.querySelector('[role="alert"]').textContent).toBe(
+      "漢典查詢失敗。"
+    );
     expect(container.textContent).not.toContain("water");
     expect(container.textContent).not.toContain("IIII");
-    expect(kissLog).toHaveBeenCalledWith(
-      "zdic lookup error: ",
-      expect.any(Error)
-    );
+    expect(kissLog).toHaveBeenCalledWith("zdic lookup error: ", "network down");
     expect(consoleError).not.toHaveBeenCalled();
     consoleError.mockRestore();
+
+    // 按「重試」：先變載入中，再查一次同一個字
+    apiZdic.mockResolvedValueOnce({ ...WATER, text: "火", en: "fire" });
+    const retry = container.querySelector("button");
+    expect(retry.getAttribute("aria-label")).toBe("重試 · 漢典");
+    act(() => retry.click());
+    expect(container.querySelector("button")).toBeNull();
+    expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+    await flush();
+
+    expect(apiZdic.mock.calls).toEqual([["水"], ["火"], ["火"]]);
+    expect(container.textContent).toContain("英：fire");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 });

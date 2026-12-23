@@ -32,14 +32,133 @@ const modelUnavailable = () =>
 
 describe("formatPageErrorText", () => {
   test.each([
-    [402, "帳號額度不足或需要付款，請到服務商網站確認。"],
-    [403, "API 金鑰不正確或已失效，請到設定頁的「API 設定」檢查。"],
+    [
+      402,
+      "帳號額度用完，或還沒付款。請到服務商網站儲值或調高用量上限，再回來重新翻譯。",
+    ],
+    [
+      403,
+      "服務商拒絕了這次請求。可能是金鑰、帳號或地區沒有權限，請到設定頁的「API 設定」檢查。",
+    ],
     [404, "找不到服務網址或模型，請到設定頁的「API 設定」檢查網址與模型名稱。"],
     [503, "服務商暫時無法處理，請稍候再試。"],
   ])("adds a next-step hint for HTTP %s", (status, hint) => {
     expect(
       formatPageErrorText(legacyHttpError(status, ""), { uiLang: "zh_TW" })
     ).toBe(`翻譯失敗（HTTP ${status}）\n${hint}`);
+  });
+
+  // OpenAI 額度用完和一般限流都回 429，只有錯誤代碼不同：等再久也不會好，要請讀者去儲值
+  test.each([["code"], ["type"]])(
+    "a used-up quota (error.%s) asks the reader to top up instead of waiting",
+    (field) => {
+      const text = formatPageErrorText(
+        legacyHttpError(429, {
+          error: {
+            message: "You exceeded your current quota.",
+            [field]: "insufficient_quota",
+          },
+        }),
+        { uiLang: "zh_TW" }
+      );
+      expect(text).toBe(
+        "翻譯失敗（HTTP 429）\n帳號額度用完，或還沒付款。請到服務商網站儲值或調高用量上限，再回來重新翻譯。\n服務商訊息：You exceeded your current quota."
+      );
+    }
+  );
+
+  // 都要讀者去服務商網站處理：以前前一種叫人稍候再試，後一種只有一句英文
+  test.each([
+    [
+      "帳號還沒付款",
+      429,
+      "billing_not_active",
+      "Your account is not active, please check your billing details on our website.",
+    ],
+    [
+      "用到自己設的上限",
+      400,
+      "billing_hard_limit_reached",
+      "Billing hard limit has been reached",
+    ],
+  ])(
+    "%s（HTTP %i 的 %s）也請讀者去儲值或調高上限",
+    (_, status, code, message) => {
+      expect(
+        formatPageErrorText(
+          legacyHttpError(status, { error: { message, code } }),
+          { uiLang: "zh_TW" }
+        ).split("\n")
+      ).toEqual([
+        `翻譯失敗（HTTP ${status}）`,
+        "帳號額度用完，或還沒付款。請到服務商網站儲值或調高用量上限，再回來重新翻譯。",
+        `服務商訊息：${message}`,
+      ]);
+    }
+  );
+
+  // 說成金鑰不對的話，讀者會去換一把一樣不能用的金鑰。真正的原因在服務商訊息裡，說明不能和它矛盾
+  describe("403 與 401 不一定是金鑰不對", () => {
+    const REFUSED =
+      "服務商拒絕了這次請求。可能是金鑰、帳號或地區沒有權限，請到設定頁的「API 設定」檢查。";
+    const linesOf = (status, error) =>
+      formatPageErrorText(legacyHttpError(status, { error }), {
+        uiLang: "zh_TW",
+      }).split("\n");
+
+    test("這把金鑰的專案不能用這個模型（OpenAI）：請讀者檢查模型名稱", () => {
+      const message = "Project `proj_x` does not have access to model `gpt-x`";
+      expect(linesOf(403, { message, code: "model_not_found" })).toEqual([
+        "翻譯失敗（HTTP 403）",
+        "找不到服務網址或模型，請到設定頁的「API 設定」檢查網址與模型名稱。",
+        `服務商訊息：${message}`,
+      ]);
+    });
+
+    test("沒有附代碼、訊息說模型不存在的 403 也一樣", () => {
+      expect(
+        linesOf(403, { message: "The model `gpt-x` does not exist" })[1]
+      ).toContain("找不到服務網址或模型");
+    });
+
+    test("所在的地區不能用：不說金鑰不對，原因照服務商寫的", () => {
+      const message = "Country, region, or territory not supported";
+      expect(
+        linesOf(403, { message, code: "unsupported_country_region_territory" })
+      ).toEqual(["翻譯失敗（HTTP 403）", REFUSED, `服務商訊息：${message}`]);
+    });
+
+    test.each([
+      "You have insufficient permissions for this operation. Missing scopes: model.request.",
+      "Insufficient permission to call this endpoint.",
+    ])("金鑰沒有開這項權限的 401：%s", (message) => {
+      expect(linesOf(401, { message })[1]).toBe(REFUSED);
+    });
+
+    test("金鑰真的不對的 401 照舊", () => {
+      expect(
+        linesOf(401, {
+          message: "Incorrect API key provided",
+          code: "invalid_api_key",
+        })[1]
+      ).toBe("API 金鑰不正確或已失效，請到設定頁的「API 設定」檢查。");
+    });
+  });
+
+  // Gemini 每分鐘的限流訊息也寫「exceeded your current quota」，過一會兒就會好
+  test("a per-minute limit that only mentions the quota still says to wait", () => {
+    const text = formatPageErrorText(
+      legacyHttpError(429, {
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          message: "You exceeded your current quota. Please retry in 21s.",
+        },
+      }),
+      { uiLang: "zh_TW" }
+    );
+    expect(text).toContain("短時間內送出太多請求，請過一會兒再試");
+    expect(text).not.toContain("儲值");
   });
 
   test("no hint for statuses without a clear next step", () => {
@@ -475,7 +594,7 @@ describe("translation service errors in React views", () => {
     });
 
     expect(text).toBe(
-      `翻譯失敗（HTTP 429）\n請求太頻繁或額度已用完，請稍候再試。\n服務商訊息：slow down ${REDACTED}`
+      `翻譯失敗（HTTP 429）\n短時間內送出太多請求，請過一會兒再試。如果一直這樣，可能是額度用完了。\n服務商訊息：slow down ${REDACTED}`
     );
     expect(text).not.toContain("PATHTOKEN42");
   });

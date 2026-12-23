@@ -163,7 +163,10 @@ describe("Tranbox service selects", () => {
     mount(<Tranbox />);
 
     expect(shownValue("aiDictApiSlug")).toBe("disable");
-    expect(helperText("aiDictApiSlug")).toBe("");
+    // 沒有出錯時，下方是這個選單的用途說明（見 apiMenuItems.js）
+    expect(helperText("aiDictApiSlug")).toBe(
+      "ai_dict_api_off_helperai_service_find_helper"
+    );
   });
 });
 
@@ -221,7 +224,7 @@ describe("Subtitle service selects", () => {
     ).toBe(false);
   });
 
-  test("listed services show no hint", () => {
+  test("listed services show no stale hint, only what the AI menus are for", () => {
     mockSubtitleSetting.apiSlug = "openai";
     mockSubtitleSetting.segSlug = "-";
     mockSubtitleSetting.aiContextSlug = "-";
@@ -229,7 +232,11 @@ describe("Subtitle service selects", () => {
 
     expect(shownValue("apiSlug")).toBe("My OpenAI");
     expect(helperText("apiSlug")).toBe("");
-    expect(helperText("segSlug")).toBe("");
-    expect(helperText("aiContextSlug")).toBe("");
+    expect(helperText("segSlug")).toBe(
+      "ai_segmentation_off_helperai_service_find_helper"
+    );
+    expect(helperText("aiContextSlug")).toBe(
+      "ai_enhanced_context_off_helperai_service_find_helper"
+    );
   });
 });

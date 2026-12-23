@@ -9,6 +9,7 @@ import { apiMicrosoftDict } from "../apis/index.js";
 import { WordTooltipController } from "./wordHover";
 import { YouTubeSubtitleList } from "./YouTubeSubtitleList";
 import { BilingualSubtitleManager } from "./BilingualSubtitleManager";
+import { moveMouseOnto } from "./mouse.testUtils";
 
 jest.mock("../apis/index.js", () => ({
   apiMicrosoftDict: jest.fn(),
@@ -76,11 +77,7 @@ const closeLabel = () =>
     .querySelector(".kiss-word-tooltip-close")
     ?.getAttribute("aria-label");
 
-const realPointerEnter = () => {
-  const event = new Event("pointerenter");
-  event.mockTrusted = true;
-  return event;
-};
+const hoverWord = (selector) => moveMouseOnto(document.querySelector(selector));
 
 beforeEach(() => {
   document.body.innerHTML = "";
@@ -228,9 +225,7 @@ describe("兩個建立查字氣泡的地方都把介面語言帶進去", () => {
     });
     manager._renderVirtualSubtitles(true);
 
-    document
-      .querySelector(".kiss-youtube-original .kiss-subtitle-word")
-      .dispatchEvent(realPointerEnter());
+    hoverWord(".kiss-youtube-original .kiss-subtitle-word");
     jest.advanceTimersByTime(300);
 
     expect(tooltip().textContent.trim()).toBe("Looking up…");
@@ -273,9 +268,7 @@ describe("兩個建立查字氣泡的地方都把介面語言帶進去", () => {
     });
     manager.start();
 
-    document
-      .querySelector(".kiss-subtitle-word")
-      .dispatchEvent(realPointerEnter());
+    hoverWord(".kiss-subtitle-word");
     jest.advanceTimersByTime(300);
 
     expect(tooltip().textContent.trim()).toBe("조회 중…");

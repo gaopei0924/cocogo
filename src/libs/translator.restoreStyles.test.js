@@ -18,6 +18,7 @@ jest.mock("./hostRelayout", () => ({ createHostRelayout: jest.fn() }));
 
 const { apiTranslate } = require("../apis");
 const { createHostRelayout } = require("./hostRelayout");
+const { fakeHostRelayout } = require("./hostRelayout.testUtils");
 const { DEFAULT_SELECT_STYLE } = require("../config/rules");
 const { Translator } = require("./translator");
 
@@ -261,7 +262,7 @@ describe("Translator restores the page's own inline styles", () => {
 
   // 閱讀器的章節 iframe：清掉譯文與放回樣式一起只請閱讀器重排一次
   test("in a reader chapter the restore and the cleanup share one relayout", async () => {
-    const relayout = { schedule: jest.fn(), stop: jest.fn() };
+    const relayout = fakeHostRelayout();
     createHostRelayout.mockReturnValue(relayout);
     document.body.innerHTML =
       '<main id="root"><p id="target" style="max-height: 40px">A clamped summary of the article</p><p id="other">Another paragraph of the chapter</p></main>';

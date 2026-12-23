@@ -1,9 +1,9 @@
-import { Routes, Route, HashRouter } from "react-router-dom";
+import { Routes, Route, HashRouter, useLocation } from "react-router-dom";
 import About from "./About";
 import Rules from "./Rules";
 import Setting from "./Setting";
 import Layout from "./Layout";
-import ContentShell from "./ContentShell";
+import ContentShell, { HEADER_HEIGHT } from "./ContentShell";
 import SyncSetting from "./SyncSetting";
 import { SettingProvider } from "../../hooks/Setting";
 import ThemeProvider from "../../hooks/Theme";
@@ -35,7 +35,8 @@ import { useDocumentLang, useLangMap } from "../../hooks/I18n";
 import { mapBrowserLangToUiLang } from "../../libs/uiLanguage";
 
 const getOptionsStartupSyncTasks = () => {
-  const hashPath = window.location.hash.replace(/^#/, "") || "/";
+  // 連結可能帶參數（"#/rules?focus=transOnly"），只看是哪一頁
+  const hashPath = window.location.hash.replace(/^#/, "").split("?")[0] || "/";
   if (hashPath === "/rules" || hashPath.startsWith("/rules/")) {
     return {
       requiredSync: trySyncRules,
@@ -62,6 +63,14 @@ const getOptionsStartupSyncTasks = () => {
 function OptionsDocumentLang() {
   useDocumentLang();
   return null;
+}
+
+/**
+ * 「API 設定」：把目前的路由交給頁面。人已經在這一頁時又點了「?api=」的連結
+ * （頁首搜尋到的翻譯服務），頁面才知道要換到那個服務。
+ */
+function ApisRoute() {
+  return <Apis location={useLocation()} />;
 }
 
 /**
@@ -188,7 +197,8 @@ export default function Options() {
     <SettingProvider context="options">
       <OptionsDocumentLang />
       <ThemeProvider>
-        <AlertProvider>
+        {/* 提示放在頁首下面，不蓋住裡面的搜尋框 */}
+        <AlertProvider top={HEADER_HEIGHT + 8}>
           <ConfirmProvider>
             {/* React 页面端路由管理 */}
             <HashRouter>
@@ -204,7 +214,7 @@ export default function Options() {
                     <Route path="tranbox" element={<Tranbox />} />
                     <Route path="mousehover" element={<MouseHoverSetting />} />
                     <Route path="subtitle" element={<SubtitleSetting />} />
-                    <Route path="apis" element={<Apis />} />
+                    <Route path="apis" element={<ApisRoute />} />
                     <Route path="prompts" element={<Prompts />} />
                     <Route path="sync" element={<SyncSetting />} />
                     <Route path="words" element={<FavWords />} />

@@ -17,12 +17,16 @@ import { useI18n } from "../../hooks/I18n";
  * 沒按任何鍵就離開（點旁邊、按勾勾）或按 Esc 都保留原本的快速鍵；要清空請按「清除」。
  * 以前按鉛筆會先清空，點旁邊就存成空的；滑鼠懸停翻譯的快速鍵空著代表游標經過就翻譯，
  * 一不小心就會讓每段經過的文字都送去翻譯、花掉 API 額度。
+ *
+ * 輸入框的 name 是翻譯過的標籤，會跟著介面語言變；要讓搜尋跳得到這一格，用 anchor 給固定的代號
+ * （見 settingsIndex.js）。
  */
 export default function ShortcutInput({
   value: keys,
   onChange,
   label,
   helperText,
+  anchor,
 }) {
   // 控制是否处于快捷键录入编辑状态
   const [isEditing, setIsEditing] = useState(false);
@@ -103,7 +107,7 @@ export default function ShortcutInput({
   const hasKeys = Array.isArray(keys) && keys.length > 0;
 
   return (
-    <Stack direction="row" alignItems="flex-start">
+    <Stack direction="row" alignItems="flex-start" data-setting={anchor}>
       <TextField
         size="small"
         label={label}

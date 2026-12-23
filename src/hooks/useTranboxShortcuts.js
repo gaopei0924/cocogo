@@ -1,4 +1,4 @@
-import { useEffect, useCallback } from "react";
+import { useEffect, useCallback, useRef } from "react";
 import { isGm } from "../libs/client";
 import { kissLog } from "../libs/log";
 import { subscribeInnerAction } from "../libs/innerChannel";
@@ -33,8 +33,19 @@ const isUnclaimedEscape = (target) =>
   target === document.documentElement ||
   (isReaderSite() && !/^(input|textarea)$/i.test(target?.nodeName));
 
+// 這個 frame 裡開著的面板與翻譯框，後打開的排後面
+let openLayers = [];
+// 已經用來關過東西的按鍵：同一個 Esc 會經過好幾個監聽的地方、每一層又各有一組監聽，只關一次
+const handledEvents = new WeakSet();
+
+// 這個 Esc 該關哪一個：在誰裡面按的就關誰；在別的地方按的，關最後打開的那一個
+const layerForEvent = ({ target }) =>
+  openLayers.find(({ hostId }) => hostId === target?.id) ??
+  openLayers[openLayers.length - 1];
+
 /**
- * 浮在網頁上的面板開著時，按 Esc 關閉。劃詞翻譯框與頁面內的 Cocogo 面板共用。
+ * 浮在網頁上的面板開著時，按 Esc 關閉。劃詞翻譯框與頁面內的 Cocogo 面板共用；
+ * 兩個都開著時一次只關一個（見 layerForEvent），才不會為了收面板，連剛查的字也不見了。
  *
  * 有的網頁在最外層接走 Esc，document 收不到：Kobo 閱讀器（v1.17.1）在 <html> 的冒泡階段對每一次
  * Esc 都呼叫 stopPropagation 與 preventDefault，不管有沒有東西要關。所以看按鍵是在哪裡按的：
@@ -54,16 +65,28 @@ const isUnclaimedEscape = (target) =>
  *
  * @param {boolean} open 面板是否開著；關著時不監聽
  * @param {() => void} onClose 關閉面板
+ * @param {string} hostId 面板的 shadow host 的 ID（APP_CONSTS）
  */
-export function useEscapeToClose(open, onClose) {
+export function useEscapeToClose(open, onClose, hostId) {
+  // 登記自己開著。和下面的監聽分開：onClose 換了新的函式時，不能把順序排到最後
+  const layerRef = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const layer = { hostId };
+    layerRef.current = layer;
+    openLayers = [...openLayers, layer];
+    return () => {
+      openLayers = openLayers.filter((item) => item !== layer);
+    };
+  }, [open, hostId]);
+
   useEffect(() => {
     if (!open) return undefined;
 
-    // 同一個按鍵會經過好幾個監聽的地方，只關一次
-    let handledEvent = null;
     const closeOnEscape = (e) => {
       if (
-        e === handledEvent ||
+        handledEvents.has(e) ||
+        layerForEvent(e) !== layerRef.current ||
         e.key !== "Escape" ||
         e.isComposing ||
         e.keyCode === 229 ||
@@ -72,7 +95,7 @@ export function useEscapeToClose(open, onClose) {
         return;
       }
       if (!isTrustedEvent(e)) return;
-      handledEvent = e;
+      handledEvents.add(e);
       onClose();
     };
 
@@ -126,7 +149,7 @@ export default function useTranboxShortcuts({
 
   // 翻譯框開著時按 Esc 關閉
   const handleClose = useCallback(() => setShowBox(false), [setShowBox]);
-  useEscapeToClose(showBox, handleClose);
+  useEscapeToClose(showBox, handleClose, APP_CONSTS.boxID);
 
   // 副作用：订阅打开翻译面板的内部指令（浏览器扩展快捷键触发时由 translatorManager 发出）。
   // 🔒 走模組內的通道而不是 document 事件，網頁無法偽造（見 libs/innerChannel.js）

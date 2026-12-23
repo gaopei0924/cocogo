@@ -41,6 +41,8 @@ function SectionTitle({ i18nKey }) {
 export const dictHandlers = {
   // ------------------ 必应词典 (Bing Dictionary) ------------------
   [OPT_DICT_BING]: {
+    // 字典名稱的文案 key
+    nameKey: "dict_name_bing",
     // 异步查询 API 函数
     apiFn: apiMicrosoftDict,
     // 从返回数据中读取单词原型
@@ -125,10 +127,7 @@ export const dictHandlers = {
                   ))}
                 </Typography>
                 {/* 中文例句对照 */}
-                <Typography
-                  component="div"
-                  style={{ opacity: "0.6", fontStyle: "italic" }}
-                >
+                <Typography component="div" style={{ opacity: "0.6" }}>
                   {sentence.chs}
                 </Typography>
               </Typography>
@@ -141,6 +140,7 @@ export const dictHandlers = {
 
   // ------------------ 有道词典 (Youdao Dictionary) ------------------
   [OPT_DICT_YOUDAO]: {
+    nameKey: "dict_name_youdao",
     // 异步查询 API 函数
     apiFn: apiYoudaoDict,
     // 获取原型词汇
@@ -216,10 +216,7 @@ export const dictHandlers = {
                         </span>
                       ))}
                   </Typography>
-                  <Typography
-                    component="div"
-                    style={{ opacity: "0.6", fontStyle: "italic" }}
-                  >
+                  <Typography component="div" style={{ opacity: "0.6" }}>
                     {sentence["sentence-translation"]}
                   </Typography>
                 </Typography>

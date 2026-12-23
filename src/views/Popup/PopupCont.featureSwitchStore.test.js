@@ -12,6 +12,7 @@ import { getSiteRuleState } from "../../libs/rules";
 import {
   DEFAULT_SETTING,
   SETTINGS_VERSION_V2,
+  STOKEY_PANEL,
   STOKEY_SETTING,
   STOKEY_SYNC,
   THIRD_PARTY_CONSENT_DENIED,
@@ -129,6 +130,7 @@ async function mount(context, props) {
 beforeEach(() => {
   jest.useFakeTimers();
   resetFakeStorage();
+  seedStored(STOKEY_PANEL, { moreOptions: true }); // 這三個開關收在「更多選項」裡
   sendBgMsg.mockResolvedValue([]);
   sendTabMsg.mockResolvedValue(undefined);
   getCurTab.mockResolvedValue({ id: 1, url: "https://example.com/a" });

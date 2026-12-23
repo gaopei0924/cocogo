@@ -123,8 +123,13 @@ const intersectsViewport = (rect, win) =>
   rect.left < win.innerWidth &&
   rect.top < win.innerHeight;
 
-// 透明（opacity: 0）、visibility: hidden 的元素裡的字也量得到位置，但使用者看不到
-function isElementShown(node) {
+/**
+ * 節點（文字節點就看它所在的元素）是不是看得到的。
+ * 透明（opacity: 0）、visibility: hidden 的元素裡的字也量得到位置，但使用者看不到
+ * @param {Node|null|undefined} node
+ * @returns {boolean} 瀏覽器不支援 checkVisibility、讀不到樣式時當作看得到
+ */
+export function isElementShown(node) {
   let element = node?.nodeType === 1 ? node : node?.parentElement;
   if (typeof element?.checkVisibility !== "function") return true;
   try {

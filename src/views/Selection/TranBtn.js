@@ -1,12 +1,10 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { isMobile } from "../../libs/mobile";
 import { brandMarkShapes, brandMarkViewBox } from "../../libs/svg";
 import { newI18n } from "../../config/i18n";
 import { isTrustedEvent } from "../../libs/trustedEvent";
+import { TRANBTN_SIZE } from "../../libs/tranboxPosition";
 
-// 桌面 24px（原本 20px 太小，不好點也不好找）；行動裝置維持 32px 觸控尺寸
-const BTN_SIZE = isMobile ? 32 : 24;
 const LABEL_KEY = "translate_selected_text";
 
 // 按鈕的可讀名稱；缺字時由 newI18n 依序退回繁中、英文。直接讀字典，不經過設定 Hook（這顆按鈕不在 SettingProvider 裡）
@@ -15,7 +13,7 @@ const getLabel = (uiLang) => newI18n(uiLang)(LABEL_KEY);
 // 按鈕是圓形：白底加淡灰外框，品牌標記（鸚鵡）放在中間。鸚鵡的臉是白的，
 // 直接放在白色網頁上會像破了一個洞；圓底讓它在任何網頁底色上都看得清楚，也看得出是按鈕。
 // 圓角取一半，鍵盤焦點環才會貼著圓形
-const BTN_RADIUS = Math.round(BTN_SIZE / 2);
+const BTN_RADIUS = Math.round(TRANBTN_SIZE / 2);
 // 鸚鵡佔按鈕邊長的七成，四周留給圓底
 const MARK_VIEWBOX = brandMarkViewBox(0.7);
 const [VIEW_X, VIEW_Y, VIEW_SIDE] = MARK_VIEWBOX.split(" ").map(Number);
@@ -185,13 +183,13 @@ export default function TranBtn({
       {/* 尺寸同時寫在行內樣式：按鈕掛在宿主網頁，網頁的 svg { width: … } 會蓋過屬性 */}
       <svg
         xmlns="http://www.w3.org/2000/svg"
-        width={String(BTN_SIZE)}
-        height={String(BTN_SIZE)}
+        width={String(TRANBTN_SIZE)}
+        height={String(TRANBTN_SIZE)}
         viewBox={MARK_VIEWBOX}
         version="1.1"
         aria-hidden="true"
         focusable="false"
-        style={{ display: "block", width: BTN_SIZE, height: BTN_SIZE }}
+        style={{ display: "block", width: TRANBTN_SIZE, height: TRANBTN_SIZE }}
       >
         <circle
           cx={BADGE.cx}

@@ -40,6 +40,7 @@ export default function SubtitleLineShortcuts() {
                 updateSubtitle({ [LINE_SHORTCUT_FIELDS[action]]: keys })
               }
               label={i18n(labelKey)}
+              anchor={LINE_SHORTCUT_FIELDS[action]}
             />
           </Grid>
         ))}

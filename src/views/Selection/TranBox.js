@@ -88,6 +88,9 @@ const getCloseBtnSx = (theme) => ({
 
 const HEADER_ICON_SX = { width: 16, height: 16 };
 
+// 送出查詢、擺好框之後這麼久以內（毫秒），標題列不理連點的第二下（見 TranBoxHeader 的 onClickCapture）
+const DOUBLE_CLICK_GUARD_MS = 600;
+
 // 滑鼠移出按鈕後取消焦點，避免點完後一直停留在焦點樣式
 const blurOnLeave = (e) => e.currentTarget.blur();
 
@@ -148,6 +151,7 @@ function DarkModeStateIcon({ darkMode }) {
  * @param {Function} props.setHideClickAway - 对应的 React setter
  * @param {boolean} props.followSelection - 划词框是否跟随选区移动
  * @param {Function} props.setFollowSelection - 对应的 React setter
+ * @param {number} [props.openedAt] - 上一次送出查詢、重新擺框的時間（Date.now()）
  */
 export function TranBoxHeader({
   setShowBox,
@@ -157,6 +161,7 @@ export function TranBoxHeader({
   setHideClickAway,
   followSelection,
   setFollowSelection,
+  openedAt = 0,
 }) {
   const theme = useTheme();
   const i18n = useI18n();
@@ -164,6 +169,15 @@ export function TranBoxHeader({
 
   const locked = !hideClickAway;
   const pinned = !followSelection;
+
+  // 框開在字的下面時，標題列的按鈕剛好疊在翻譯按鈕原本的位置：習慣連點兩下的人，
+  // 第二下會按到它們（框馬上關掉、解除固定，或整個擴充功能換成淺色）。
+  // 框本來就開著、換查下一個字時也一樣，所以看的是上一次擺框的時間，不是框打開的時間
+  const ignoreDoubleClick = (e) => {
+    if (e.detail > 1 && Date.now() - openedAt < DOUBLE_CLICK_GUARD_MS) {
+      e.stopPropagation();
+    }
+  };
 
   // 请求在独立的无边框小窗口中打开翻译框
   const openSeparateWindow = useCallback(() => {
@@ -176,12 +190,16 @@ export function TranBoxHeader({
     <Box
       onMouseUp={(e) => e.stopPropagation()}
       onTouchEnd={(e) => e.stopPropagation()}
+      onClickCapture={ignoreDoubleClick}
       sx={{
         backgroundColor: theme.palette.background.default,
         // 淺色模式的標題列和內文底色只差一點，加一條分隔線才看得出是標題列
         borderBottom: `1px solid ${theme.palette.divider}`,
         padding: "4px 8px 4px 12px",
         height: "36px",
+        // 網頁自己沒有設 border-box 時會繼承到 content-box，標題列變成 45px，
+        // 算好剛好放得下的框就超出視窗（libs/tranboxPosition.js 用 36px 算）
+        boxSizing: "border-box",
         display: "flex",
         alignItems: "center",
         minHeight: "auto",
@@ -326,6 +344,7 @@ export function TranBoxHeader({
  */
 function TranBoxContent({
   simpleStyle,
+  autoCompact,
   autoFocus,
   textSize,
   text,
@@ -399,6 +418,7 @@ function TranBoxContent({
         transApis={transApis}
         prompts={prompts}
         simpleStyle={simpleStyle}
+        autoCompact={autoCompact}
         langDetector={langDetector}
         enDict={enDict}
         enSug={enSug}
@@ -449,8 +469,16 @@ function TranBoxFrame(props) {
 export default function TranBox(props) {
   const [mouseHover, setMouseHover] = useState(false);
 
-  const simpleStyle = props.simpleStyle;
-  const setSimpleStyle = props.setSimpleStyle;
+  // 為了避開選取的字而暫時縮矮的框，上方的選單與原文欄位會佔掉大半，字典的解釋要捲動才看得到：
+  // 先用精簡模式打開。使用者按過標題列的「精簡模式」之後就照他選的，不再自動切換
+  const [styleChosen, setStyleChosen] = useState(false);
+  const autoCompact =
+    Boolean(props.boxTight) && !styleChosen && !props.simpleStyle;
+  const simpleStyle = props.simpleStyle || autoCompact;
+  const setSimpleStyle = (updater) => {
+    setStyleChosen(true);
+    props.setSimpleStyle(updater(simpleStyle));
+  };
   const hideClickAway = props.hideClickAway;
   const setHideClickAway = props.setHideClickAway;
   const followSelection = props.followSelection;
@@ -473,8 +501,10 @@ export default function TranBox(props) {
           <TranBoxFrame
             position={props.boxPosition}
             size={props.boxSize}
-            setSize={props.setBoxSize}
-            setPosition={props.setBoxPosition}
+            maxHeight={props.boxMaxHeight}
+            heightLimit={props.boxHeightLimit}
+            onMove={props.onMoveBox}
+            onResize={props.onResizeBox}
             autoHeight={props.tranboxSetting.autoHeight}
             header={
               <TranBoxHeader
@@ -485,6 +515,7 @@ export default function TranBox(props) {
                 setHideClickAway={setHideClickAway}
                 followSelection={followSelection}
                 setFollowSelection={setFollowSelection}
+                openedAt={props.openedAt}
                 mouseHover={mouseHover}
               />
             }
@@ -494,6 +525,7 @@ export default function TranBox(props) {
           >
             <TranBoxContent
               simpleStyle={simpleStyle}
+              autoCompact={autoCompact}
               // 用滑鼠選字開的框不搶鍵盤焦點（見 hooks/useSelectionController.js 的 boxAutoFocus）
               autoFocus={Boolean(props.autoFocus)}
               // 譯文與字典的文字大小；Popup 與設定頁的試用區不放大（Popup 寬度固定，放大會被擠出去）

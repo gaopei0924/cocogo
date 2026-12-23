@@ -1,8 +1,15 @@
 import {
+  OPTIONS_API_PATH,
+  OPTIONS_PAGE_PATHS,
+  OPTIONS_SUBTITLE_PATH,
+  OPTIONS_TRANBOX_PATH,
   buildApiSettingPath,
+  buildOptionsPath,
   isLinkableApiSlug,
+  isLinkableFocusId,
   pickInitialApiSlug,
   readRequestedApiSlug,
+  readRequestedFocus,
 } from "./optionsLink";
 
 describe("isLinkableApiSlug", () => {
@@ -82,5 +89,69 @@ describe("readRequestedApiSlug", () => {
     expect(readRequestedApiSlug("#/apis?api=a%2Fb")).toBe("");
     expect(readRequestedApiSlug("")).toBe("");
     expect(readRequestedApiSlug(undefined)).toBe("");
+  });
+});
+
+describe("buildOptionsPath", () => {
+  it("只有固定的幾個分頁可以直接打開，清單不能被改掉", () => {
+    expect(OPTIONS_PAGE_PATHS).toEqual(["/apis", "/tranbox", "/subtitle"]);
+    expect(Object.isFrozen(OPTIONS_PAGE_PATHS)).toBe(true);
+  });
+
+  it("API 設定可以帶服務代號，其他頁可以帶要標出來的欄位", () => {
+    expect(buildOptionsPath(OPTIONS_API_PATH, { apiSlug: "OpenAI" })).toBe(
+      "/apis?api=OpenAI"
+    );
+    expect(
+      buildOptionsPath(OPTIONS_TRANBOX_PATH, { focus: "aiDictApiSlug" })
+    ).toBe("/tranbox?focus=aiDictApiSlug");
+    expect(buildOptionsPath(OPTIONS_SUBTITLE_PATH)).toBe("/subtitle");
+  });
+
+  it("不是那一頁用的參數、格式不合的參數一律不帶", () => {
+    expect(buildOptionsPath(OPTIONS_API_PATH, { focus: "aiDictApiSlug" })).toBe(
+      "/apis"
+    );
+    expect(buildOptionsPath(OPTIONS_TRANBOX_PATH, { apiSlug: "OpenAI" })).toBe(
+      "/tranbox"
+    );
+    for (const focus of ["a&b=1", "../x", "1abc", "", "x".repeat(61), 42]) {
+      expect(buildOptionsPath(OPTIONS_TRANBOX_PATH, { focus })).toBe(
+        "/tranbox"
+      );
+    }
+  });
+
+  it("清單外的路徑回傳空字串", () => {
+    for (const path of [
+      undefined,
+      null,
+      42,
+      "",
+      "/",
+      "/sync",
+      "/apis/../../evil",
+      "https://evil.example/",
+    ]) {
+      expect(buildOptionsPath(path, { apiSlug: "OpenAI" })).toBe("");
+    }
+  });
+});
+
+describe("readRequestedFocus", () => {
+  it("讀出 hash 路由裡的 ?focus=", () => {
+    expect(
+      readRequestedFocus(
+        `#${buildOptionsPath(OPTIONS_TRANBOX_PATH, { focus: "aiDictApiSlug" })}`
+      )
+    ).toBe("aiDictApiSlug");
+  });
+
+  it("沒有指定或格式不合時回傳空字串", () => {
+    expect(readRequestedFocus("#/tranbox")).toBe("");
+    expect(readRequestedFocus("#/tranbox?focus=a%20b")).toBe("");
+    expect(readRequestedFocus('#/tranbox?focus="]')).toBe("");
+    expect(readRequestedFocus(undefined)).toBe("");
+    expect(isLinkableFocusId(null)).toBe(false);
   });
 });

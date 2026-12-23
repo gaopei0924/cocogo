@@ -22,7 +22,8 @@ export default function ThirdPartyConsentSwitch() {
   const checked = hasThirdPartyConsent(setting);
 
   return (
-    <Box>
+    // 整塊都是同一項設定：從搜尋跳過來時，連下面的說明一起框起來（見 settingsIndex.js）
+    <Box data-setting="thirdPartyConsent">
       <FormControlLabel
         control={
           <Switch

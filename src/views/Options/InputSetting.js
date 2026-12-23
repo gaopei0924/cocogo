@@ -22,7 +22,8 @@ import { useApiList } from "../../hooks/Api";
 import ValidationInput from "../../hooks/ValidationInput";
 import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
 import { formatShortcut, shortcutLabels } from "../../libs/shortcutLabel";
-import { getStaleApiSelect } from "./staleApiSelect";
+import { getApiSelect } from "./apiMenuItems";
+import RefreshHint from "./RefreshHint";
 
 /**
  * 网页输入框快捷输入翻译设置页面 (InputSetting)
@@ -68,8 +69,8 @@ export default function InputSetting() {
     blacklist = "",
   } = inputRule;
 
-  // 選用的服務已被刪除或停用時，選單補上一個標示用的選項，不留一片空白（見 staleApiSelect.js）
-  const staleApi = getStaleApiSelect({
+  // 選服務的選單：能直接用的排前面，沒填金鑰、停用、已刪除的標出來（見 apiMenuItems.js）
+  const apiSelect = getApiSelect({
     value: apiSlug,
     options: enabledApis,
     transApis,
@@ -79,6 +80,8 @@ export default function InputSetting() {
   return (
     <Box>
       <Stack spacing={3}>
+        <RefreshHint />
+
         {/* 开关：是否启用输入框翻译功能 */}
         <FormControlLabel
           control={
@@ -105,18 +108,14 @@ export default function InputSetting() {
                 fullWidth
                 size="small"
                 name="apiSlug"
+                SelectProps={{ renderValue: apiSelect.renderValue }}
                 value={apiSlug}
                 label={i18n("translate_service")}
                 onChange={handleChange}
-                error={staleApi.error}
-                helperText={staleApi.helperText}
+                error={apiSelect.error}
+                helperText={apiSelect.helperText}
               >
-                {enabledApis.map((api) => (
-                  <MenuItem key={api.apiSlug} value={api.apiSlug}>
-                    {api.apiName}
-                  </MenuItem>
-                ))}
-                {staleApi.items}
+                {apiSelect.items}
               </TextField>
             </Grid>
             {/* 输入源语言 */}
@@ -189,6 +188,7 @@ export default function InputSetting() {
                 value={triggerShortcut}
                 onChange={handleShortcutInput}
                 label={i18n("trigger_trans_shortcut")}
+                anchor="triggerShortcut"
                 helperText={i18n("trigger_trans_shortcut_help").replace(
                   "{0}",
                   formatShortcut(DEFAULT_INPUT_SHORTCUT, shortcutLabels(i18n))

@@ -19,6 +19,8 @@ import { isContextInvalidatedError } from "../libs/extContext.js";
 import { canRetryServiceError } from "../libs/serviceRetry.js";
 import { isQueueDestroyedError } from "../libs/batchQueue.js";
 import { isSubtitleModeEnabled } from "./modes.js";
+import { normalizeCaptionZoom, toCssZoom } from "./captionZoom.js";
+import { watchRealHover } from "./realHover.js";
 import {
   findLineSeekTarget,
   listenLineShortcuts,
@@ -50,6 +52,9 @@ const ACCOUNT_ERROR_STATUSES = new Set([401, 402]);
 const SEEK_SETTLE_MS = 500;
 // 取消舊位置的請求後，最多等這麼久讓它們結束，再送新位置的句子（見 #abortAbandonedTranslations）
 const SEEK_DRAIN_MAX_MS = 1500;
+// 本來就停在字幕上的滑鼠（字幕自己跑過來、停在上面時自己按了播放）動了，還在字幕上這麼久才暫停影片：
+// 多半是要移開，馬上暫停的話影片會頓一下。和單字查詢等的時間一樣
+const HOVER_PAUSE_DELAY_MS = 300;
 // 字幕框預設離播放器底部的距離，佔播放器高度的比例
 const DEFAULT_CAPTION_BOTTOM_RATIO = 0.05;
 
@@ -117,16 +122,23 @@ export class BilingualSubtitleManager {
   #translationPaused = false; // 連續失敗太多，暫時不送新的句子
   #keyErrorStreak = 0; // 連續幾句（各自第一次送出）遇到金鑰、額度這類錯誤，任何一句成功就歸零
   #translationBlocked = false; // 金鑰、額度這類錯誤：這個管理器不再送出任何句子
+  #captionText = null; // 畫面上這一句的原文：同一句會重畫好幾次（譯文回來），要和換了一句分開
   #wasPlayingBeforeHover = false; // 记录鼠标 hover 单词前视频是否原本处于播放状态，用于离开时恢复播放；停著的時候使用者自己按了播放就清掉
-  #hoverTarget = null;
   #playerControlBarObserver = null; // 监听播放器底部控制条显隐突变的 MutationObserver
   #syncPaperBottomAfterDrag = null; // 拖拽结束后按当前控制条状态修正字幕位置
+  #syncPaperBottom = null; // 照控制列現在的狀態放字幕（上移或往下放）；滑鼠移開、放開之後補做用
+  // 滑鼠停在字幕上、按著字幕：控制列收起來時字幕先留在原地，不要從滑鼠底下掉走（見 #observePlayerControlBar）
+  #isPointerOnCaption = false;
+  #isCaptionPressed = false;
+  #captionHover = null; // 滑鼠有沒有真的停到字幕上（watchRealHover）；使用者按了播放要重新等滑鼠移動
+  #hoverPauseTimer = null; // 等著暫停影片（見 HOVER_PAUSE_DELAY_MS）
   // 字幕框離播放器底部的距離佔播放器高度的比例：記比例不記像素，全螢幕、劇院模式切換後才會留在同樣的相對位置
   #captionBottomRatio = DEFAULT_CAPTION_BOTTOM_RATIO;
   #hasDraggedCaption = false; // 使用者在這個管理器拖過字幕框：之後才讀到的儲存位置不再套用
   #applyCaptionBottomRatio = null; // 照比例重算字幕框位置（播放器大小改變、晚到的儲存位置）
-  #clampPaperBottom = null; // 字幕框重新出現時，確認它沒有超出播放器
-  #recheckPaperBottomOnShow = false; // 上次算位置時字幕框藏著、量不到高度
+  #placePaper = null; // 換了一句（字幕框變高變矮）時，確認它沒有超出播放器
+  #captionZoom = 1; // 使用者在播放器選單選的字幕大小（倍率，見 captionZoom.js）
+  #customWindowZoom = ""; // 設定頁自訂的字幕框樣式裡寫的 zoom：倍率以它為準去乘
   #playerResizeObserver = null; // 播放器大小改變（全螢幕、劇院模式、視窗縮放）時重算字幕位置
   #stopLineShortcuts = null; // 停止監聽句子快速鍵（上一句、重聽這一句、下一句）
 
@@ -146,12 +158,14 @@ export class BilingualSubtitleManager {
     if (isValidBottomRatio(setting.captionBottomRatio)) {
       this.#captionBottomRatio = setting.captionBottomRatio;
     }
+    this.#captionZoom = normalizeCaptionZoom(setting.captionZoom);
 
     // 绑定事件上下文，确保回调中 this 指向本管理实例
     this.onTimeUpdate = this.onTimeUpdate.bind(this);
     this.onSeeking = this.onSeeking.bind(this);
     this.onSeek = this.onSeek.bind(this);
     this.onPlay = this.onPlay.bind(this);
+    this.onFullscreenChange = this.onFullscreenChange.bind(this);
 
     // 对预翻译机制进行节流控制，以 (setting.throttleTrans 缺省 30秒) 为步长触发，防止频繁向服务端发送翻译请求
     this.#throttledTriggerTranslations = throttle((currentTimeMs) => {
@@ -165,8 +179,9 @@ export class BilingualSubtitleManager {
     if (this.#isHoverLookupEnabled()) {
       addWordHoverStyles();
       this.#wordTooltipController = new WordTooltipController({
-        getVideoContainer: () => this.#videoEl.parentElement?.parentElement,
+        getArea: () => this.#captionWindowEl,
         getTimestamp: () => this.#getCurrentSubtitleStartTime(),
+        onClose: () => this.#onCaptionReleased(),
         uiLang: setting.uiLang || DEFAULT_UI_LANG,
       });
     }
@@ -252,8 +267,13 @@ export class BilingualSubtitleManager {
     this.#playerResizeObserver?.disconnect();
     this.#playerResizeObserver = null;
     this.#syncPaperBottomAfterDrag = null;
+    this.#syncPaperBottom = null;
+    this.#captionHover?.stop();
+    this.#captionHover = null;
+    this.#forgetPointer();
+    this.#isCaptionPressed = false;
     this.#applyCaptionBottomRatio = null;
-    this.#clampPaperBottom = null;
+    this.#placePaper = null;
     this.#formattedSubtitles = [];
     this.#currentProvisionalCue = null;
     this.#wordTooltipController?.destroy();
@@ -283,9 +303,38 @@ export class BilingualSubtitleManager {
   }
 
   /**
+   * 換字幕大小（播放器選單的「字幕大小」、晚一步才讀到的儲存值）。
+   *
+   * @param {number} zoom 倍率；不認得的值當成 1。
+   */
+  setCaptionZoom(zoom) {
+    this.#captionZoom = normalizeCaptionZoom(zoom);
+    this.#applyCaptionZoom();
+    // 字幕框變高了：照使用者放的位置重算一次，不能超出播放器；調小時也回得到原本的位置
+    this.#applyCaptionBottomRatio?.();
+  }
+
+  /**
+   * 倍率用 CSS zoom 套在字幕框上：原文、譯文與留白一起變，換行也跟著重排。
+   * 倍率 1 時不加任何樣式，和沒調過一模一樣。
+   */
+  #applyCaptionZoom() {
+    if (!this.#captionWindowEl) return;
+    this.#captionWindowEl.style.zoom = toCssZoom(
+      this.#captionZoom,
+      this.#customWindowZoom
+    );
+  }
+
+  /**
    * 监听 YouTube 原生控制栏的显示状态突变。
    * 字幕贴近底部时，控制条弹出需要临时上浮，控制条隐退后回到用户确认的基础位置。
    * 基礎位置照比例（#captionBottomRatio）乘上播放器高度算出來，播放器大小改變時重算。
+   *
+   * 滑鼠停著約 3 秒後 YouTube 就會收起控制列。滑鼠正停在字幕上（查字、慢慢看）或正按著字幕時，
+   * 先不往下放，等移開、放開再補做（#settleCaption）：以前字幕自己掉下去、離開滑鼠，
+   * 單字說明跟著不見，影片也接著播了。只擋往下，控制列出現時照常馬上往上移：
+   * 字幕在下面的位置時，進度條透明的邊會蓋在字上，滑鼠碰不到。
    */
   #observePlayerControlBar() {
     const player = this.#videoEl.closest(".html5-video-player");
@@ -305,54 +354,49 @@ export class BilingualSubtitleManager {
     let baseBottomWhenControlsHidden = 0;
     let lastControlBarHiddenState = null;
 
+    // 字幕框不能超出播放器：在大畫面拖到很上面再縮小、放大字幕、換到比較長的一句，字幕框都會相對變高。
+    // 只在擺上去的時候收回來，不改基礎位置，換回短的句子、調小字幕時才會回到使用者放的地方。
+    // 兩句字幕之間字幕框是藏起來的，量到的高度是 0，所以每次顯示都再擺一次（#updateCaptionDisplay）
+    const placePaper = () => {
+      const shouldFloatAboveControlBar =
+        !lastControlBarHiddenState &&
+        baseBottomWhenControlsHidden < controlBarHeight * 2;
+      const bottom = shouldFloatAboveControlBar
+        ? baseBottomWhenControlsHidden + controlBarHeight
+        : baseBottomWhenControlsHidden;
+      const maxBottom = Math.max(
+        0,
+        sizeEl.clientHeight - this.#paperEl.offsetHeight
+      );
+
+      this.#paperEl.style.bottom = `${Math.min(bottom, maxBottom)}px`;
+    };
+
     const syncPaperElBottom = ({ force = false } = {}) => {
       const isHidden = player
         ? player.classList.contains("ytp-autohide")
         : true;
       if (!force && isHidden === lastControlBarHiddenState) return;
+      // 不更新 lastControlBarHiddenState：移開時才會認出還沒往下放過；這之前控制列又出現的話，什麼都不用做
+      if (!force && isHidden && this.#isCaptionHeld()) return;
       lastControlBarHiddenState = isHidden;
-
-      const shouldFloatAboveControlBar =
-        baseBottomWhenControlsHidden < controlBarHeight * 2;
-      const bottom =
-        !isHidden && shouldFloatAboveControlBar
-          ? baseBottomWhenControlsHidden + controlBarHeight
-          : baseBottomWhenControlsHidden;
-
-      this.#paperEl.style.bottom = `${bottom}px`;
-    };
-
-    // 基礎位置不能讓字幕框超出播放器（在大畫面拖到很上面，縮小後字幕框相對變高）。
-    // 兩句字幕之間字幕框是藏起來的，量到的高度是 0，等它出現時再確認一次
-    const clampBaseBottom = () => {
-      const paperHeight = this.#paperEl.offsetHeight;
-      this.#recheckPaperBottomOnShow = paperHeight === 0;
-      const maxBottom = Math.max(0, sizeEl.clientHeight - paperHeight);
-      baseBottomWhenControlsHidden = Math.min(
-        Math.max(0, baseBottomWhenControlsHidden),
-        maxBottom
-      );
+      placePaper();
     };
 
     this.#applyCaptionBottomRatio = () => {
       baseBottomWhenControlsHidden =
         sizeEl.clientHeight * this.#captionBottomRatio;
-      clampBaseBottom();
       controlBarHeight = readControlBarHeight();
       syncPaperElBottom({ force: true });
     };
 
-    this.#clampPaperBottom = () => {
-      clampBaseBottom();
-      syncPaperElBottom({ force: true });
-    };
+    this.#placePaper = placePaper;
 
     this.#syncPaperBottomAfterDrag = () => {
       baseBottomWhenControlsHidden =
         parseFloat(this.#paperEl.style.bottom) || 0;
       // 拖曳時已經限制在播放器範圍內，這裡直接換算成比例交給 provider 記住
       this.#hasDraggedCaption = true;
-      this.#recheckPaperBottomOnShow = false;
       const height = sizeEl.clientHeight;
       if (height > 0) {
         this.#captionBottomRatio = Math.min(
@@ -363,6 +407,8 @@ export class BilingualSubtitleManager {
       }
       syncPaperElBottom({ force: true });
     };
+
+    this.#syncPaperBottom = syncPaperElBottom;
 
     this.#applyCaptionBottomRatio();
 
@@ -377,11 +423,61 @@ export class BilingualSubtitleManager {
 
     // 全螢幕、劇院模式、視窗縮放都會改變播放器高度：照比例重算，字幕才不會留在畫面外
     if (typeof ResizeObserver !== "undefined") {
-      this.#playerResizeObserver = new ResizeObserver(() =>
-        this.#applyCaptionBottomRatio?.()
-      );
+      this.#playerResizeObserver = new ResizeObserver(() => {
+        // 進出劇院模式也會搬播放器，但沒有事件可以聽，只看得到大小變了。滑鼠真的還在字幕上就不動
+        if (!this.#captionWindowEl.matches(":hover")) this.#onPlayerMoved();
+        this.#applyCaptionBottomRatio?.();
+      });
       this.#playerResizeObserver.observe(sizeEl);
     }
+  }
+
+  // 滑鼠停在字幕上，或單字的說明還開著（滑鼠可能已經移進說明裡看例句）
+  #isReadingCaption() {
+    return (
+      this.#isPointerOnCaption || this.#wordTooltipController?.isOpen === true
+    );
+  }
+
+  // 使用者正在用字幕：控制列收起來時不往下放
+  #isCaptionHeld() {
+    return this.#isReadingCaption() || this.#isCaptionPressed;
+  }
+
+  /**
+   * 滑鼠移開、放開，或字幕框藏起來之後：補做剛才沒做的「往下放」。
+   */
+  #settleCaption() {
+    if (!this.#isCaptionHeld()) this.#syncPaperBottom?.();
+  }
+
+  /**
+   * 滑鼠離開字幕，或單字的說明關了。兩個都結束才算看完：字幕往下放，影片接著播。
+   */
+  #onCaptionReleased() {
+    this.#settleCaption();
+    if (!this.#isReadingCaption()) this.#resumeAfterHover();
+  }
+
+  /**
+   * 滑鼠不算停在字幕上了，還在等的暫停也不做了。滑鼠其實還在上面的話，真的再移動才又算。
+   */
+  #forgetPointer() {
+    clearTimeout(this.#hoverPauseTimer);
+    this.#hoverPauseTimer = null;
+    this.#isPointerOnCaption = false;
+    this.#captionHover?.rest();
+  }
+
+  /**
+   * 把字幕框藏起來（兩句之間、播廣告）。藏起來之後不一定會有 pointerleave，當作滑鼠已經移開；
+   * 按著字幕時不用另外處理，放開滑鼠一定收得到（聽的是整個網頁）。
+   */
+  #hideCaption() {
+    this.#paperEl.style.display = "none";
+    this.#captionText = null;
+    this.#forgetPointer();
+    this.#settleCaption();
   }
 
   /**
@@ -410,6 +506,8 @@ export class BilingualSubtitleManager {
       transform: "translateX(-50%)",
       textAlign: "center",
       containerType: "inline-size",
+      // 長句折行時每一行差不多長，不會第二行只剩一兩個字
+      textWrap: "balance",
       zIndex: "50",
       pointerEvents: "auto", // 自身拦截点击，用来做拖拽操作
       display: "none", // 缺省隐藏，有字幕时显示
@@ -424,6 +522,8 @@ export class BilingualSubtitleManager {
     this.#captionWindowEl.style.pointerEvents = "auto";
     this.#captionWindowEl.style.cursor = "grab";
     this.#captionWindowEl.style.opacity = "1";
+    this.#customWindowZoom = this.#captionWindowEl.style.zoom || "";
+    if (this.#captionZoom !== 1) this.#applyCaptionZoom();
 
     this.#paperEl.appendChild(this.#captionWindowEl);
     container.appendChild(this.#paperEl);
@@ -445,27 +545,55 @@ export class BilingualSubtitleManager {
       this.#syncPaperBottomAfterDrag?.()
     );
 
-    // 5. 如果开启了悬浮查词，则在鼠标 hover 字幕窗口时暂停视频，方便用户稳妥查词；移开鼠标时自动恢复播放
-    if (isHoverLookupEnabled) {
-      this.#captionWindowEl.addEventListener("pointerenter", (e) => {
-        if (e.target === this.#captionWindowEl) {
-          this.#wasPlayingBeforeHover = this.#videoEl && !this.#videoEl.paused;
-          if (this.#videoEl && !this.#videoEl.paused) {
-            this.#videoEl.pause();
-          }
+    // 滑鼠在不在字幕上（沒開停留查字也要記：控制列收起來時字幕要不要留在原地）。
+    // 字幕自己跑到沒有動的滑鼠底下不算：以前那樣影片會自己停住，要動滑鼠才再播
+    this.#captionHover = watchRealHover(this.#captionWindowEl, {
+      onEnter: (_event, { wasResting }) => {
+        this.#isPointerOnCaption = true;
+        // 5. 如果开启了悬浮查词，则在鼠标 hover 字幕窗口时暂停视频，方便用户稳妥查词；移开鼠标、說明也關了時自动恢复播放。
+        if (!isHoverLookupEnabled) return;
+        if (!wasResting) this.#pauseForHover();
+        else {
+          this.#hoverPauseTimer = setTimeout(
+            () => this.#pauseForHover(),
+            HOVER_PAUSE_DELAY_MS
+          );
         }
-      });
-
-      this.#captionWindowEl.addEventListener("pointerleave", (e) => {
-        if (e.target === this.#captionWindowEl) {
-          this.#resumeAfterHover();
-          this.#hoverTarget = null;
-        }
-      });
-    }
+      },
+      onLeave: () => {
+        this.#forgetPointer();
+        this.#onCaptionReleased();
+      },
+    });
 
     // 6. 开启底部控制栏显隐监听
     this.#observePlayerControlBar();
+  }
+
+  /**
+   * 滑鼠停在字幕上：影片停住，記下是這裡暫停的，離開時才接著播。
+   * 從單字的說明移回來時影片本來就停著，原來記的留著。
+   */
+  #pauseForHover() {
+    if (this.#videoEl.paused) return;
+    this.#wasPlayingBeforeHover = true;
+    this.#videoEl.pause();
+  }
+
+  onFullscreenChange() {
+    this.#onPlayerMoved();
+  }
+
+  /**
+   * 進出全螢幕、劇院模式時 YouTube 會把整個播放器搬到網頁的另一個地方，瀏覽器不一定會送「滑鼠離開」，
+   * 字幕也換了位置：當作滑鼠已經離開，不然影片會一直停著，移開滑鼠也不接著播。
+   * 說明和還在等的查詢一起收掉：它們對著原來的位置，留著只會擋在影片中間。
+   */
+  #onPlayerMoved() {
+    if (!this.#isPointerOnCaption) return;
+    this.#forgetPointer();
+    this.#wordTooltipController?.rest();
+    this.#onCaptionReleased();
   }
 
   /**
@@ -473,9 +601,18 @@ export class BilingualSubtitleManager {
    * 移開滑鼠、關掉 CC 時不再替他接著播。
    * 要看 paused：換影片時 YouTube 先播、滑鼠碰到字幕框再由 Cocogo 暫停，play 事件這時才到（12/15 量過），
    * 影片已經是暫停的，不能清掉，否則新影片會停在開頭。
+   *
+   * 按了播放就是看完了：說明收掉、字幕照常往下放，滑鼠真的再移動、停在字幕上才又暫停、查字
+   * （手還放在滑鼠上，動個一兩 px 不算）。以前說明一直開著，之後每換一句又查一次滑鼠底下的字。
+   * 滑鼠在說明裡看例句的時候（不在字幕上）不收。
    */
   onPlay() {
-    if (!this.#videoEl.paused) this.#wasPlayingBeforeHover = false;
+    if (this.#videoEl.paused) return;
+    this.#wasPlayingBeforeHover = false;
+    if (!this.#isPointerOnCaption) return;
+    this.#forgetPointer();
+    this.#wordTooltipController?.rest();
+    this.#settleCaption();
   }
 
   /**
@@ -525,6 +662,7 @@ export class BilingualSubtitleManager {
 
       isDragging = true;
       hasDragged = false;
+      this.#isCaptionPressed = true;
       handleElement.style.cursor = "grabbing";
       // 兼容触屏端拖拽
       startY = e.type === "touchstart" ? e.touches[0].clientY : e.clientY;
@@ -550,6 +688,9 @@ export class BilingualSubtitleManager {
       if (!isDragging) return;
 
       e.preventDefault();
+
+      // 字幕要離開原來的位置了：說明是對著原來那個字放的，拖的時候也不查
+      this.#wordTooltipController?.clearHoverState();
 
       const currentY =
         e.type === "touchmove" ? e.touches[0].clientY : e.clientY;
@@ -582,16 +723,14 @@ export class BilingualSubtitleManager {
       document.removeEventListener("mouseup", onDragEnd, { capture: true });
       document.removeEventListener("touchend", onDragEnd, { capture: true });
 
+      this.#isCaptionPressed = false;
       if (
         hasDragged &&
         dragEndCallback &&
         typeof dragEndCallback === "function"
       )
         dragEndCallback();
-      const finalBottomPx = dragElement.style.bottom;
-      setTimeout(() => {
-        dragElement.style.bottom = finalBottomPx;
-      }, 50);
+      else this.#settleCaption();
     };
 
     handleElement.addEventListener("mousedown", onDragStart);
@@ -608,6 +747,7 @@ export class BilingualSubtitleManager {
     this.#videoEl.addEventListener("seeking", this.onSeeking);
     this.#videoEl.addEventListener("seeked", this.onSeek);
     this.#videoEl.addEventListener("play", this.onPlay);
+    document.addEventListener("fullscreenchange", this.onFullscreenChange);
   }
 
   /**
@@ -618,6 +758,7 @@ export class BilingualSubtitleManager {
     this.#videoEl.removeEventListener("seeking", this.onSeeking);
     this.#videoEl.removeEventListener("seeked", this.onSeek);
     this.#videoEl.removeEventListener("play", this.onPlay);
+    document.removeEventListener("fullscreenchange", this.onFullscreenChange);
   }
 
   /**
@@ -843,10 +984,13 @@ export class BilingualSubtitleManager {
    * 根据时间（毫秒）查找对应的字幕索引。
    * 使用二分查找算法，复杂度为 O(log n)，替代原先 findIndex 的 O(n)，大幅降低了播放器 timeupdate 高频回调下的 CPU 耗能。
    *
-   * @param {number} currentTimeMs - 视频当前播放的毫秒数
+   * @param {number} videoTimeMs - 视频当前播放的毫秒数
    * @returns {number} 匹配到的字幕元素在有序数组中的索引。-1 表示该时刻无任何字幕。
    */
-  #findSubtitleIndexForTime(currentTimeMs) {
+  #findSubtitleIndexForTime(videoTimeMs) {
+    // 多加 1 毫秒，和字幕清單一樣：字幕一句接一句、中間沒有空檔時，跳到一句的開頭也正好是上一句的結尾，
+    // 影片停著的話畫面上會一直是上一句；秒換算成毫秒也可能少一點點
+    const currentTimeMs = videoTimeMs + 1;
     const arr = this.#formattedSubtitles;
     const len = arr.length;
     if (len === 0) return -1;
@@ -883,11 +1027,14 @@ export class BilingualSubtitleManager {
 
     // 播放广告时隐去我们的双语字幕框，避免遮挡广告
     if (this.#isAdPlaying) {
-      this.#paperEl.style.display = "none";
+      this.#hideCaption();
       return;
     }
 
     if (subtitle) {
+      const isSameLine = subtitle.text === this.#captionText;
+      this.#captionText = subtitle.text;
+
       const { isBilingual, blurTranslation } = this.#setting;
       const hasTranslation = Boolean(subtitle.translation);
       // 這一句翻譯失敗，或金鑰、額度這類錯誤後不再送出：譯文那一行改顯示說明。
@@ -965,12 +1112,12 @@ export class BilingualSubtitleManager {
       }
 
       this.#paperEl.style.display = "block";
-      // 上次算位置時字幕框藏著、量不到高度：出現後補確認一次
-      if (this.#recheckPaperBottomOnShow) {
-        this.#clampPaperBottom?.();
-      }
+      // 每一句的高度不一樣，擺上去之後確認沒有超出播放器；正在拖的時候位置由滑鼠決定，不動
+      if (!this.#isCaptionPressed) this.#placePaper?.();
+      // 開著的說明要跟著換上的字：等字幕擺好了位置才對
+      this.#wordTooltipController?.handleWordsReplaced({ isSameLine });
     } else {
-      this.#paperEl.style.display = "none";
+      this.#hideCaption();
     }
   }
 

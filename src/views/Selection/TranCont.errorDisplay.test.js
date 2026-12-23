@@ -137,7 +137,7 @@ describe("TranCont error display", () => {
 
     const text = alertText(mounted.container);
     expect(text).toBe(
-      "Translation failed (HTTP 429)\nToo many requests, or the quota is used up. Please try again later.\nProvider message: rate limited"
+      "Translation failed (HTTP 429)\nToo many requests in a short time. Please try again in a moment. If this keeps happening, your quota may be used up.\nProvider message: rate limited"
     );
     expectNoRequestDetail(mounted.container.textContent);
   });

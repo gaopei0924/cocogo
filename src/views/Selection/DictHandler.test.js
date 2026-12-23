@@ -99,6 +99,36 @@ describe("詞典例句", () => {
     act(() => root.unmount());
   });
 
+  // 中文沒有斜體字形，瀏覽器只會硬把字壓斜，小字讀起來很吃力
+  test.each([
+    [
+      "必應",
+      OPT_DICT_BING,
+      { word: "run", sentences: [{ eng: "I run.", chs: "我每天跑步" }] },
+    ],
+    [
+      "有道",
+      OPT_DICT_YOUDAO,
+      {
+        ec: { word: { "return-phrase": "run" } },
+        blng_sents_part: {
+          "sentence-pair": [
+            { sentence: "I run.", "sentence-translation": "我每天跑步" },
+          ],
+        },
+      },
+    ],
+  ])("%s：中文例句不用斜體", (_, dict, data) => {
+    const { container, root } = render(dictHandlers[dict].uiTrans(data));
+
+    const chinese = [...container.querySelectorAll("div")].find(
+      (el) => el.textContent === "我每天跑步"
+    );
+    expect(chinese).toBeTruthy();
+    expect(window.getComputedStyle(chinese).fontStyle).not.toBe("italic");
+    act(() => root.unmount());
+  });
+
   test("有道：英音、美音用瀏覽器內建的語音，不把單字送到百度", () => {
     const data = {
       ec: {

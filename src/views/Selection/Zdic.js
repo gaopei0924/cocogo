@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import {
   Typography,
   Stack,
@@ -8,6 +8,8 @@ import {
 } from "@mui/material";
 import { apiZdic } from "../../apis/zdic";
 import { AudioBtn } from "./AudioBtn";
+import DictError from "./DictError";
+import { useAsyncNow } from "../../hooks/Fetch";
 import { useI18n } from "../../hooks/I18n";
 import { kissLog } from "../../libs/log";
 
@@ -22,42 +24,18 @@ const fillLabel = (i18n, key, value) => i18n(key).replace("{0}", () => value);
  */
 export default function Zdic({ text }) {
   const i18n = useI18n();
-  // 存放汉典接口返回的数据
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // 只回傳這個字的結果：換字後查詢失敗，也不會留著上一個字的解釋
+  const { loading, error, data, retry } = useAsyncNow(
+    text ? apiZdic : null,
+    text
+  );
 
-  // 监听 text 变化，发起汉典查询
+  // 🔒 原始錯誤只寫進 kissLog，畫面只說是漢典查詢失敗（同 DictCont）
   useEffect(() => {
-    if (!text) return;
-
-    // NOTE: 此处引入 active 控制标记，能极好地避免 React 组件在异步请求未返回就被卸载（Unmount）后抛出 setState 警告，同时也能有效防范竞态条件（Race Condition）。
-    let active = true;
-    // 換字時先清掉上一個字的資料：這次查詢失敗也不會留著上一個字的解釋
-    setData(null);
-    setFailed(false);
-    setLoading(true);
-
-    apiZdic(text)
-      .then((res) => {
-        if (active) {
-          setData(res);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          kissLog("zdic lookup error: ", err);
-          setFailed(true);
-          setLoading(false);
-        }
-      });
-
-    // 清理函数：将 active 置为 false
-    return () => {
-      active = false;
-    };
-  }, [text]);
+    if (error) {
+      kissLog("zdic lookup error: ", error);
+    }
+  }, [error]);
 
   if (loading) {
     return (
@@ -75,9 +53,13 @@ export default function Zdic({ text }) {
           {text}
         </Typography>
         <Divider />
-        <Typography variant="body2" color="text.secondary">
-          {i18n(failed ? "dict_lookup_failed" : "dict_not_found")}
-        </Typography>
+        {error ? (
+          <DictError nameKey="dict_name_zdic" onRetry={retry} />
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            {i18n("dict_not_found")}
+          </Typography>
+        )}
       </Stack>
     );
   }

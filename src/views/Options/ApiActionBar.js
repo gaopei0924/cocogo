@@ -69,6 +69,7 @@ export default function ApiActionBar({
     <Box
       role="group"
       aria-label={i18n("api_actions")}
+      data-fixed-bar=""
       sx={{
         position: "sticky",
         bottom: 0,

@@ -39,20 +39,22 @@ export const useAsync = () => {
   return { data, loading, error, execute, reset };
 };
 
+// useAsyncNow 還沒有結果的樣子
+const NO_RESULT = { fn: null, arg: undefined, data: null, error: null };
+
 /**
  * 立即执行异步任务的 Hook
  * @param {function} fn 异步函数
  * @param {*} arg 传入参数
+ * @returns {{data: *, loading: boolean, error: string|null, retry: () => void}} retry：失敗後再送一次同樣的查詢，
+ *   只給使用者自己按；還在查、或已經查到時按了沒有作用，連按也只送一次
  */
 export const useAsyncNow = (fn, arg) => {
   // 結果連同它是哪一次查詢（fn、arg）一起存：換字後不會先拿上一個字的結果渲染一次，
-  // 比較慢回來的舊查詢也蓋不掉新的結果（翻譯框開著連查好幾個字時，標題、收藏、複製都要對得上目前的字）
-  const [result, setResult] = useState({
-    fn: null,
-    arg: undefined,
-    data: null,
-    error: null,
-  });
+  // 比較慢回來的舊查詢也蓋不掉新的結果（翻譯框開著連查好幾個字時，標題、收藏、複製都要對得上目前的字）。
+  // retries 是重試過幾次：加一就重新執行下面的 effect
+  const [result, setResult] = useState({ ...NO_RESULT, retries: 0 });
+  const { retries } = result;
 
   useEffect(() => {
     if (!fn) {
@@ -64,7 +66,7 @@ export const useAsyncNow = (fn, arg) => {
       try {
         const data = await fn(arg);
         if (!ignore) {
-          setResult({ fn, arg, data, error: null });
+          setResult({ fn, arg, data, error: null, retries });
         }
       } catch (err) {
         if (!ignore) {
@@ -73,6 +75,7 @@ export const useAsyncNow = (fn, arg) => {
             arg,
             data: null,
             error: err?.message || "An unknown error occurred",
+            retries,
           });
         }
       }
@@ -81,15 +84,24 @@ export const useAsyncNow = (fn, arg) => {
     return () => {
       ignore = true;
     };
+  }, [fn, arg, retries]);
+
+  const retry = useCallback(() => {
+    // 清掉這一次的錯誤（畫面馬上變回載入中）並加一次；不是「這次查詢失敗了」就不動
+    setResult((current) =>
+      current.error !== null && current.fn === fn && Object.is(current.arg, arg)
+        ? { ...NO_RESULT, retries: current.retries + 1 }
+        : current
+    );
   }, [fn, arg]);
 
   if (!fn) {
-    return { data: null, loading: false, error: null };
+    return { data: null, loading: false, error: null, retry };
   }
   if (result.fn !== fn || !Object.is(result.arg, arg)) {
-    return { data: null, loading: true, error: null };
+    return { data: null, loading: true, error: null, retry };
   }
-  return { data: result.data, loading: false, error: result.error };
+  return { data: result.data, loading: false, error: result.error, retry };
 };
 
 /**

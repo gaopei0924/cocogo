@@ -7,6 +7,7 @@ describe("重新翻譯畫面上的段落的文案", () => {
     "retranslate_visible",
     "retranslate_visible_hint",
     "popup_retranslate_sent",
+    "popup_retranslate_none",
   ];
 
   test.each(NEW_KEYS)("%s 五種介面語言都有文字", (key) => {
@@ -22,9 +23,12 @@ describe("重新翻譯畫面上的段落的文案", () => {
 
   test("繁中用台灣說法：畫面上的段落、快取、計費，不寫「屏幕」「緩存」「這一頁」", () => {
     expect(I18N.retranslate_visible.zh_TW).toBe("重新翻譯畫面上的段落");
-    // 只說「已要求」：Popup 不知道各 frame 有沒有真的重送，不說成「正在重新翻譯」
     expect(I18N.popup_retranslate_sent.zh_TW).toBe(
       "已要求重新翻譯畫面上的段落"
+    );
+    // 一段都沒送：畫面上沒有翻好的段落，或剛按過、都還在等回應，所以說「目前」
+    expect(I18N.popup_retranslate_none.zh_TW).toBe(
+      "畫面上目前沒有翻好的段落可以重新翻譯"
     );
     NEW_KEYS.forEach((key) => {
       expect(I18N[key].zh_TW).not.toMatch(/屏幕|緩存|这|這一頁|點擊/);

@@ -1,9 +1,11 @@
 /**
- * 劃詞翻譯框打開時的四件事：
+ * 劃詞翻譯框打開時的五件事：
  * 1. 用滑鼠選字開的框不搶鍵盤焦點（方向鍵留給網頁，例如 Kobo 翻頁），從鍵盤開的才把焦點移進去。
  * 2. 選取的文字與 AI 字典的上下文不帶 Cocogo 自己插進網頁的譯文（雙語對照）。
  * 3. 閱讀器章節（Kobo 的多欄分頁）裡，框的位置與寬度收在選取文字所在的那一頁。
  * 4. 🔒 快速鍵開框時，選取不是使用者自己選的（網頁用程式選的）或看不到：字先填進欄位、不翻譯。
+ * 5. 框不蓋住剛選的字：章節裡放在字的下面或上面；一般網頁固定位置的框蓋到了才暫時挪開，
+ *    使用者放的位置與大小（會存起來）都不變。怎麼挪由 libs/tranboxPosition.js 計算（另有測試）。
  *
  * 是不是閱讀器章節、選取文字在哪一頁由 libs/readerPage.js 判斷（另有測試），這裡換成假的。
  */
@@ -94,10 +96,16 @@ function TestController({
   onState,
   triggerMode = "click",
   followSelection = false,
+  boxOffsetY = 0,
   boxSize = { w: 320, h: 240 },
   setBoxSize,
   getPreferredBoxSize,
+  boxPosition = { x: 0, y: 0 },
   setBoxPosition,
+  isOwnPlace = true,
+  boxPlacement = null,
+  setBoxPlacement,
+  tranboxSetting,
 }) {
   const state = useSelectionController({
     tranboxSetting: {
@@ -107,14 +115,19 @@ function TestController({
       btnOffsetX: 0,
       btnOffsetY: 0,
       tranboxInteractMode: "-",
+      ...tranboxSetting,
     },
     followSelection,
     boxOffsetX: 0,
-    boxOffsetY: 0,
+    boxOffsetY,
     boxSize,
     setBoxSize,
     getPreferredBoxSize,
+    boxPosition,
     setBoxPosition,
+    isOwnPlace,
+    boxPlacement,
+    setBoxPlacement,
     hideClickAway: false,
   });
 
@@ -131,6 +144,7 @@ function renderController(props = {}) {
   const root = createRoot(container);
   const setBoxPosition = jest.fn();
   const setBoxSize = jest.fn();
+  const setBoxPlacement = jest.fn();
   let currentState;
 
   act(() => {
@@ -139,6 +153,7 @@ function renderController(props = {}) {
         onState={(state) => (currentState = state)}
         setBoxPosition={setBoxPosition}
         setBoxSize={setBoxSize}
+        setBoxPlacement={setBoxPlacement}
         {...props}
       />
     );
@@ -147,6 +162,7 @@ function renderController(props = {}) {
   return {
     setBoxPosition,
     setBoxSize,
+    setBoxPlacement,
     get state() {
       return currentState;
     },
@@ -1476,6 +1492,43 @@ describe("useSelectionController opening the box", () => {
       controller.unmount();
     });
 
+    // 框的高度只在這一次收小（boxPlacement）：寫回 boxSize 的話，每查一個字就矮一截
+    test("連續查五個字：每一次都從使用者要的高度重新算，不會越查越矮", async () => {
+      const view = renderController({
+        triggerMode: "select",
+        boxOffsetY: 10,
+        boxSize: { w: 320, h: 600 },
+      });
+      const paragraph = createParagraph("one two three four five");
+      const lookup = async (word, top) => {
+        currentSelection = makeSelection(
+          word,
+          paragraph,
+          rectOf(1300, 1360, top, top + 20)
+        );
+        await releaseMouse(1330);
+        return view.setBoxPlacement.mock.lastCall[0];
+      };
+
+      // 視窗高 768。靠上面的字：放下面，用下面剩下的高度
+      const first = await lookup("one", 100);
+      expect(first).toEqual({ auto: true, y: 122, maxHeight: 594 });
+      // 靠下面的字：放上面，固定住底邊
+      const second = await lookup("two", 640);
+      expect(second).toEqual({
+        auto: true,
+        y: 638,
+        above: true,
+        maxHeight: 586,
+      });
+      // 之後同樣高度的字，結果和第一次一模一樣
+      expect(await lookup("three", 100)).toEqual(first);
+      expect(await lookup("four", 640)).toEqual(second);
+      expect(await lookup("five", 100)).toEqual(first);
+      expect(view.setBoxSize).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
     test("右鍵選單的文字和選取對不上時，至少開在目前選取的那一頁", () => {
       const controller = renderController();
       currentSelection = makeSelection(
@@ -1683,6 +1736,432 @@ describe("useSelectionController opening the box", () => {
       expect(controller.setBoxPosition).not.toHaveBeenCalled();
       expect(controller.setBoxSize).not.toHaveBeenCalled();
       controller.unmount();
+    });
+  });
+
+  // 固定位置（標題列的「釘住」，預設）：框停在使用者放的地方，真的蓋到剛選的字才挪開。
+  // jsdom 的視窗是 1024x768；框的內容 600x400，外框 616x452
+  describe("on an ordinary page with the box pinned in place", () => {
+    const PINNED = {
+      triggerMode: "select",
+      boxSize: { w: 600, h: 400 },
+      boxPosition: { x: 200, y: 150 },
+    };
+    const selectWordAt = async (left, top) => {
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open."),
+        rectOf(left, left + 60, top, top + 20)
+      );
+      await releaseMouse(left + 30);
+    };
+    // 選左邊的字（80～140）查一次，回傳框這一次的擺法
+    const lookupAtLeft = async (options) => {
+      const view = renderController({ ...PINNED, ...options });
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open."),
+        rectOf(80, 140, 200, 220)
+      );
+      await releaseMouse(110);
+      const placement = view.setBoxPlacement.mock.lastCall[0];
+      view.unmount();
+      return placement;
+    };
+    // jsdom 量不到文字：假裝那一段的每一行字在這些地方
+    const showTextLines = (...lines) => {
+      Range.prototype.getClientRects = () => lines;
+    };
+    afterEach(() => {
+      delete Range.prototype.getClientRects;
+    });
+
+    test("蓋到選取的字：只有這一次挪開，使用者放的位置與大小不變", async () => {
+      const view = renderController(PINNED);
+      // 右邊、左邊、下面、上面都放不下完整的框：放到比較空的上面，高度收小
+      await selectWordAt(480, 400);
+
+      expect(view.state.showBox).toBe(true);
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({
+        auto: true,
+        x: 200,
+        y: 400,
+        above: true,
+        maxHeight: 348,
+      });
+      expect(view.setBoxPosition).not.toHaveBeenCalled();
+      expect(view.setBoxSize).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("字的右邊放得下框，但會蓋住同一行後面的字：改放在這一行的下面", async () => {
+      const view = renderController(PINNED);
+      // 這一行的字從 40 排到 980；選的字在左邊，右邊還有 1024 - 260 = 764
+      showTextLines(rectOf(40, 980, 200, 220), rectOf(40, 980, 230, 250));
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open."),
+        rectOf(200, 260, 200, 220)
+      );
+      await releaseMouse(230);
+
+      // 下面有 768 - 220 = 548：放得下完整的 452
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({
+        auto: true,
+        x: 200,
+        y: 220,
+        maxHeight: 400,
+      });
+      view.unmount();
+    });
+
+    test("沒蓋到那個字、只蓋到同一行後面的字：框在預設的位置才讓開，使用者自己放的不動", async () => {
+      // 這一行的字從 40 排到 980；選的字在最左邊，框在 200～816
+      showTextLines(rectOf(40, 980, 200, 220));
+
+      expect(await lookupAtLeft({ isOwnPlace: false })).toEqual({
+        auto: true,
+        x: 200,
+        y: 220,
+        maxHeight: 400,
+      });
+      expect(await lookupAtLeft({ isOwnPlace: true })).toEqual({ auto: true });
+    });
+
+    // 段落、清單項目的外框和欄位一樣寬，不管那一行實際有幾個字：照外框量的話，
+    // 查單字清單、短標題、段落最後一行的字，框每次都白白挪開、縮矮
+    test("那一行的字很短、右邊是空的：框不動", async () => {
+      // 上一行排到 980，選的那一行只到 190。行距很小，兩行的字上下重疊 3px
+      showTextLines(rectOf(40, 980, 181, 203), rectOf(40, 190, 200, 220));
+
+      expect(await lookupAtLeft({ isOwnPlace: false })).toEqual({ auto: true });
+    });
+
+    // 內容少的框可以拖到視窗最下面，下一次的內容不一定那麼少
+    test("使用者放得很低：查字、開空白的框時往上移到看得到內容，他放的位置不變", async () => {
+      // 視窗高 768：內容區 240 高的框（外框 292）最低放在 476
+      const low = { ...PINNED, boxPosition: { x: 200, y: 700 } };
+      const view = renderController(low);
+      await selectWordAt(480, 60);
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({
+        auto: true,
+        y: 476,
+      });
+      expect(view.setBoxPosition).not.toHaveBeenCalled();
+      view.unmount();
+
+      currentSelection = makeSelection("", null);
+      const empty = renderController(low);
+      act(() => {
+        empty.state.handleToggleTranbox();
+      });
+      expect(empty.setBoxPlacement).toHaveBeenLastCalledWith({ y: 476 });
+      empty.unmount();
+    });
+
+    // 標題列用它擋掉連點的第二下（見 Selection/TranBox.js）
+    test("框開著時換查下一個字：記下重新擺框的時間", async () => {
+      const view = renderController(PINNED);
+      const now = jest.spyOn(Date, "now");
+      now.mockReturnValue(5000);
+      await selectWordAt(480, 60);
+      expect(view.state.openedAt).toBe(5000);
+
+      now.mockReturnValue(9000);
+      await selectWordAt(300, 60);
+      expect(view.state.showBox).toBe(true);
+      expect(view.state.openedAt).toBe(9000);
+      now.mockRestore();
+      view.unmount();
+    });
+
+    test("下一次沒蓋到：回到使用者放的位置", async () => {
+      const view = renderController(PINNED);
+      await selectWordAt(480, 400);
+      await selectWordAt(480, 60);
+
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({ auto: true });
+      expect(view.setBoxPosition).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("選完字之後網頁捲動過才按翻譯按鈕：照字現在的位置判斷", async () => {
+      const view = renderController({ ...PINNED, triggerMode: "click" });
+      const paragraph = createParagraph("The library is open.");
+      let rect = rectOf(480, 540, 60, 80);
+      const selection = makeSelection("library", paragraph);
+      const range = selection.getRangeAt(0);
+      range.getBoundingClientRect = () => rect;
+      range.getClientRects = () => [rect];
+      currentSelection = selection;
+      await releaseMouse(500);
+
+      // 捲動之後，字跑到框的底下
+      rect = rectOf(480, 540, 400, 420);
+      act(() => {
+        view.state.handleOpenTranbox();
+      });
+
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith(
+        expect.objectContaining({ y: 400, above: true })
+      );
+      view.unmount();
+    });
+
+    test("右鍵選單的文字沒有位置資料：不挪", () => {
+      const view = renderController(PINNED);
+      act(() => {
+        view.state.handleOpenTranbox("library");
+      });
+
+      expect(view.state.showBox).toBe(true);
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({ auto: true });
+      expect(view.setBoxPosition).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("快速鍵開空白的框：沒有要避開的字，停在使用者放的位置", async () => {
+      const view = renderController(PINNED);
+      act(() => {
+        view.state.handleToggleTranbox();
+      });
+
+      expect(view.state.showBox).toBe(true);
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith(null);
+      view.unmount();
+    });
+  });
+
+  // 翻譯按鈕要整顆看得到、按得到。jsdom 的視窗是 1024x768，按鈕 24x24
+  describe("translate button near the edges", () => {
+    const selectWord = (rect) => {
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open."),
+        rect
+      );
+    };
+
+    test("畫面最後一行的字：按鈕放到字的上面。座標先扣掉偏移，按鈕自己會加回去", async () => {
+      const view = renderController({
+        tranboxSetting: { btnOffsetX: 4, btnOffsetY: 6 },
+      });
+      selectWord(rectOf(300, 360, 740, 760));
+      await releaseMouse();
+
+      // 畫出來在 (364, 710)：下緣 734，離字的上緣 6px
+      expect(view.state.position).toEqual({ x: 360, y: 704 });
+      view.unmount();
+    });
+
+    test.each([
+      ["固定位置", "fixed", { x: 1776, y: 120 }],
+      // 滑鼠在 (1790, 60)，右邊放不下就放到滑鼠的左邊
+      ["滑鼠位置", "mouse", { x: 1754, y: 72 }],
+    ])(
+      "閱讀器章節、頁面最右邊的字（%s）：按鈕不跨到下一頁",
+      async (_name, btnPositionMode, expected) => {
+        getReaderPageBounds.mockReturnValue(PAGE);
+        const view = renderController({ tranboxSetting: { btnPositionMode } });
+        selectWord(rectOf(1740, 1790));
+        await releaseMouse(1790);
+
+        expect(view.state.position).toEqual(expected);
+        view.unmount();
+      }
+    );
+  });
+
+  describe("window resized while the box is open", () => {
+    const resizeTo = (width, height) => {
+      act(() => {
+        Object.defineProperty(window, "innerWidth", {
+          configurable: true,
+          writable: true,
+          value: width,
+        });
+        Object.defineProperty(window, "innerHeight", {
+          configurable: true,
+          writable: true,
+          value: height,
+        });
+        window.dispatchEvent(new Event("resize"));
+        jest.advanceTimersByTime(100);
+      });
+    };
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+
+    afterEach(() => {
+      resizeTo(originalInnerWidth, originalInnerHeight);
+    });
+
+    const openBox = async (props) => {
+      const view = renderController({
+        triggerMode: "select",
+        boxSize: { w: 320, h: 600 },
+        boxPlacement: { auto: true },
+        ...props,
+      });
+      currentSelection = makeSelection(
+        "library",
+        createParagraph("The library is open."),
+        rectOf(1300, 1360, 300, 320)
+      );
+      await releaseMouse(1330);
+      view.setBoxPlacement.mockClear();
+      view.setBoxPosition.mockClear();
+      return view;
+    };
+
+    test("章節變矮：照同一個字、新的高度重新擺", async () => {
+      getReaderPageBounds.mockReturnValue(PAGE);
+      const view = await openBox();
+
+      resizeTo(3000, 500);
+
+      // 下面只剩 180，改放上面
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({
+        auto: true,
+        y: 300,
+        above: true,
+        maxHeight: 248,
+      });
+      view.unmount();
+    });
+
+    test("使用者自己拖過、或框已經關掉：不重新擺", async () => {
+      getReaderPageBounds.mockReturnValue(PAGE);
+      const moved = await openBox({ boxPlacement: { maxHeight: 300 } });
+      resizeTo(3000, 500);
+      expect(moved.setBoxPlacement).not.toHaveBeenCalled();
+      moved.unmount();
+
+      const closed = await openBox();
+      act(() => {
+        closed.state.setShowBox(false);
+      });
+      resizeTo(3000, 600);
+      expect(closed.setBoxPlacement).not.toHaveBeenCalled();
+      closed.unmount();
+    });
+
+    // 章節不知道閱讀器露出哪一頁：跟著字跑到別頁，框可能整個不見
+    test("重新分頁後那個字換了一頁：框不跟過去", async () => {
+      getReaderPageBounds.mockReturnValue(PAGE);
+      const view = await openBox({ boxPosition: { x: 1330, y: 0 } });
+      // 頁寬變成 500：字在 1000～1500 那一頁，框的中心在 1500～2000 那一頁
+      getReaderPageBounds.mockImplementation((x) => ({
+        left: x < 1450 ? 1000 : 1500,
+        width: 500,
+      }));
+
+      resizeTo(2500, 700);
+
+      expect(view.setBoxPlacement).not.toHaveBeenCalled();
+      expect(view.setBoxPosition).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    test("那個字已經捲到畫面外：框留在原地", async () => {
+      const view = renderController({
+        triggerMode: "select",
+        followSelection: true,
+        boxPlacement: { auto: true },
+      });
+      const selection = makeSelection(
+        "library",
+        createParagraph("The library is open.")
+      );
+      const range = selection.getRangeAt(0);
+      let rect = rectOf(300, 360, 100, 120);
+      range.getBoundingClientRect = () => rect;
+      range.getClientRects = () => [rect];
+      currentSelection = selection;
+      await releaseMouse(330);
+      view.setBoxPosition.mockClear();
+
+      rect = rectOf(300, 360, -500, -480);
+      resizeTo(1024, 700);
+
+      expect(view.setBoxPosition).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    // 把網頁放大也是視窗變小（CSS 像素變少）：關閉、釘選那排按鈕會跟著框跑到畫面外
+    describe("自動挪開的框，那個字已經捲到畫面外", () => {
+      const openAwayFromWord = async (boxPlacement) => {
+        resizeTo(1440, 900);
+        const view = renderController({
+          triggerMode: "select",
+          boxSize: { w: 800, h: 600 },
+          boxPosition: { x: 100, y: 40 },
+          boxPlacement,
+        });
+        const selection = makeSelection(
+          "library",
+          createParagraph("The library is open.")
+        );
+        const range = selection.getRangeAt(0);
+        let rect = rectOf(300, 360, 100, 120);
+        range.getBoundingClientRect = () => rect;
+        range.getClientRects = () => [rect];
+        currentSelection = selection;
+        await releaseMouse(330);
+        view.setBoxPlacement.mockClear();
+        rect = rectOf(300, 360, -500, -480);
+        return view;
+      };
+
+      test.each([
+        ["視窗變窄，右邊放不下", { x: 459, y: 124, maxHeight: 600 }, 900, 900],
+        ["視窗變矮，下面放不下", { x: 100, y: 390, maxHeight: 400 }, 1440, 520],
+        [
+          "視窗變矮，固定住的底邊在畫面外",
+          { x: 100, y: 560, above: true, maxHeight: 400 },
+          1440,
+          500,
+        ],
+      ])("%s：回到使用者放的位置", async (_name, spot, width, height) => {
+        const view = await openAwayFromWord({ auto: true, ...spot });
+
+        resizeTo(width, height);
+
+        expect(view.setBoxPlacement).toHaveBeenLastCalledWith({ auto: true });
+        view.unmount();
+      });
+
+      test("還整個放得下：留在原地", async () => {
+        const view = await openAwayFromWord({
+          auto: true,
+          x: 459,
+          y: 124,
+          maxHeight: 600,
+        });
+
+        resizeTo(1300, 800);
+
+        expect(view.setBoxPlacement).not.toHaveBeenCalled();
+        view.unmount();
+      });
+    });
+
+    test("閱讀器重新分頁後那個字換了一頁，框又放不下了：回到上次的位置", async () => {
+      getReaderPageBounds.mockReturnValue(PAGE);
+      const view = await openBox({
+        boxPosition: { x: 1330, y: 0 },
+        boxPlacement: { auto: true, y: 330, maxHeight: 300 },
+      });
+      getReaderPageBounds.mockImplementation((x) => ({
+        left: x < 1450 ? 1000 : 1500,
+        width: 500,
+      }));
+
+      resizeTo(2500, 420);
+
+      expect(view.setBoxPlacement).toHaveBeenLastCalledWith({ auto: true });
+      expect(view.setBoxPosition).not.toHaveBeenCalled();
+      view.unmount();
     });
   });
 });

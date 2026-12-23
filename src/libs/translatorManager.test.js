@@ -17,6 +17,7 @@ jest.mock("../config", () => ({
   MSG_TRANS_PUTRULE: "trans-putrule",
   // 管理器 import 的常數都要有值：少了的話 switch 裡的 case 會變成 case undefined
   MSG_TRANS_REFRESH: "trans-refresh",
+  MSG_TRANS_STATE_CHANGED: "trans-state-changed",
   STOKEY_SETTING: "setting-key",
   MSG_OPEN_TRANBOX: "open-tranbox",
   MSG_TRANSBOX_TOGGLE: "transbox-toggle",
@@ -161,7 +162,13 @@ jest.mock("./trustedEvent", () => {
   };
 });
 
+// 是不是閱讀器的網站由測試決定；章節裡怎麼判斷見 readerPagePress.test.js
+jest.mock("./readerPage", () => ({ isReaderSite: jest.fn() }));
+jest.mock("./readerPagePress", () => ({ watchReaderPagePress: jest.fn() }));
+
 const { browser } = require("./browser");
+const { isReaderSite } = require("./readerPage");
+const { watchReaderPagePress } = require("./readerPagePress");
 const { Translator } = require("./translator");
 const { TransboxManager } = require("./tranbox");
 const { InputTranslator } = require("./inputTranslate");
@@ -324,6 +331,25 @@ describe("TranslatorManager SPA lifecycle", () => {
     expect(mockPopupInstances[0].destroy).toHaveBeenCalledTimes(1);
     expect(mockFabInstances[0].destroy).toHaveBeenCalledTimes(1);
     expect(browser.runtime.onMessage.addListener).toHaveBeenCalledTimes(1);
+  });
+
+  test("使用者拖過懸浮球之後網站換掉 <body>：重建的懸浮球用新的位置，不跳回載入時的", async () => {
+    const manager = createManager();
+    manager.start();
+    const [{ fabConfig, onMoved }] = FabManager.mock.calls[0];
+    expect(fabConfig).toEqual({ isHide: false });
+
+    const position = { x: 978, y: 300, rx: 0.978, ry: 0.375 };
+    onMoved(position);
+    replaceBody();
+    await flushMutationObserver();
+    jest.runOnlyPendingTimers();
+
+    expect(FabManager).toHaveBeenCalledTimes(2);
+    expect(FabManager.mock.calls[1][0].fabConfig).toEqual({
+      isHide: false,
+      ...position,
+    });
   });
 
   test("does not restart after stop", async () => {
@@ -546,8 +572,79 @@ describe("TranslatorManager SPA lifecycle", () => {
     documentDispatch.mockRestore();
   });
 
+  // 面板開著時用快速鍵、手勢開關翻譯：面板要跟著變，不然開關會和頁面相反（見 views/Action）
+  test.each([
+    ["trans-toggle", undefined, true],
+    ["trans-toggle-only", undefined, true],
+    ["trans-toggle-style", undefined, true],
+    ["trans-putrule", { transOnly: "true" }, true],
+    ["transinput-toggle", undefined, false],
+    ["mousehover-toggle", undefined, false],
+  ])("面板要不要跟著更新：%s", (action, args, told) => {
+    const manager = createManager();
+    manager.start();
+    const [translator] = mockTranslatorInstances;
+    let toggledBefore;
+    const listener = jest.fn(() => {
+      // 通知要在翻譯器切換之後才送，面板讀到的才是新的狀態
+      toggledBefore =
+        translator.toggle.mock.calls.length +
+        translator.toggleTransOnly.mock.calls.length +
+        translator.toggleStyle.mock.calls.length +
+        translator.updateRule.mock.calls.length;
+    });
+    const unsubscribe = subscribeInnerAction(listener);
+
+    browser.runtime.onMessage.addListener.mock.calls[0][0](
+      { action, args },
+      {},
+      jest.fn()
+    );
+    unsubscribe();
+
+    expect(listener.mock.calls).toEqual(
+      told ? [[{ action: "trans-state-changed" }]] : []
+    );
+    if (told) expect(toggledBefore).toBe(1);
+  });
+
   // 「打開翻譯框」分頁裡每個 frame 都收得到；只有接手的 frame 回覆，
   // 背景頁靠有沒有人回覆決定要不要再請頂層開空白框（見 libs/tranboxRouting.js）
+  describe("在 Kobo 點書頁收起面板", () => {
+    test("只在閱讀器網站的章節 frame 看點擊與 Esc，換頁重建時不重複掛，停止時拆掉", () => {
+      const stopWatch = jest.fn();
+      isReaderSite.mockReturnValue(true);
+      watchReaderPagePress.mockReturnValue(stopWatch);
+      const manager = createManager({ isIframe: true });
+
+      manager.start();
+      manager.restart("test");
+      expect(watchReaderPagePress).toHaveBeenCalledTimes(1);
+      expect(stopWatch).not.toHaveBeenCalled();
+
+      manager.stop();
+      expect(stopWatch).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ["閱讀器的外殼（面板自己聽得到點擊）", true, { isIframe: false }],
+      ["一般網頁裡的 iframe", false, { isIframe: true }],
+      [
+        "只開選字翻譯的頁面（沒有面板）",
+        true,
+        { isIframe: true, transboxOnly: true },
+      ],
+    ])("不掛：%s", (_name, readerSite, options) => {
+      isReaderSite.mockReturnValue(readerSite);
+      const manager = createManager(options);
+
+      manager.start();
+      manager.stop();
+
+      expect(watchReaderPagePress).not.toHaveBeenCalled();
+    });
+  });
+
   describe("answering open-tranbox", () => {
     const send = (message, listener) => {
       const manager = createManager({ transboxOnly: true });

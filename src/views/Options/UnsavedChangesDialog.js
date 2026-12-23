@@ -12,7 +12,8 @@ import { useI18n } from "../../hooks/I18n";
  *
  * @param {object} props
  * @param {boolean} props.open 是否顯示
- * @param {string} props.apiName 有未儲存變更的服務名稱
+ * @param {string} [props.apiName] 有未儲存變更的服務名稱
+ * @param {string} [props.message] 說明；不給就是翻譯服務的那一句（舉金鑰當例子）
  * @param {"switch"|"continue"} [props.kind] switch：切換服務；continue：其他會重載表單的操作
  * @param {Function} props.onSave 儲存後繼續
  * @param {Function} props.onDiscard 捨棄變更後繼續
@@ -21,6 +22,7 @@ import { useI18n } from "../../hooks/I18n";
 export default function UnsavedChangesDialog({
   open,
   apiName = "",
+  message = "",
   kind = "switch",
   onSave,
   onDiscard,
@@ -41,8 +43,12 @@ export default function UnsavedChangesDialog({
         {i18n("unsaved_changes_title")}
       </DialogTitle>
       <DialogContent>
-        <DialogContentText id="unsaved-changes-message">
-          {i18n("unsaved_changes_message").replace("{name}", apiName)}
+        <DialogContentText
+          id="unsaved-changes-message"
+          sx={{ overflowWrap: "anywhere" }}
+        >
+          {message ||
+            i18n("unsaved_changes_message").replace("{name}", apiName)}
         </DialogContentText>
       </DialogContent>
       <DialogActions>

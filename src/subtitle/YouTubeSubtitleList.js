@@ -10,6 +10,7 @@ import {
 import { alpha, darken } from "@mui/material/styles";
 import { BRAND_COLOR, BRAND_COLOR_STRONG } from "../config/brand";
 import { parseJumpMessage } from "./youtubeMessages.js";
+import { watchRealHover } from "./realHover.js";
 import { subscribeAddWord } from "../libs/addWordChannel.js";
 import {
   exportColon,
@@ -50,6 +51,17 @@ const DARK_THEME_VARS = {
   "--kt-btn-border": "1px solid rgba(255,255,255,0.04)",
   "--kt-btn-hover-bg": "linear-gradient(180deg,#141414,#262626)",
 };
+
+// 按下到放開移動超過這麼多 px：是在選字，不是在點
+const ITEM_CLICK_TOLERANCE_PX = 4;
+// 點句子之後等這麼久才跳：連點兩下是選一個字（選字翻譯要用），第一下就跳的話，
+// 清單會從滑鼠底下捲走，暫停著看的影片也會自己播起來。按時間標籤不用等
+const ITEM_JUMP_DELAY_MS = 250;
+// 列高量一次就定下來，重畫兩三次就會停。防的是高度來回變、一直重畫：連續這麼多次還沒停就放棄
+const MAX_REMEASURES = 60;
+// 滑鼠離開那一句後等這麼久才關單字的說明：說明放在清單外面（不蓋住前後的句子），
+// 斜著移過去時會先經過別句和留白，比從字幕移到說明遠
+const WORD_TOOLTIP_CLOSE_DELAY_MS = 600;
 
 /**
  * YouTube 字幕列表管理器
@@ -119,7 +131,13 @@ export class YouTubeSubtitleList {
     this._virtualTopPadding = 16; // 模拟原 ul 顶部 padding，保持虚拟化前后的视觉留白一致
     this._virtualBottomPadding = 16; // 模拟原 ul 底部 padding，避免最后一行贴住滚动容器底部
     this._virtualOverscan = 8; // 视口上下额外预渲染的行数，减少快速滚动时的空白闪烁
-    this._pendingCenterIndex = -1; // 跳转到未测量高度的行后，等真实高度回写再补一次居中
+    this._centeredIndex = -1; // 清單現在對準哪一句：量到的列高和估的不一樣時再置中；使用者自己捲走就放手（-1）
+    this._centeredScrollTop = 0; // 對準時捲到的位置；現在的位置不是這裡，就是使用者自己捲的
+    this._remeasureCount = 0; // 連續因為列高變了而重畫幾次，見 MAX_REMEASURES
+    this._centerSkipped = false; // 使用者在看清單的時候換過句，當時只換標示；看完再捲過去
+    this._pointerInside = false; // 滑鼠停在清單上
+    this._containerHover = null; // 滑鼠有沒有真的停到清單上（watchRealHover）
+    this._keyboardInside = false; // 正在用上下鍵換句
     this._pendingSubtitleTabScrollIndex = -1; // 字幕 Tab 隐藏期间收到跳转请求时，延后到 Tab 恢复可见后再滚动到目标行
     this._eventListenersAttached = false;
     this._hidden = hidden === true; // 清單被收起來：字幕資料與生詞照常更新，只是不顯示、不跟著播放位置捲動
@@ -129,6 +147,8 @@ export class YouTubeSubtitleList {
     this._playerResizeObserver = null; // 监听播放器尺寸变化，使右侧字幕列表高度与播放器高度保持一致
     this._playerSizeListenerAttached = false;
     this._wordTooltipController = null; // 右侧列表英文单词 hover 查词控制器
+    this._itemPress = null; // 在句子上按下去的位置，以及當時清單裡有沒有選取的文字；放開時用來分辨是點還是選字
+    this._cancelItemJump = null; // 剛點了一句、還沒跳過去：呼叫就取消（連點兩下、換影片）
 
     // --- 交互事件句柄绑定 ---
     this.handleWordAdded = this.handleWordAdded.bind(this);
@@ -136,10 +156,16 @@ export class YouTubeSubtitleList {
     this.handleSubtitleScroll = this.handleSubtitleScroll.bind(this);
     this.handleContainerMouseEnter = this.handleContainerMouseEnter.bind(this);
     this.handleContainerMouseLeave = this.handleContainerMouseLeave.bind(this);
+    this.handleContainerWheel = this.handleContainerWheel.bind(this);
     this.handleVideoEnded = this.handleVideoEnded.bind(this);
     this.handleVideoPause = this.handleVideoPause.bind(this);
     this.handleVideoPlay = this.handleVideoPlay.bind(this);
+    this.handleVideoSeek = this.handleVideoSeek.bind(this);
     this.handleWindowResize = this.handleWindowResize.bind(this);
+    this.handleItemKeyDown = this.handleItemKeyDown.bind(this);
+    this.handleItemKeyUp = this.handleItemKeyUp.bind(this);
+    this.handleItemFocusIn = this.handleItemFocusIn.bind(this);
+    this.handleItemFocusOut = this.handleItemFocusOut.bind(this);
     // 訂閱字幕 hover 查詞或劃詞翻譯查到的生詞。
     // 🔒 走模組內的通道而不是 document 事件，網頁無法偽造生詞（見 libs/addWordChannel.js）
     this._unsubscribeAddWord = subscribeAddWord(this.handleWordAdded);
@@ -150,8 +176,11 @@ export class YouTubeSubtitleList {
     if (this.enableHoverLookup) {
       addWordHoverStyles();
       this._wordTooltipController = new WordTooltipController({
-        getVideoContainer: () => this._getPlayerElement(),
+        getArea: () => this.container,
+        besideArea: true,
+        closeDelay: WORD_TOOLTIP_CLOSE_DELAY_MS,
         getTimestamp: () => this.videoEl.currentTime * 1000,
+        onClose: () => this._resumeFollowing(),
         uiLang: this.uiLang,
       });
     }
@@ -176,21 +205,36 @@ export class YouTubeSubtitleList {
    * 实际 DOM 重建会被 _scheduleVirtualRender 合并，避免滚动过程中每个事件都同步改 DOM。
    */
   handleSubtitleScroll() {
-    this._wordTooltipController?.clearHoverState();
+    // 位置和上次對準時不一樣：使用者自己捲的，列高再變也不拉回去
+    const moved =
+      this.subtitleScrollContainer.scrollTop - this._centeredScrollTop;
+    if (Math.abs(moved) > 1) this._centeredIndex = -1;
+    this._wordTooltipController?.closeUnlessReading();
     this._scheduleVirtualRender();
   }
 
   /**
-   * 鼠标进入侧栏时暂停自动跟随，方便用户手动浏览或选择字幕文本。
+   * 滑鼠停在清單上：正在播哪一句照樣標示，但不捲動，方便使用者瀏覽、選字。
    */
   handleContainerMouseEnter() {
-    this.turnOffAutoSub();
+    this._pointerInside = true;
   }
 
   /**
-   * 鼠标离开侧栏后恢复自动跟随视频进度。
+   * 滑鼠不動、直接用滾輪捲清單，也是在看清單。
+   * 一次捲動還沒停下來滑鼠就離開的話，瀏覽器會繼續把滾輪送到清單上，但不會再有「離開」：
+   * 算進去的話，清單之後就一直不跟著播放捲。
+   */
+  handleContainerWheel() {
+    if (this._containerHover?.isOver) this._pointerInside = true;
+  }
+
+  /**
+   * 滑鼠離開清單：恢復跟著影片捲動。
    */
   handleContainerMouseLeave() {
+    this._pointerInside = false;
+    this._resumeFollowing();
     this.turnOnAutoSub();
   }
 
@@ -206,6 +250,8 @@ export class YouTubeSubtitleList {
    */
   handleVideoPause() {
     this.turnOffAutoSub();
+    // 輪詢 200 毫秒才對一次，剛換句就暫停的話，標示會停在上一句
+    this._followVideo();
   }
 
   /**
@@ -215,8 +261,55 @@ export class YouTubeSubtitleList {
     this.turnOnAutoSub();
   }
 
+  /**
+   * 影片跳到別的時間（拖時間軸、按左右鍵、點清單），不管是在播放還是暫停。
+   * 開始跳（seeking）與跳完（seeked）都會走到這裡：跳到還沒載入的地方時，
+   * seeked 要等影片載入才來，網路慢的話清單會好幾秒都停在原來那一句。
+   */
+  handleVideoSeek() {
+    this._followVideo({ force: true });
+  }
+
   handleWindowResize() {
     this._syncContainerHeightToPlayer();
+  }
+
+  /**
+   * 鍵盤停在時間標籤上：上下鍵換到上一句、下一句。
+   * Enter 和空白鍵由按鈕自己處理（瀏覽器會送出 click），但不能再往外傳，
+   * 否則空白鍵也會被 YouTube 當成播放／暫停；其他快速鍵照常給 YouTube。
+   */
+  handleItemKeyDown(event) {
+    const index = this._indexOfTimeButton(event.target);
+    if (index === -1) return;
+
+    if (event.key === "Enter" || event.key === " ") {
+      event.stopPropagation();
+      return;
+    }
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this._focusTimeButton(index + step);
+  }
+
+  handleItemKeyUp(event) {
+    if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+  }
+
+  /**
+   * 鍵盤焦點在清單裡換句時，和滑鼠停在清單上一樣先不捲動；離開清單再跟上。
+   * （用滑鼠按時間標籤不會拿到焦點，所以焦點一定是鍵盤移過來的。）
+   */
+  handleItemFocusIn() {
+    this._keyboardInside = true;
+  }
+
+  handleItemFocusOut(event) {
+    if (this.subtitleListUl?.contains(event.relatedTarget)) return;
+    this._keyboardInside = false;
+    this._resumeFollowing();
   }
 
   // ==================================================================================
@@ -248,7 +341,12 @@ export class YouTubeSubtitleList {
     // 而且建回來的面板沒有生詞訂閱、不能查字
     if (this._destroyed) return;
 
+    const centered = this.bilingualSubtitles[this._centeredIndex];
     this.bilingualSubtitles = subtitles || [];
+    // AI 斷句會在前面補上句子，索引跟著變：清單繼續對準同一句，正在看清單的人眼前才不會跳
+    this._centeredIndex = centered
+      ? this._findSubtitleIndexByStart(centered.start)
+      : -1;
     this.subtitleProgress = this._normalizeProgress(progressed);
     this._updateSubtitleTabLabel();
 
@@ -271,6 +369,9 @@ export class YouTubeSubtitleList {
     if (this._destroyed) return;
 
     this._hidden = true;
+    // 按「×」時滑鼠或鍵盤焦點就在清單上，收起來之後不一定收得到「離開」
+    this._pointerInside = false;
+    this._keyboardInside = false;
     this.turnOffAutoSub();
     this._wordTooltipController?.clearHoverState();
     if (this.container) {
@@ -298,12 +399,7 @@ export class YouTubeSubtitleList {
       this._syncContainerHeightToPlayer();
       // 行高是顯示時量的，收起期間量不到，顯示後強制重排
       this.updateBilingualSubtitles();
-      if (this.videoEl) {
-        this._setActiveSubtitle(
-          this._binarySearchSubtitle(this.videoEl.currentTime * 1000),
-          this.activeTab === "subtitles"
-        );
-      }
+      this._followVideo({ force: true });
     }
     this.turnOnAutoSub();
   }
@@ -326,15 +422,17 @@ export class YouTubeSubtitleList {
 
   /**
    * 刷新字幕 Tab 标题，在“双语字幕”后显示当前按需断句处理进度。
+   * 處理完就不寫：一直寫著 [100%]，和選單上的「字幕大小」放在一起會看成字幕大小。
    *
    * @returns {void}
    */
   _updateSubtitleTabLabel() {
     if (!this.subtitleTabEl) return;
-    this.subtitleTabEl.textContent = `${this._t(
-      "bilingual_subtitles",
-      "双语字幕"
-    )} [${this.subtitleProgress}%]`;
+    const title = this._t("bilingual_subtitles", "双语字幕");
+    this.subtitleTabEl.textContent =
+      this.subtitleProgress < 100
+        ? `${title} [${this.subtitleProgress}%]`
+        : title;
   }
 
   /**
@@ -343,6 +441,7 @@ export class YouTubeSubtitleList {
   destroy() {
     this._destroyed = true;
     this.turnOffAutoSub();
+    this._cancelItemJump?.();
     this._cancelChunkRender();
     this._cancelVirtualRender();
     this._removeEventListeners();
@@ -369,7 +468,7 @@ export class YouTubeSubtitleList {
     this._cachedSubtitleItems = [];
     this._virtualHeights = [];
     this._virtualOffsets = [0];
-    this._pendingCenterIndex = -1;
+    this._centeredIndex = -1;
     this._pendingSubtitleTabScrollIndex = -1;
     this.subtitleProgress = 0;
     this.vocabulary = [];
@@ -576,28 +675,73 @@ export class YouTubeSubtitleList {
 
     this._virtualStart = start;
     this._virtualEnd = end;
-    this._cachedSubtitleItems = [];
-
-    const fragment = document.createDocumentFragment();
-    for (let i = start; i < end; i++) {
-      const li = this._createSubtitleListItem(this.bilingualSubtitles[i], i);
-      li.style.position = "absolute";
-      li.style.left = "0";
-      li.style.right = "0";
-      li.style.top = `${this._virtualTopPadding + this._virtualOffsets[i]}px`;
-      li.style.contain = "layout paint style";
-
-      if (i === this._lastActiveIndex) {
-        li.style.opacity = 1;
-        li.classList.add("active-subtitle");
-      }
-
-      this._cachedSubtitleItems[i] = li;
-      fragment.appendChild(li);
-    }
-
-    this.subtitleListUl.replaceChildren(fragment);
+    this._syncSubtitleItems(start, end);
     this._measureVisibleSubtitleItems();
+  }
+
+  /**
+   * 讓畫面上的列剛好是 start 到 end（不含）這幾句。還能用的列留在原地、只補上缺的：
+   * 整批丟掉重建的話，正在按的那一下、選到一半的文字、停在時間標籤上的鍵盤焦點都會跟著不見，
+   * 而翻譯每回來一句、清單每捲一下都會走到這裡。
+   *
+   * @param {number} start 第一句的索引
+   * @param {number} end 最後一句的下一個索引
+   */
+  _syncSubtitleItems(start, end) {
+    const ul = this.subtitleListUl;
+    const rendered = new Map(
+      Array.from(ul.children, (li) => [Number(li.dataset.index), li])
+    );
+    const indexes = [];
+    for (let i = start; i < end; i++) indexes.push(i);
+    // 鍵盤焦點停在畫面外的那一列也留著，否則焦點會掉回整個網頁
+    const focused = this._indexOfTimeButton(document.activeElement);
+    if (focused !== -1 && focused < start) indexes.unshift(focused);
+    if (focused >= end && this.bilingualSubtitles[focused])
+      indexes.push(focused);
+
+    const items = [];
+    indexes.forEach((i) => {
+      const sub = this.bilingualSubtitles[i];
+      let li = rendered.get(i);
+      if (this._isItemOf(li, sub)) {
+        rendered.delete(i);
+        this._renderTranslationState(li._translationEl, sub);
+      } else {
+        li = this._createSubtitleListItem(sub, i);
+      }
+      li.style.top = `${this._virtualTopPadding + this._virtualOffsets[i]}px`;
+      items[i] = li;
+    });
+
+    // 留在 rendered 裡的是用不到的列。留下來的列本來就照順序排，補上的插在它們之間
+    rendered.forEach((li) => li.remove());
+    let next = ul.firstElementChild;
+    indexes.forEach((i) => {
+      if (items[i] === next) next = next.nextElementSibling;
+      else ul.insertBefore(items[i], next);
+    });
+
+    this._cachedSubtitleItems = items;
+    indexes.forEach((i) => {
+      const isActive = i === this._lastActiveIndex;
+      if (items[i].classList.contains("active-subtitle") !== isActive)
+        this._updateSubtitleItemActive(i, isActive);
+    });
+    // 停著焦點的那一句換了內容、整列重建：焦點接到新的按鈕上
+    if (items[focused] && !items[focused].contains(document.activeElement))
+      items[focused]._timeButton.focus({ preventScroll: true });
+    this._syncTabStop();
+    this._wordTooltipController?.handleWordsReplaced();
+  }
+
+  /** 這一列畫的是不是這一句（AI 斷句重排之後，同一個索引可能換成別的句子）。 */
+  _isItemOf(li, sub) {
+    return (
+      li?._subtitle === sub &&
+      li._text === sub.text &&
+      li.dataset.time === String(sub.start)
+    );
   }
 
   /**
@@ -625,7 +769,7 @@ export class YouTubeSubtitleList {
     }
 
     if (!changed) {
-      this._pendingCenterIndex = -1;
+      this._remeasureCount = 0;
       return;
     }
 
@@ -633,18 +777,17 @@ export class YouTubeSubtitleList {
     // 避免渲染完整列表，同时保持自动滚动定位准确。
     this._rebuildVirtualOffsets();
 
-    const pendingCenterIndex = this._pendingCenterIndex;
-    this._pendingCenterIndex = -1;
-    if (pendingCenterIndex !== -1) {
-      // 目标行真实高度已写回后，再按最新偏移补一次居中，
-      // 避免跳转后必须等下一次滚动才稳定到列表中间。
-      this._scrollIndexIntoView(pendingCenterIndex, {
-        stabilizeAfterMeasure: false,
-      });
-      return;
-    }
+    this._remeasureCount += 1;
+    if (this._remeasureCount > MAX_REMEASURES) return;
+    // 清單還對準著某一句的話，照量到的高度再置中。捲過去又會畫出新的列、量到新的高度，
+    // 所以要補到都量對為止，不能只補一次
+    this._relayout();
+  }
 
-    this._scheduleVirtualRender(true);
+  /** 列高或清單的高度變了：重畫；清單還對準著某一句（使用者沒有自己捲走）就讓它留在中間。 */
+  _relayout() {
+    if (this._centeredIndex === -1) this._scheduleVirtualRender(true);
+    else this._scrollIndexIntoView(this._centeredIndex);
   }
 
   // ==================================================================================
@@ -657,8 +800,13 @@ export class YouTubeSubtitleList {
    * @param {number|null} exactIndex 已知目标字幕行索引，避免边界时间点命中上一句字幕
    */
   jumpToTime(timeMs, exactIndex = null) {
+    // 播廣告時影片的時間是廣告的，跳了也到不了那一句
+    if (this._isAdShowing()) return;
     if (this.videoEl && Number.isFinite(timeMs)) {
       this.videoEl.currentTime = timeMs / 1000;
+      // 跳過去就是要從那裡接著看：滑鼠還停在清單上也讓清單跟著播放捲，真的再移動才算又在看清單
+      this._pointerInside = false;
+      this._containerHover?.rest();
       const targetIndex =
         Number.isInteger(exactIndex) &&
         exactIndex >= 0 &&
@@ -765,6 +913,9 @@ export class YouTubeSubtitleList {
 
     // 5. 渲染生词本列表卡片
     this._renderVocabulary();
+
+    // 6. 影片暫停著也先對一次；播放中由輪詢接著跟
+    this._followVideo({ force: true });
   }
 
   /**
@@ -844,6 +995,8 @@ export class YouTubeSubtitleList {
     const height = `${Math.round(playerHeight)}px`;
     this.container.style.height = height;
     this.container.style.maxHeight = height;
+    // 縮放視窗、換劇院模式時，清單變高變矮，句子折成幾行也可能不一樣
+    this._relayout();
   }
 
   _observePlayerSize() {
@@ -928,7 +1081,8 @@ export class YouTubeSubtitleList {
 
     // 字幕滚动视口容器
     this.subtitleScrollContainer = document.createElement("div");
-    this.subtitleScrollContainer.style.cssText = `overflow-y: auto; flex: 1; padding: 0 16px; position: relative;`;
+    // overflow-anchor: none：捲動位置都由這裡算，不讓瀏覽器在列高改變時自己補，才分得出是不是使用者捲的
+    this.subtitleScrollContainer.style.cssText = `overflow-y: auto; overflow-anchor: none; flex: 1; padding: 0 16px; position: relative;`;
     this.subtitleScrollContainer.addEventListener(
       "scroll",
       this.handleSubtitleScroll,
@@ -937,6 +1091,10 @@ export class YouTubeSubtitleList {
 
     const subUl = document.createElement("ul");
     subUl.style.cssText = `list-style-type: none; padding: 0; margin: 0; position: relative;`;
+    subUl.addEventListener("keydown", this.handleItemKeyDown);
+    subUl.addEventListener("keyup", this.handleItemKeyUp);
+    subUl.addEventListener("focusin", this.handleItemFocusIn);
+    subUl.addEventListener("focusout", this.handleItemFocusOut);
     this.subtitleListUl = subUl;
 
     this.subtitleScrollContainer.appendChild(subUl);
@@ -996,15 +1154,32 @@ export class YouTubeSubtitleList {
     li.className = "kiss-youtube-item";
     li.dataset.index = index;
     li.dataset.time = sub.start;
-    li.style.cssText = `padding: 12px 16px; border-bottom: 1px solid var(--kt-divider); transition: opacity 0.2s ease; opacity: 0.6; border-radius: 6px; margin-bottom: 4px; display: flex; align-items: flex-start;`;
+    // 虛擬清單：每一列照偏移表擺（top 由 _syncSubtitleItems 給）
+    li.style.cssText = `position: absolute; left: 0; right: 0; contain: layout paint style; padding: 12px 16px; border-bottom: 1px solid var(--kt-divider); transition: opacity 0.2s ease; opacity: 0.6; border-radius: 6px; margin-bottom: 4px; display: flex; align-items: flex-start; cursor: pointer;`;
+    li._subtitle = sub;
+    li._text = sub.text;
+    li.addEventListener("mousedown", (event) =>
+      this._handleItemMouseDown(event)
+    );
+    li.addEventListener("click", (event) => this._handleItemClick(event, li));
 
-    // 播放起止时间标签
-    const timeSpan = document.createElement("span");
-    timeSpan.textContent = `${this.millisToMinutesAndSeconds(sub.start)} `;
-    timeSpan.style.cssText = `color: var(--kt-primary); font-weight: 600; margin-right: 10px; font-size: 12px; background: var(--kt-time-bg); padding: 2px 6px; border-radius: 4px; flex-shrink: 0; line-height: 20px; cursor: pointer;`;
-    timeSpan.addEventListener("click", (event) => {
+    // 時間標籤：真的按鈕，鍵盤也按得到。整列都可以點，這顆只是讓鍵盤與螢幕閱讀器有東西可以停
+    const timeButton = document.createElement("button");
+    timeButton.type = "button";
+    timeButton.className = "kiss-youtube-time";
+    timeButton.tabIndex = -1; // 整張清單只留一個 Tab 停留點，見 _syncTabStop
+    timeButton.textContent = this.millisToMinutesAndSeconds(sub.start);
+    timeButton.style.cssText = `color: var(--kt-primary); font-family: inherit; font-weight: 600; margin: 0 10px 0 0; font-size: 12px; background: var(--kt-time-bg); border: 0; padding: 2px 6px; border-radius: 4px; flex-shrink: 0; line-height: 20px; cursor: pointer;`;
+    // 用滑鼠按不拿焦點：焦點留在上面的話，接下來按空白鍵想暫停會變成又跳回這一句
+    timeButton.addEventListener("mousedown", (event) => event.preventDefault());
+    timeButton.addEventListener("click", (event) => {
       event.stopPropagation();
+      // 連點兩下的第二下：第一下已經把清單捲過去，滑鼠下面換成別句了
+      if (event.detail > 1) return;
+      this._cancelItemJump?.();
       this.jumpToTime(sub.start, index);
+      // 用鍵盤選好一句了：清單接著跟著影片走
+      this._keyboardInside = false;
     });
 
     const textContainer = document.createElement("div");
@@ -1012,15 +1187,14 @@ export class YouTubeSubtitleList {
 
     // 字幕原文
     const textSpan = document.createElement("div");
+    textSpan.id = `kiss-youtube-text-${index}`;
     textSpan.className = "kiss-youtube-original";
+    // 停在時間標籤上時，螢幕閱讀器接著念出是哪一句
+    timeButton.setAttribute("aria-describedby", textSpan.id);
     textSpan.style.cssText = `color: var(--kt-text); font-size: 14px; line-height: 1.6; margin-bottom: 4px;`;
     if (this.enableHoverLookup) {
       textSpan.innerHTML = trustedTypesHelper.createHTML(
         wrapWordsWithSpans(sub.text || "")
-      );
-      this._wordTooltipController?.attachSpanListeners(
-        textSpan,
-        () => sub.start
       );
     } else {
       textSpan.textContent = sub.text || "";
@@ -1034,21 +1208,119 @@ export class YouTubeSubtitleList {
     translationEl.style.cssText = `color: var(--kt-text); font-size: 14px; line-height: 1.6; font-style: normal; min-height: 18px;`;
     this._renderTranslationState(translationEl, sub);
 
-    li.addEventListener("mouseenter", () => {
-      if (!li.classList.contains("active-subtitle")) li.style.opacity = 1;
-    });
-    li.addEventListener("mouseleave", () => {
+    // 滑鼠移到、鍵盤停到的那一句變亮
+    const brighten = () => {
+      li.style.opacity = 1;
+    };
+    const dim = () => {
       if (!li.classList.contains("active-subtitle")) li.style.opacity = 0.6;
-    });
+    };
+    li.addEventListener("mouseenter", brighten);
+    li.addEventListener("focusin", brighten);
+    li.addEventListener("mouseleave", dim);
+    li.addEventListener("focusout", dim);
 
     textContainer.appendChild(textSpan);
     textContainer.appendChild(translationEl);
-    li.appendChild(timeSpan);
+    li.appendChild(timeButton);
     li.appendChild(textContainer);
+    li._timeButton = timeButton;
     // 缓存译文节点引用，增量更新当前可见行时避免每次 querySelector。
     li._translationEl = translationEl;
+    // 整列當成一塊：查了字再往下看這一句的譯文，說明還開著
+    this._wordTooltipController?.attachSpanListeners(li, () => sub.start);
 
     return li;
+  }
+
+  // ----------------------------------------------------
+  // 點句子跳過去、鍵盤操作
+  // ----------------------------------------------------
+
+  /** 現在有沒有選取的文字；給了 root 就只看選在它裡面的。 */
+  _hasSelectedText(root = null) {
+    const selection = window.getSelection?.();
+    if (!selection || selection.isCollapsed) return false;
+    return !root || root.contains(selection.anchorNode);
+  }
+
+  _handleItemMouseDown(event) {
+    this._cancelItemJump?.();
+    this._itemPress = {
+      x: event.clientX,
+      y: event.clientY,
+      // 瀏覽器在按下去的那一刻就清掉選取，等到 click 已經看不出來了：這一下只是取消選取
+      hadSelection: this._hasSelectedText(this.subtitleListUl),
+    };
+  }
+
+  /**
+   * 點了一句：跳到那一句。在選字（拖曳、連點兩下、清單裡已經有選取的文字）就不跳。
+   */
+  _handleItemClick(event, li) {
+    const press = this._itemPress;
+    this._itemPress = null;
+    const moved = press
+      ? Math.hypot(event.clientX - press.x, event.clientY - press.y)
+      : 0;
+    if (
+      event.detail > 1 ||
+      moved > ITEM_CLICK_TOLERANCE_PX ||
+      press?.hadSelection ||
+      this._hasSelectedText()
+    )
+      return;
+
+    // 點的是單字時：跳過去，不查字
+    this._wordTooltipController?.clearHoverState();
+    // 等的這段時間先換底色，看得出來按到了
+    li.style.backgroundColor = "var(--kt-active-bg)";
+    const timer = setTimeout(() => {
+      this._cancelItemJump();
+      this.jumpToTime(li._subtitle.start, Number(li.dataset.index));
+    }, ITEM_JUMP_DELAY_MS);
+    this._cancelItemJump = () => {
+      clearTimeout(timer);
+      li.style.backgroundColor = "";
+      this._cancelItemJump = null;
+    };
+  }
+
+  /** 這個元素是哪一句的時間標籤；不是時間標籤就回傳 -1。 */
+  _indexOfTimeButton(element) {
+    if (!element?.classList?.contains("kiss-youtube-time")) return -1;
+    if (!this.subtitleListUl?.contains(element)) return -1;
+    return Number(element.parentElement.dataset.index);
+  }
+
+  /** 把鍵盤焦點移到某一句的時間標籤；還沒畫出來的先捲過去。 */
+  _focusTimeButton(index) {
+    if (!this.bilingualSubtitles[index]) return;
+    if (!this._cachedSubtitleItems[index]) {
+      this.subtitleScrollContainer.scrollTop = this._virtualOffsets[index];
+      this._renderVirtualSubtitles();
+    }
+    // 不在可見範圍時，瀏覽器會自己把它捲進來
+    this._cachedSubtitleItems[index]?._timeButton.focus();
+    this._syncTabStop();
+  }
+
+  /**
+   * 整張清單只留一個 Tab 停留點：鍵盤正停著的那一句，沒有就是正在播的那一句，
+   * 再沒有就是可見範圍的第一句。幾百句都放進 Tab 順序的話，走不到清單下面的推薦影片。
+   */
+  _syncTabStop() {
+    // 清單還沒建立過（一開始就收起來）時也會標示目前那一句
+    if (!this.subtitleScrollContainer) return;
+    const items = this._cachedSubtitleItems;
+    const stop = [
+      this._indexOfTimeButton(document.activeElement),
+      this._lastActiveIndex,
+      this._findIndexByOffset(this.subtitleScrollContainer.scrollTop),
+    ].find((index) => items[index]);
+    items.forEach((li, index) => {
+      li._timeButton.tabIndex = index === stop ? 0 : -1;
+    });
   }
 
   /**
@@ -1063,7 +1335,8 @@ export class YouTubeSubtitleList {
     const text =
       sub.translation ||
       (failed ? this._t("subtitle_translate_failed", "") : "");
-    translationEl.textContent = text;
+    // 一樣就不動：重畫時留著的列也會走到這裡，換掉文字節點會讓選到一半的譯文不見
+    if (translationEl.textContent !== text) translationEl.textContent = text;
     translationEl.style.display = text ? "block" : "none";
     translationEl.style.opacity = failed ? "0.6" : "";
   }
@@ -1078,7 +1351,9 @@ export class YouTubeSubtitleList {
     if (!this.subtitleListEl) return;
 
     this._resetVirtualMetrics({ preserveHeights: true });
-    this._scheduleVirtualRender(true);
+    this._relayout();
+    // 句子增減之後索引會變，暫停中也要重新標示。清單還對準著的話跟著移過去，使用者捲走了就不動
+    this._followVideo({ force: true, scroll: this._centeredIndex !== -1 });
   }
 
   /**
@@ -1276,7 +1551,7 @@ export class YouTubeSubtitleList {
         if (ex.chs) {
           const chs = document.createElement("div");
           chs.textContent = ex.chs;
-          chs.style.cssText = `color: var(--kt-subtext); font-style: italic;`;
+          chs.style.cssText = `color: var(--kt-subtext);`; // 中文沒有斜體字形，不用斜體
           exItem.appendChild(chs);
         }
         exContainer.appendChild(exItem);
@@ -1480,20 +1755,24 @@ export class YouTubeSubtitleList {
     if (!this.container || !this.videoEl) return;
     if (this._eventListenersAttached) return;
 
-    // 鼠标悬浮于侧边字幕面板时停止自动随视频播放滚动，方便用户进行鼠标选词或手动滑动浏览，鼠标移出时恢复自动滚动高亮，提升用户体验
-    this.container.addEventListener(
-      "mouseenter",
-      this.handleContainerMouseEnter
-    );
-    this.container.addEventListener(
-      "mouseleave",
-      this.handleContainerMouseLeave
-    );
+    // 鼠标悬浮于侧边字幕面板时停止自动随视频播放滚动（只换标示），方便用户进行鼠标选词或手动滑动浏览，鼠标移出时恢复自动滚动，提升用户体验。
+    // 清單自己跑到沒有動的滑鼠底下不算：從右邊點一部推薦影片，新影片的清單就出現在滑鼠停著的地方。
+    // 聽 mouse 事件，不聽 pointer 事件：手指點一下之後算停在清單上，和以前一樣
+    this._containerHover = watchRealHover(this.container, {
+      onEnter: this.handleContainerMouseEnter,
+      onLeave: this.handleContainerMouseLeave,
+      type: "mouse",
+    });
+    this.container.addEventListener("wheel", this.handleContainerWheel, {
+      passive: true,
+    });
 
     // 视频事件联动：视频结束或暂停时停止定时器，视频开始播放时开启同步定时器
     this.videoEl.addEventListener("ended", this.handleVideoEnded);
     this.videoEl.addEventListener("pause", this.handleVideoPause);
     this.videoEl.addEventListener("play", this.handleVideoPlay);
+    this.videoEl.addEventListener("seeking", this.handleVideoSeek);
+    this.videoEl.addEventListener("seeked", this.handleVideoSeek);
     this._eventListenersAttached = true;
   }
 
@@ -1509,21 +1788,16 @@ export class YouTubeSubtitleList {
       );
     }
 
-    if (this.container) {
-      this.container.removeEventListener(
-        "mouseenter",
-        this.handleContainerMouseEnter
-      );
-      this.container.removeEventListener(
-        "mouseleave",
-        this.handleContainerMouseLeave
-      );
-    }
+    this._containerHover?.stop();
+    this._containerHover = null;
+    this.container?.removeEventListener("wheel", this.handleContainerWheel);
 
     if (this.videoEl) {
       this.videoEl.removeEventListener("ended", this.handleVideoEnded);
       this.videoEl.removeEventListener("pause", this.handleVideoPause);
       this.videoEl.removeEventListener("play", this.handleVideoPlay);
+      this.videoEl.removeEventListener("seeking", this.handleVideoSeek);
+      this.videoEl.removeEventListener("seeked", this.handleVideoSeek);
     }
 
     this._eventListenersAttached = false;
@@ -1538,23 +1812,55 @@ export class YouTubeSubtitleList {
     if (this._hidden || this._destroyed) return;
     if (this.videoEl.paused) return; // 暂停状态无需轮询
 
-    this.loopAutoScroll = setInterval(() => {
-      if (
-        !this.videoEl ||
-        this.activeTab !== "subtitles" ||
-        this.bilingualSubtitles.length === 0
-      )
-        return;
+    this.loopAutoScroll = setInterval(() => this._followVideo(), 200);
+  }
 
-      const currentTimeMs = this.videoEl.currentTime * 1000;
-      // 利用 O(log N) 二分法算出当前播放时间处于哪一条字幕行
-      let currentIndex = this._binarySearchSubtitle(currentTimeMs);
+  /**
+   * 標示影片現在播到的那一句，並把它捲到清單中間（使用者正在看清單時只換標示）。
+   *
+   * @param {object} [options]
+   * @param {boolean} [options.force=false] 同一句也再做一次（跳到別的時間時，清單可能已經被捲走）
+   * @param {boolean} [options.scroll=true] 要不要捲動
+   */
+  _followVideo({ force = false, scroll = true } = {}) {
+    if (this._hidden || this._destroyed || !this.videoEl) return;
+    if (this.bilingualSubtitles.length === 0) return;
+    // 插播廣告時影片的時間是廣告的；剛換來源、還沒載入時是 0，廣告的標記可能晚一點才加上
+    if (this._isAdShowing() || this.videoEl.readyState === 0) return;
 
-      // 缓存对比：若当前行索引并未发生变动，直接返回，避免无谓的 DOM 改写与滚动行为
-      if (this._lastActiveIndex === currentIndex) return;
+    // 利用 O(log N) 二分法算出当前播放时间处于哪一条字幕行。
+    // 多加 1 毫秒：跳到一句的開頭時，秒換算成毫秒可能少一點點，會算成上一句
+    const index = this._binarySearchSubtitle(
+      this.videoEl.currentTime * 1000 + 1
+    );
+    // 缓存对比：若当前行索引并未发生变动，直接返回，避免无谓的 DOM 改写与滚动行为
+    if (!force && index === this._lastActiveIndex) return;
 
-      this._setActiveSubtitle(currentIndex, true);
-    }, 200);
+    const browsing = this._isBrowsing();
+    this._setActiveSubtitle(index, scroll && !browsing);
+    if (browsing && index !== this._centeredIndex) this._centerSkipped = true;
+  }
+
+  /** 使用者正在看清單：滑鼠停在上面、在清單單字的說明裡，或正在用上下鍵換句。 */
+  _isBrowsing() {
+    // 切到生詞本時看不到字幕，不算；切回來要直接在正在播的那一句
+    if (this.activeTab !== "subtitles") return false;
+    return (
+      this._pointerInside ||
+      this._keyboardInside ||
+      this._wordTooltipController?.isOpen === true
+    );
+  }
+
+  /** 使用者看完清單了：看的時候換過句的話，捲到現在這一句。 */
+  _resumeFollowing() {
+    if (this._hidden || this._destroyed) return;
+    if (this._centerSkipped && !this._isBrowsing())
+      this._scrollIndexIntoView(Math.max(0, this._lastActiveIndex));
+  }
+
+  _isAdShowing() {
+    return Boolean(this._getPlayerElement()?.classList?.contains("ad-showing"));
   }
 
   /**
@@ -1569,10 +1875,10 @@ export class YouTubeSubtitleList {
 
     this._updateSubtitleItemActive(previousIndex, false);
     this._updateSubtitleItemActive(index, true);
+    this._syncTabStop();
 
-    if (shouldScroll && index !== -1) {
-      this._scrollIndexIntoView(index);
-    }
+    // 還沒到第一句（-1）就回到最上面
+    if (shouldScroll) this._scrollIndexIntoView(Math.max(0, index));
   }
 
   /**
@@ -1607,11 +1913,10 @@ export class YouTubeSubtitleList {
 
   /**
    * 根据虚拟偏移缓存把指定字幕行滚动到容器中间。
-   * 如果目标行刚被渲染且真实高度发生变化，会通过 _pendingCenterIndex 在测量后再补一次居中。
+   * 還沒畫過的列只有估計的高度，量到真正的高度後會再置中（見 _measureVisibleSubtitleItems）。
    * @param {number} index 目标字幕索引
-   * @param {{ stabilizeAfterMeasure?: boolean }} options 是否在测量后补偿一次居中
    */
-  _scrollIndexIntoView(index, { stabilizeAfterMeasure = true } = {}) {
+  _scrollIndexIntoView(index) {
     const container = this.subtitleScrollContainer;
     if (!container || index < 0 || index >= this.bilingualSubtitles.length) {
       return;
@@ -1624,15 +1929,18 @@ export class YouTubeSubtitleList {
       return;
     }
 
-    if (stabilizeAfterMeasure) {
-      this._pendingCenterIndex = index;
-    }
+    this._pendingSubtitleTabScrollIndex = -1;
+    if (index === Math.max(0, this._lastActiveIndex))
+      this._centerSkipped = false;
 
     const itemTop = this._virtualTopPadding + this._virtualOffsets[index];
     const itemHeight = this._virtualHeights[index] || this._estimatedItemHeight;
     const targetTop = itemTop - container.clientHeight / 2 + itemHeight / 2;
 
     container.scrollTop = Math.max(0, targetTop);
+    this._centeredIndex = index;
+    // 讀回來：超出範圍時瀏覽器會改成捲到底，小數也可能被修掉
+    this._centeredScrollTop = container.scrollTop;
     this._scheduleVirtualRender(true);
   }
 

@@ -28,6 +28,7 @@ jest.mock("./trustedEvent", () => {
 
 const { apiTranslate } = require("../apis");
 const { createHostRelayout } = require("./hostRelayout");
+const { fakeHostRelayout } = require("./hostRelayout.testUtils");
 const { Translator } = require("./translator");
 const {
   DEFAULT_API_LIST,
@@ -419,10 +420,9 @@ describe("Translator failed groups", () => {
 
     test("in a reader chapter the whole batch asks for one relayout", async () => {
       const schedule = jest.fn();
-      createHostRelayout.mockImplementation(() => ({
-        schedule,
-        stop: jest.fn(),
-      }));
+      createHostRelayout.mockImplementation(() =>
+        fakeHostRelayout({ schedule })
+      );
       await start(["Alpha", "Bravo", "Charlie"]);
       await fail(["Alpha", "Bravo", "Charlie"], () => httpError(401));
       schedule.mockClear();
@@ -928,10 +928,10 @@ describe("Translator failed groups", () => {
       await fail(["Alpha"], () => httpError(500));
 
       const panel = openPanel("Alpha");
-      const [message, hint, button] = panel.children;
+      const [message, hint, actions] = panel.children;
       expect(message.textContent).toContain("Translation failed (HTTP 500)");
       expect(hint.textContent).toBe(I18N.page_retry_hint.en);
-      expect(button.tagName).toBe("BUTTON");
+      expect(actions.querySelector("button").textContent).toBe(I18N.copy.en);
     });
 
     test("with several failures the panel says one click retries all of them", async () => {
@@ -948,10 +948,10 @@ describe("Translator failed groups", () => {
     test("the count leaves out paragraphs that a click would not resend", async () => {
       const translator = await start(["Alpha", "Bravo", "Charlie"]);
       leaveParagraphRange(host("Charlie"));
-      await fail(["Alpha", "Bravo", "Charlie"], () => httpError(401));
+      await fail(["Alpha", "Bravo", "Charlie"], () => httpError(500));
       translator.updateRule({ toLang: "ja" });
       await flushAsync();
-      await fail(["Alpha", "Bravo"], () => httpError(401));
+      await fail(["Alpha", "Bravo"], () => httpError(500));
 
       // Charlie 等進到畫面時整段重翻，按圖示不會帶到它
       const panel = openPanel("Alpha");
@@ -959,6 +959,54 @@ describe("Translator failed groups", () => {
         "2 paragraphs failed. Click any retry icon to translate all of them again."
       );
     });
+
+    // 不先處理好，按幾次都一樣：不能叫人一直按
+    test.each([
+      ["a wrong key (HTTP 401)", () => httpError(401)],
+      ["an unpaid account (HTTP 402)", () => httpError(402)],
+      ["a wrong address or model (HTTP 404)", () => httpError(404)],
+      [
+        "a used-up quota",
+        () => httpError(429, { code: "insufficient_quota", message: "Quota" }),
+      ],
+      [
+        "a missing API key",
+        () => namedError(MISSING_API_KEY_ERROR, "No API key"),
+      ],
+      [
+        "a retired model",
+        () => namedError(MODEL_UNAVAILABLE_ERROR, "Model retired"),
+      ],
+    ])(
+      "with %s the panel says to fix it first, whether one or several paragraphs failed",
+      async (_label, makeError) => {
+        await start(["Alpha", "Bravo"]);
+        await fail(["Alpha"], makeError);
+        expect(openPanel("Alpha").children[1].textContent).toBe(
+          I18N.page_retry_hint_after_fix.en
+        );
+
+        await fail(["Bravo"], makeError);
+        const text = openPanel("Alpha").children[1].textContent;
+        expect(text).toBe(I18N.page_retry_hint_after_fix.en);
+        expect(text).not.toMatch(/\d+ paragraphs failed/);
+      }
+    );
+
+    test.each([
+      ["a rate limit", () => httpError(429)],
+      ["a server error", () => httpError(503)],
+      ["no connection", networkError],
+    ])(
+      "with %s a click may well help, so the panel keeps saying so",
+      async (_label, makeError) => {
+        await start(["Alpha"]);
+        await fail(["Alpha"], makeError);
+        expect(openPanel("Alpha").children[1].textContent).toBe(
+          I18N.page_retry_hint.en
+        );
+      }
+    );
 
     test("an automatic retry closes the panel of the icon it replaces", async () => {
       await start(["Alpha", "Bravo"]);

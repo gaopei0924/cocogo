@@ -21,6 +21,11 @@ jest.mock("./TranBtn", () => (props) => {
 jest.mock("../../hooks/useTranBoxState", () => () => ({
   boxSize: { w: 400, h: 200 },
   boxPosition: { x: 0, y: 0 },
+  shownBox: {
+    position: { x: 0, y: 0, above: false },
+    maxHeight: 200,
+    tight: false,
+  },
 }));
 jest.mock("../../hooks/useSelectionController", () => () => ({
   showBox: false,

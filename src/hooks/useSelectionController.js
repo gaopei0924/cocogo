@@ -17,8 +17,14 @@ import {
   getMaxTranBoxContentHeight,
   getMinTranBoxX,
   getMaxTranBoxX,
-  getMaxTranBoxY,
-  getTranBoxOuterHeight,
+  getOpeningTranBoxPosition,
+  getTranBoxAwayFromSelection,
+  getTranBoxBesideSelection,
+  getTranBoxPageBounds,
+  getTranBoxTop,
+  getTranBtnPosition,
+  isTranBoxInView,
+  TRANBTN_SIZE,
 } from "../libs/tranboxPosition";
 import {
   isInTranboxResult,
@@ -30,6 +36,7 @@ import {
   readContextText,
   readSelectionText,
 } from "../libs/selectionText";
+import { getSelectionLine } from "../libs/selectionLine";
 import { getReaderPageBounds } from "../libs/readerPage";
 import {
   captureSelection,
@@ -38,8 +45,10 @@ import {
   isSelectionOnScreen,
 } from "../libs/userSelection";
 
-const TRANBTN_SIZE = isMobile ? 32 : 20;
 const TRANBTN_MOUSE_GAP = isMobile ? 16 : 12;
+// 視窗大小停下來多久之後才重新擺翻譯框（毫秒）：拉視窗時 resize 會連續送出，
+// 閱讀器也要一點時間才重新分頁完
+const REPLACE_BOX_DELAY_MS = 100;
 
 function getPointerPosition(e) {
   const touch = e?.changedTouches?.[0] || e?.touches?.[0];
@@ -74,9 +83,13 @@ function getPointerButtonPosition(
 
   const offsetX = Number(btnOffsetX) || 0;
   const offsetY = Number(btnOffsetY) || 0;
-  const viewportLeft = window.scrollX;
+  // 閱讀器章節的視窗有好幾頁寬，左右只算滑鼠所在的那一頁，不然頁面右緣的按鈕會被切掉
+  const { left: pageLeft, width: pageWidth } = getReaderPageBounds(
+    pointerPosition.x - window.scrollX
+  ) || { left: 0, width: window.innerWidth };
+  const viewportLeft = window.scrollX + pageLeft;
   const viewportTop = window.scrollY;
-  const viewportRight = viewportLeft + window.innerWidth;
+  const viewportRight = viewportLeft + pageWidth;
   const viewportBottom = viewportTop + window.innerHeight;
 
   let left = pointerPosition.x + TRANBTN_MOUSE_GAP + offsetX;
@@ -158,10 +171,8 @@ function isUsableRect(rect) {
   );
 }
 
-function getSelectionRects(selection) {
+function getRangeRects(range) {
   try {
-    if (!selection || selection.rangeCount === 0) return null;
-    const range = selection.getRangeAt(0);
     const rect = range.getBoundingClientRect();
     const rects = range.getClientRects();
     return {
@@ -174,12 +185,17 @@ function getSelectionRects(selection) {
   }
 }
 
-function getSelectionPositionFromRect(rect) {
-  if (!rect) return null;
-  return {
-    x: rect.right + window.scrollX,
-    y: rect.bottom + window.scrollY,
-  };
+function getSelectionRects(selection) {
+  return selection?.rangeCount ? getRangeRects(selection.getRangeAt(0)) : null;
+}
+
+// 選取範圍的副本：之後網頁捲動、重新排版，或選取換掉、消失了，都還量得到這段文字現在在哪裡
+function cloneSelectionRange(selection) {
+  try {
+    return selection.getRangeAt(0).cloneRange();
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -219,38 +235,55 @@ function getSelectionRectsOnPointerPage(selectionRects, pointerPosition) {
 }
 
 /**
- * 閱讀器章節（多欄分頁，見 libs/readerPage.js）裡選取文字所在的那一頁；
- * 不是閱讀器章節、選取在翻譯框裡、或沒有位置可用時回傳 null（照一般網頁處理）。
+ * 閱讀器章節（多欄分頁，見 libs/readerPage.js）裡這段文字所在的那一頁；
+ * 不是閱讀器章節、或沒有位置可用時回傳 null（照一般網頁處理）。
  */
-function getSnapshotPageBounds(snapshot) {
-  const rect = snapshot?.rect;
-  if (!rect || snapshot.source === "panel") return null;
+function getRectPageBounds(rect) {
+  if (!rect) return null;
   // 往右移一點再判斷：文字貼著頁面左緣時，小數誤差不會把它算到前一頁
   return getReaderPageBounds(rect.left + Math.min(1, (rect.width || 0) / 2));
 }
 
 /**
- * 计算翻译框跟随选区时的最佳显示位置。
- * 默认显示在选区下方，若下方空间不足则智能翻转到上方。若选区过大导致上下均无空间，则停靠在视口顶部。
- * 給了 bounds（閱讀器章節裡選取文字所在的那一頁）時，左右只在那一頁裡。
+ * 「固定位置」的翻譯按鈕：貼著選取文字最後一行的右下角，放不下才換地方（見 getTranBtnPosition）。
+ * 回傳整份文件的座標，而且先扣掉使用者設定的偏移：按鈕自己會再加上去（見 Selection/TranBtn.js）
  */
-function getFollowBoxPosition(rect, boxOffsetX, boxOffsetY, boxSize, bounds) {
-  const x = (rect.left + rect.right) / 2 + boxOffsetX;
-  const bottomY = rect.bottom + boxOffsetY;
-  const maxY = getMaxTranBoxY(boxSize.h);
-  const y =
-    bottomY + getTranBoxOuterHeight(boxSize.h) > window.innerHeight
-      ? rect.top - getTranBoxOuterHeight(boxSize.h) - boxOffsetY
-      : bottomY;
+function getSelectionButtonPosition(
+  { rect, lastRect, pointerPosition },
+  btnOffsetX,
+  btnOffsetY
+) {
+  if (!lastRect) return null;
 
+  const offsetX = Number(btnOffsetX) || 0;
+  const offsetY = Number(btnOffsetY) || 0;
+  const { x, y } = getTranBtnPosition(rect, lastRect, {
+    offsetX,
+    offsetY,
+    bounds: getRectPageBounds(lastRect),
+    pointer: pointerPosition && {
+      x: pointerPosition.x - window.scrollX,
+      y: pointerPosition.y - window.scrollY,
+    },
+  });
   return {
-    x: limitNumber(
-      x,
-      getMinTranBoxX(bounds),
-      getMaxTranBoxX(boxSize.w, bounds)
-    ),
-    y: limitNumber(y, 0, maxY),
+    x: x - offsetX + window.scrollX,
+    y: y - offsetY + window.scrollY,
   };
+}
+
+/**
+ * 選取文字現在的位置（視窗座標）。選完到按下翻譯按鈕之間網頁可能捲動過，
+ * 框開著的時候也可能重新排版，所以用當時的範圍重新量；量不到時用做快照當時的位置。
+ */
+function getSnapshotRect(snapshot) {
+  const current = snapshot.range && getRangeRects(snapshot.range);
+  const onPage = getSelectionRectsOnPointerPage(
+    current,
+    snapshot.pointerPosition
+  );
+  if (onPage) return onPage.rect;
+  return isUsableRect(current?.rect) ? current.rect : snapshot.rect;
 }
 
 // 上下文最多留這麼多字
@@ -326,7 +359,11 @@ export default function useSelectionController({
   boxSize,
   setBoxSize,
   getPreferredBoxSize,
+  boxPosition,
   setBoxPosition,
+  isOwnPlace,
+  boxPlacement,
+  setBoxPlacement,
   hideClickAway,
 }) {
   const {
@@ -339,6 +376,8 @@ export default function useSelectionController({
   } = tranboxSetting;
 
   const [showBox, setShowBox] = useState(false);
+  // 上一次送出查詢、重新擺框是什麼時候（見 Selection/TranBox.js 標題列的 ignoreDoubleClick）
+  const [openedAt, setOpenedAt] = useState(0);
   // 開框時要不要把鍵盤焦點移進原文欄位：只有從鍵盤開的（快速鍵、油猴選單）才要。
   // 用滑鼠選字開的框不搶焦點，方向鍵、空白鍵照樣留給網頁（例如 Kobo 翻頁）
   const [boxAutoFocus, setBoxAutoFocus] = useState(false);
@@ -359,8 +398,10 @@ export default function useSelectionController({
   const selectionAtPressRef = useRef(null);
   // 按了鍵盤選取鍵、還沒記下新選取的計時器（見 flushKeyboardSelection）
   const keyboardCaptureTimerRef = useRef(null);
-  // 這個 frame 在閱讀器章節裡開過框了沒有（見 placeBoxOnReaderPage）
+  // 這個 frame 在閱讀器章節裡開過框了沒有（見 fitBoxToReaderPage）
   const sizedOnReaderPageRef = useRef(false);
+  // 框現在的位置是照哪一份選取擺的（見 placeBox）；視窗大小改變時照它重新擺
+  const placedSnapshotRef = useRef(null);
 
   const getActiveSelection = useCallback(
     () => selectionRootRef.current?.getSelection?.() || window.getSelection(),
@@ -369,17 +410,11 @@ export default function useSelectionController({
 
   useAutoHideTranBtn(showBtn, setShowBtn, getActiveSelection);
 
-  // 閱讀器章節（Kobo 這類多欄分頁的章節 iframe）：不管有沒有釘住，翻譯框一律放在選取文字旁邊，
-  // 寬度與左右位置都收在選取文字所在的那一頁。章節裡的固定座標是整章的座標，
-  // 照一般網頁放在上次的位置或視窗正中間，第二頁以後多半落在看不到的地方。
-  // 要在開框的當下算：章節 iframe 是先建好空的、閱讀器之後才定寬度，掛載時量到的尺寸不能用。
-  // 框的大小也一樣：掛載時照當時的視窗算的預設大小可能小到不能用，這個 frame 第一次開框時
-  // 照現在這一頁重新算一次；之後沿用目前的大小（使用者可能自己拉過）
-  const placeBoxOnReaderPage = useCallback(
-    (snapshot) => {
-      const bounds = getSnapshotPageBounds(snapshot);
-      if (!bounds) return;
-
+  // 閱讀器章節裡框的大小：寬度收在選取文字所在的那一頁。
+  // 要在開框的當下算：章節 iframe 是先建好空的、閱讀器之後才定寬度，掛載時照當時的視窗算的預設大小
+  // 可能小到不能用，這個 frame 第一次開框時照現在這一頁重新算一次；之後沿用目前的大小（使用者可能自己拉過）
+  const fitBoxToReaderPage = useCallback(
+    (bounds) => {
       const preferred = sizedOnReaderPageRef.current
         ? null
         : getPreferredBoxSize?.(bounds);
@@ -392,25 +427,115 @@ export default function useSelectionController({
       if (size.w !== boxSize.w || size.h !== boxSize.h) {
         setBoxSize?.(size);
       }
-      setBoxPosition(
-        getFollowBoxPosition(
-          snapshot.rect,
-          boxOffsetX,
-          boxOffsetY,
-          size,
-          bounds
-        )
-      );
+      return size;
+    },
+    [boxSize, setBoxSize, getPreferredBoxSize]
+  );
+
+  // 開框時（以及視窗大小改變後）框放哪裡：不蓋住剛選的字，讀者才能對照前後文。
+  // - 閱讀器章節（Kobo 這類多欄分頁的章節 iframe）：不管有沒有釘住，一律放在選取文字的下面或上面，
+  //   左右收在選取文字所在的那一頁。章節裡的固定座標是整章的座標，照一般網頁放在上次的位置
+  //   或視窗正中間，第二頁以後多半落在看不到的地方
+  // - 跟隨選取：一樣放在選取文字的下面或上面，範圍是整個視窗
+  // - 固定位置：停在使用者放的地方，真的會蓋到選取的字才暫時挪開，盡量連同一行的字都不蓋；
+  //   使用者放的位置（會存起來）不變。使用者沒有自己放過時，蓋到同一行其他的字也挪開
+  // 高度縮到剩下的空間時只限制這一次（boxPlacement），不改使用者要的大小
+  const placeBox = useCallback(
+    (snapshot) => {
+      // 在翻譯框裡選的字：框就在眼前，不動
+      if (snapshot.source === "panel") return;
+
+      placedSnapshotRef.current = snapshot;
+      const rect = getSnapshotRect(snapshot);
+      const bounds = getRectPageBounds(rect);
+      if (!bounds && !followSelection) {
+        const start = getOpeningTranBoxPosition(boxPosition, boxSize);
+        setBoxPlacement({
+          auto: true,
+          ...(start.y < boxPosition.y && { y: start.y }),
+          ...getTranBoxAwayFromSelection(
+            rect,
+            start,
+            boxSize,
+            getSelectionLine(snapshot.range, rect),
+            !isOwnPlace
+          ),
+        });
+        return;
+      }
+      if (!rect) return;
+
+      const size = bounds ? fitBoxToReaderPage(bounds) : boxSize;
+      const placement = getTranBoxBesideSelection(rect, size.h, boxOffsetY);
+      setBoxPosition({
+        x: limitNumber(
+          (rect.left + rect.right) / 2 + boxOffsetX,
+          getMinTranBoxX(bounds),
+          getMaxTranBoxX(size.w, bounds)
+        ),
+        y: getTranBoxTop(placement),
+      });
+      setBoxPlacement({ auto: true, ...placement });
     },
     [
-      boxSize,
-      setBoxSize,
-      getPreferredBoxSize,
-      setBoxPosition,
+      followSelection,
       boxOffsetX,
       boxOffsetY,
+      boxSize,
+      boxPosition,
+      isOwnPlace,
+      setBoxPosition,
+      setBoxPlacement,
+      fitBoxToReaderPage,
     ]
   );
+
+  // 視窗大小改變後（拉視窗、閱讀器改字級）：這一次的位置與高度上限是照舊的視窗算的，
+  // 框開著、使用者也還沒自己動過的話，照同一段字重新擺一次
+  const replaceBoxRef = useRef(null);
+  useEffect(() => {
+    replaceBoxRef.current = () => {
+      const snapshot = placedSnapshotRef.current;
+      if (!showBox || !boxPlacement?.auto || !snapshot) return;
+
+      const rect = getSnapshotRect(snapshot);
+      // 閱讀器重新分頁後那段字可能換了一頁。章節自己不知道讀者正在看哪一頁，框不跟過去
+      const bounds = getRectPageBounds(rect);
+      const boxBounds = getTranBoxPageBounds(boxPosition, boxSize);
+      const isGone =
+        !rect ||
+        rect.bottom <= 0 ||
+        rect.top >= window.innerHeight ||
+        (bounds && bounds.left !== boxBounds?.left);
+      if (!isGone) {
+        placeBox(snapshot);
+        return;
+      }
+
+      // 那段字看不到了（捲走了、換到別頁）：不用避開它，框留在原地。
+      // 視窗小到放不下時，回到使用者放的位置（useTranBoxState 已經把那裡收進新的視窗）：
+      // 不然標題列那排按鈕會留在畫面外，關不掉、也拖不回來
+      const box = { ...boxPosition, maxHeight: boxSize.h, ...boxPlacement };
+      if (!isTranBoxInView(box, boxSize.w)) setBoxPlacement({ auto: true });
+    };
+  });
+  // 監聽只掛一次、從 ref 拿最新的函式：useTranBoxState 也聽 resize，它先更新了狀態，
+  // 這裡跟著狀態重新掛監聽的話，會漏掉正在處理的這一次。
+  // 行動裝置不做：打字時跳出鍵盤也是 resize，框會在使用者打字時跳走
+  useEffect(() => {
+    if (isMobile) return;
+
+    let timer = null;
+    const handleResize = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => replaceBoxRef.current(), REPLACE_BOX_DELAY_MS);
+    };
+    window.addEventListener("resize", handleResize);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, []);
 
   // focus：開框後要不要把焦點移進原文欄位。要和 setShowBox 在同一批更新裡設定，
   // 原文欄位只在掛載（框打開）的那一刻讀一次
@@ -422,16 +547,17 @@ export default function useSelectionController({
       // 送的還是同一段字，不會多送出網頁想要的東西
       pendingSelectionRef.current = { ...snapshot, fromUser: true };
       committedSelectionRef.current = snapshot;
-      placeBoxOnReaderPage(snapshot);
+      placeBox(snapshot);
       setSelText(snapshot.text);
       setTextContext(snapshot.context);
       setShowBtn(false);
       setDraftText("");
       setText(snapshot.text);
       setBoxAutoFocus(focus);
+      setOpenedAt(Date.now());
       setShowBox(true);
     },
-    [placeBoxOnReaderPage]
+    [placeBox]
   );
 
   // 🔒 快速鍵開框、但選取不是使用者自己選的或看不到（見 isUserSelection）：框照樣打開、
@@ -441,7 +567,7 @@ export default function useSelectionController({
     (snapshot) => {
       // 框裡已經是這份選取了：再按一次快速鍵是關框（見 hasNewSelection）
       committedSelectionRef.current = snapshot;
-      placeBoxOnReaderPage(snapshot);
+      placeBox(snapshot);
       setShowBtn(false);
       setTextContext("");
       setText("");
@@ -449,7 +575,7 @@ export default function useSelectionController({
       setBoxAutoFocus(true);
       setShowBox(true);
     },
-    [placeBoxOnReaderPage]
+    [placeBox]
   );
 
   // 翻譯框送出（快速鍵、✓、貼上）：草稿已經變成要翻的字，不再留著
@@ -507,6 +633,7 @@ export default function useSelectionController({
         context: getSelectionContext(selection, target),
         pointerPosition,
         source,
+        range: cloneSelectionRange(selection),
         rect,
         lastRect,
       };
@@ -581,7 +708,9 @@ export default function useSelectionController({
           context: "",
           source: "manual",
           // 文字對不上時至少沿用目前選取的位置，閱讀器章節裡才知道要開在哪一頁
+          range: live?.range || null,
           rect: live?.rect || null,
+          pointerPosition: live?.pointerPosition || null,
         }
       );
     },
@@ -608,22 +737,13 @@ export default function useSelectionController({
         return;
       }
 
-      if (snapshot.rect && followSelection) {
-        setBoxPosition(
-          getFollowBoxPosition(
-            snapshot.rect,
-            boxOffsetX,
-            boxOffsetY,
-            boxSize,
-            getSnapshotPageBounds(snapshot)
-          )
-        );
-      }
-
       if (triggerMode === OPT_TRANBOX_TRIGGER_SELECT) {
         commitSelectionSnapshot(snapshot);
         return;
       }
+
+      // 跟隨選取：還沒按翻譯按鈕，開著的框就先移到新選的字旁邊
+      if (followSelection) placeBox(snapshot);
 
       if (hideTranBtn) {
         setShowBtn(false);
@@ -638,7 +758,7 @@ export default function useSelectionController({
               btnOffsetX,
               btnOffsetY
             )
-          : getSelectionPositionFromRect(snapshot.lastRect) ||
+          : getSelectionButtonPosition(snapshot, btnOffsetX, btnOffsetY) ||
             getPointerButtonPosition(
               snapshot.pointerPosition,
               btnOffsetX,
@@ -660,11 +780,8 @@ export default function useSelectionController({
       btnOffsetX,
       btnOffsetY,
       followSelection,
-      boxOffsetX,
-      boxOffsetY,
       commitSelectionSnapshot,
-      boxSize,
-      setBoxPosition,
+      placeBox,
     ]
   );
 
@@ -767,23 +884,14 @@ export default function useSelectionController({
 
     if (!snapshot?.text) {
       setBoxAutoFocus(true);
+      // 空白的框沒有要避開的字：停在使用者放的位置（放得太低時往上移一點）
+      const { y } = getOpeningTranBoxPosition(boxPosition, boxSize);
+      setBoxPlacement(y < boxPosition.y ? { y } : null);
       setShowBox((pre) => !pre);
       return;
     }
 
     selectionRootRef.current = document;
-
-    if (snapshot.rect && followSelection) {
-      setBoxPosition(
-        getFollowBoxPosition(
-          snapshot.rect,
-          boxOffsetX,
-          boxOffsetY,
-          boxSize,
-          getSnapshotPageBounds(snapshot)
-        )
-      );
-    }
 
     if (fromUser) {
       commitSelectionSnapshot(snapshot, { focus: true });
@@ -791,11 +899,9 @@ export default function useSelectionController({
       openDraft(snapshot);
     }
   }, [
-    followSelection,
-    boxOffsetX,
-    boxOffsetY,
-    setBoxPosition,
+    boxPosition,
     boxSize,
+    setBoxPlacement,
     createLiveSnapshot,
     commitSelectionSnapshot,
     isUserSelection,
@@ -923,6 +1029,7 @@ export default function useSelectionController({
   return {
     showBox,
     setShowBox,
+    openedAt,
     boxAutoFocus,
     showBtn,
     setShowBtn,

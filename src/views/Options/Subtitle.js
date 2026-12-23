@@ -34,7 +34,8 @@ import ValidationInput from "../../hooks/ValidationInput";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { normalizeSubtitleMode } from "../../subtitle/modes";
 import { renderShortLang } from "../../libs/langOptions";
-import { getStaleApiSelect } from "./staleApiSelect";
+import { getApiSelect } from "./apiMenuItems";
+import RefreshHint from "./RefreshHint";
 import SubtitleLineShortcuts from "./SubtitleLineShortcuts";
 
 /**
@@ -400,36 +401,47 @@ export default function SubtitleSetting() {
     hideSubtitleButton = false,
   } = subtitleSetting;
 
-  // 選用的服務已被刪除或停用時，選單補上一個標示用的選項，不留一片空白（見 staleApiSelect.js）
-  const staleApi = getStaleApiSelect({
+  // 選服務的選單：能直接用的排前面，沒填金鑰、停用、已刪除的標出來（見 apiMenuItems.js）
+  const apiSelect = getApiSelect({
     value: apiSlug,
     options: enabledApis,
     transApis,
     i18n,
   });
-  const staleSegApi = getStaleApiSelect({
+  // 下面兩個只能選 AI 服務，第一項是「停用」
+  const offItem = (
+    <MenuItem key="-" value="-">
+      {i18n("disable")}
+    </MenuItem>
+  );
+  const segSelect = getApiSelect({
     value: segSlug,
     options: aiEnabledApis,
     transApis,
     i18n,
+    leading: [offItem],
+    aiUsage: {
+      off: i18n("ai_segmentation_off_helper"),
+      on: i18n("ai_segmentation_on_helper"),
+    },
+    // 「斷句和翻譯服務不同」原本就用紅字
+    warning:
+      forceSubtitleRetranslate && segSlug !== "-" && segSlug !== apiSlug
+        ? i18n("seg_trans_diff_warning") ||
+          "断句和翻译服务不同，翻译引擎会重复翻译字幕"
+        : "",
   });
-  const staleContextApi = getStaleApiSelect({
+  const contextSelect = getApiSelect({
     value: aiContextSlug,
     options: aiEnabledApis,
     transApis,
     i18n,
+    leading: [offItem],
+    aiUsage: {
+      off: i18n("ai_enhanced_context_off_helper"),
+      on: i18n("ai_enhanced_context_on_helper"),
+    },
   });
-  // AI 斷句選單下方只有一行說明：服務找不到時先說這個（不重選就不能斷句），
-  // 其次才是「斷句和翻譯服務不同」的提醒，最後是服務已停用的提醒
-  const segDiffWarning =
-    !staleSegApi.error &&
-    forceSubtitleRetranslate &&
-    segSlug !== "-" &&
-    segSlug !== apiSlug;
-  const segHelperText = segDiffWarning
-    ? i18n("seg_trans_diff_warning") ||
-      "断句和翻译服务不同，翻译引擎会重复翻译字幕"
-    : staleSegApi.helperText;
 
   // 整理悬浮查词模式和字幕列表模式的回退逻辑
   const hoverLookupModeValue = normalizeSubtitleMode(
@@ -594,9 +606,10 @@ export default function SubtitleSetting() {
   const windowHasTextShadow = !!windowCssObj["text-shadow"];
 
   // 缓存可复用的单个文本（如原文或译文）的 CSS 字体、大小及颜色滑动条控制器结构
+  // （anchor 是讓搜尋跳得過來的固定代號，見 settingsIndex.js）
   const textStyleControls = useCallback(
-    (label, fontSize, cssObj, updateCss) => (
-      <Box>
+    (anchor, label, fontSize, cssObj, updateCss) => (
+      <Box data-setting={anchor}>
         <Typography variant="subtitle2" gutterBottom>
           {label}
         </Typography>
@@ -674,6 +687,8 @@ export default function SubtitleSetting() {
   return (
     <Box>
       <Stack spacing={3}>
+        <RefreshHint kind="youtube" />
+
         {/* 顶部字幕翻译相关交互功能友情说明 */}
         <Alert severity="info">
           {i18n("subtitle_helper_1")}
@@ -709,18 +724,14 @@ export default function SubtitleSetting() {
                 fullWidth
                 size="small"
                 name="apiSlug"
+                SelectProps={{ renderValue: apiSelect.renderValue }}
                 value={apiSlug}
                 label={i18n("translate_service")}
                 onChange={handleChange}
-                error={staleApi.error}
-                helperText={staleApi.helperText}
+                error={apiSelect.error}
+                helperText={apiSelect.helperText}
               >
-                {enabledApis.map((api) => (
-                  <MenuItem key={api.apiSlug} value={api.apiSlug}>
-                    {api.apiName}
-                  </MenuItem>
-                ))}
-                {staleApi.items}
+                {apiSelect.items}
               </TextField>
             </Grid>
             {/* 字幕长句断句首选的大语言 AI 引擎服务商 */}
@@ -730,23 +741,14 @@ export default function SubtitleSetting() {
                 fullWidth
                 size="small"
                 name="segSlug"
+                SelectProps={{ renderValue: segSelect.renderValue }}
                 value={segSlug}
                 label={i18n("ai_segmentation")}
                 onChange={handleChange}
-                error={staleSegApi.error}
-                helperText={segHelperText}
-                FormHelperTextProps={{
-                  // 「斷句和翻譯服務不同」原本就用紅字；只是停用的服務用一般顏色，不要看起來像出錯
-                  sx: segDiffWarning ? { color: "error.main" } : undefined,
-                }}
+                error={segSelect.error}
+                helperText={segSelect.helperText}
               >
-                <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
-                {aiEnabledApis.map((api) => (
-                  <MenuItem key={api.apiSlug} value={api.apiSlug}>
-                    {api.apiName}
-                  </MenuItem>
-                ))}
-                {staleSegApi.items}
+                {segSelect.items}
               </TextField>
             </Grid>
             {segSlug !== "-" && (
@@ -812,19 +814,14 @@ export default function SubtitleSetting() {
                 fullWidth
                 size="small"
                 name="aiContextSlug"
+                SelectProps={{ renderValue: contextSelect.renderValue }}
                 value={aiContextSlug}
                 label={i18n("ai_enhanced_context")}
                 onChange={handleChange}
-                error={staleContextApi.error}
-                helperText={staleContextApi.helperText}
+                error={contextSelect.error}
+                helperText={contextSelect.helperText}
               >
-                <MenuItem value={"-"}>{i18n("disable")}</MenuItem>
-                {aiEnabledApis.map((api) => (
-                  <MenuItem key={api.apiSlug} value={api.apiSlug}>
-                    {api.apiName}
-                  </MenuItem>
-                ))}
-                {staleContextApi.items}
+                {contextSelect.items}
               </TextField>
             </Grid>
             {/* 一批提交给 AI 进行断句的最长原始字幕文本长度阈值 */}
@@ -1059,30 +1056,34 @@ export default function SubtitleSetting() {
 
             <Divider />
 
-            {/* 字号与字体颜色修改 */}
-            <Grid container spacing={2}>
-              <Grid item xs={12} sm={6}>
-                {textStyleControls(
-                  i18n("origin_styles"),
-                  originFontSize,
-                  originCssObj,
-                  updateOriginCss
-                )}
+            {/* 字号与字体颜色修改（外面包一層：Stack 會蓋掉 Grid 的負邊距，右邊的欄位會超出外框） */}
+            <Box>
+              <Grid container spacing={2}>
+                <Grid item xs={12} sm={6}>
+                  {textStyleControls(
+                    "originTextStyle",
+                    i18n("origin_styles"),
+                    originFontSize,
+                    originCssObj,
+                    updateOriginCss
+                  )}
+                </Grid>
+                <Grid item xs={12} sm={6}>
+                  {textStyleControls(
+                    "translationTextStyle",
+                    i18n("translation_styles"),
+                    transFontSize,
+                    transCssObj,
+                    updateTranslationCss
+                  )}
+                </Grid>
               </Grid>
-              <Grid item xs={12} sm={6}>
-                {textStyleControls(
-                  i18n("translation_styles"),
-                  transFontSize,
-                  transCssObj,
-                  updateTranslationCss
-                )}
-              </Grid>
-            </Grid>
+            </Box>
 
             <Divider />
 
             {/* 字幕窗格背景样式控制区域 */}
-            <Box>
+            <Box data-setting="backgroundStyle">
               <Typography variant="subtitle2" gutterBottom>
                 {i18n("background_styles")}
               </Typography>
@@ -1247,6 +1248,7 @@ export default function SubtitleSetting() {
 
             {/* 折叠的高级 CSS 源码编辑器面板 (可自由手写额外的样式规则覆盖视频字幕的外观) */}
             <Accordion
+              data-setting="subtitleCss"
               sx={{ boxShadow: "none", "&:before": { display: "none" } }}
             >
               <AccordionSummary expandIcon={<ExpandMoreIcon />}>

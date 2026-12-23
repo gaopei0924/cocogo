@@ -383,7 +383,10 @@ export default function Settings() {
         </ApiFormSection>
 
         {/* 快捷鍵：擴充功能版列出瀏覽器的快捷鍵（到瀏覽器的設定頁修改）；油猴版直接在這裡錄 */}
-        <ApiFormSection title={i18n("settings_section_shortcuts")}>
+        <ApiFormSection
+          title={i18n("settings_section_shortcuts")}
+          anchor="shortcuts"
+        >
           {isExt ? (
             <ExtCommands />
           ) : (
@@ -425,7 +428,7 @@ export default function Settings() {
         </ApiFormSection>
 
         {/* 資料匯入匯出（🔒 匯出預設不含金鑰，見 SettingBackup） */}
-        <ApiFormSection title={i18n("settings_section_backup")}>
+        <ApiFormSection title={i18n("settings_section_backup")} anchor="backup">
           <SettingBackup />
         </ApiFormSection>
 

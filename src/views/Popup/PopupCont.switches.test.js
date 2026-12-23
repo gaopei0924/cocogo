@@ -1,7 +1,7 @@
 /**
  * Popup（與網頁上的面板）的兩組開關：
  * 1. 「隱藏原文」打開時，底下多一個「滑鼠停留時顯示原文」（規則的 transOnlyRevert）：
- *    和其他規則開關一樣送 MSG_TRANS_PUTRULE，「儲存本站規則」會一起存。
+ *    和其他規則開關一樣送 MSG_TRANS_PUTRULE，「記住本站設定」會一起存。
  * 2. 「選取文字翻譯」「滑鼠懸停翻譯」「輸入框翻譯」切換後存進設定（所有網站），
  *    以前只切換這個分頁，重新整理就又打開了。存的是開關顯示的值，送給分頁的訊息照舊是「切換」；
  *    存的時候以儲存裡最新的設定為底（updateSetting 的更新函式拿到的那一份），不用分頁手上的舊設定；
@@ -51,6 +51,13 @@ jest.mock("../../hooks/CustomStyles", () => ({
 
 jest.mock("../../libs/cache", () => ({
   tryClearCaches: jest.fn(() => Promise.resolve(true)),
+}));
+
+// 「更多選項」展開還是收起存在儲存裡（libs/storage.js 會連帶載入擴充功能 API）。
+// 這裡要看的東西多半在裡面，當成使用者上次留著展開；收起時的樣子見 PopupCont.moreOptions.test.js
+jest.mock("../../libs/storage", () => ({
+  getPanelState: async () => ({ moreOptions: true }),
+  putPanelState: async () => {},
 }));
 
 // rules.js 連帶載入儲存與擴充功能 API；SITE_RULE_KEYS 照抄 rules.js
@@ -194,17 +201,14 @@ describe("「隱藏原文」底下的「滑鼠停留時顯示原文」", () => {
     );
   });
 
-  // 隱藏原文排在左邊，小開關在同一格、它正下方：Tab 順序與報讀順序緊接在隱藏原文後面，
-  // 不用先經過右邊的「保留排版」；後面的開關順序不變
   test("緊接在隱藏原文後面，鍵盤順序也一樣", async () => {
     const view = await render({ rule: { ...RULE, transOnly: "true" } });
 
     const names = view.inputNames();
     const at = (name) => names.indexOf(name);
-    expect(at("transOnly")).toBe(at("scanAll") + 1);
+    expect(at("transOnly")).toBe(at("siteAuto") + 1);
     expect(at("transOnlyRevert")).toBe(at("transOnly") + 1);
-    expect(at("hasRichText")).toBe(at("transOnlyRevert") + 1);
-    expect(at("tranboxEnabled")).toBe(at("hasRichText") + 1);
+    expect(at("toLang")).toBe(at("transOnlyRevert") + 1);
   });
 
   test("念得出是「隱藏原文」底下的選項", async () => {
@@ -213,14 +217,14 @@ describe("「隱藏原文」底下的「滑鼠停留時顯示原文」", () => {
     const group = view.input("transOnlyRevert").closest('[role="group"]');
     expect(group).not.toBeNull();
     expect(group.contains(view.input("transOnly"))).toBe(false);
-    expect(group.contains(view.input("hasRichText"))).toBe(false);
+    expect(group.contains(view.input("toLang"))).toBe(false);
     const label = view.container.querySelector(
       `[id="${group.getAttribute("aria-labelledby")}"]`
     );
     expect(label.textContent).toBe("隱藏原文");
-    // 和「隱藏原文」在同一格，右邊「保留排版」那一格不受影響
-    expect(view.input("transOnly").closest(".MuiGrid-item")).toBe(
-      group.closest(".MuiGrid-item")
+    // 中間沒有隔著別的東西
+    expect(view.input("transOnly").closest("label").nextElementSibling).toBe(
+      group
     );
   });
 
@@ -234,7 +238,7 @@ describe("「隱藏原文」底下的「滑鼠停留時顯示原文」", () => {
     });
     const updater = view.setRule.mock.calls[0][0];
     expect(updater(RULE)).toEqual({ ...RULE, transOnlyRevert: "true" });
-    // 規則開關不寫進設定：要留下來請按「儲存本站規則」
+    // 規則開關不寫進設定：要留下來請按「記住本站設定」
     expect(mockUpdateSetting).not.toHaveBeenCalled();
   });
 
@@ -259,14 +263,14 @@ describe("「隱藏原文」底下的「滑鼠停留時顯示原文」", () => {
     );
   });
 
-  test("「儲存本站規則」連同這個開關一起存", async () => {
+  test("「記住本站設定」連同這個開關一起存", async () => {
     const view = await render({
       rule: { ...RULE, transOnly: "true", transOnlyRevert: "true" },
     });
 
     await act(async () => {
       [...view.container.querySelectorAll("button")]
-        .find((button) => button.textContent === "儲存本站規則")
+        .find((button) => button.textContent === "記住本站設定")
         .click();
     });
     await flush();
@@ -281,7 +285,7 @@ describe("「隱藏原文」底下的「滑鼠停留時顯示原文」", () => {
     );
   });
 
-  test("網頁上的面板按「儲存本站規則」：請背景頁存，也帶著這個開關", async () => {
+  test("網頁上的面板按「記住本站設定」：請背景頁存，也帶著這個開關", async () => {
     const view = await render({
       rule: { ...RULE, transOnly: "true", transOnlyRevert: "true" },
       processActions: jest.fn(),
@@ -290,7 +294,7 @@ describe("「隱藏原文」底下的「滑鼠停留時顯示原文」", () => {
 
     await act(async () => {
       [...view.container.querySelectorAll("button")]
-        .find((button) => button.textContent === "儲存本站規則")
+        .find((button) => button.textContent === "記住本站設定")
         .click();
     });
     await flush();
@@ -407,7 +411,7 @@ describe.each(FEATURES)(
       await view.click(name);
 
       expect(view.text()).toContain(`${label}的開關沒有存起來。`);
-      expect(view.text()).not.toContain("（所有網站");
+      expect(view.text()).not.toContain("（所有網站；");
       expect(reportContextLost).toHaveBeenCalledWith({ inUse: true });
       expect(view.container.querySelector(".MuiAlert-filledError")).not.toBe(
         null
@@ -427,7 +431,7 @@ describe.each(FEATURES)(
       expect(sendTabMsg).toHaveBeenCalledWith(action);
       expect(mockUpdateSetting).not.toHaveBeenCalled();
       expect(view.text()).toContain(
-        `這個網站在「${label}」的黑名單裡：只切換這個分頁，不改所有網站的設定。`
+        `這個網站在「${label}」的黑名單裡，只切換這個分頁，其他網站不變。`
       );
     });
 

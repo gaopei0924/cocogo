@@ -119,4 +119,83 @@ describe("useAsyncNow", () => {
     render({ fn: null, arg: "apple" });
     expect(last()).toMatchObject({ data: null, loading: false, error: null });
   });
+
+  describe("重試", () => {
+    // 依序回應：字串是失敗的訊息，其他是查到的資料
+    const lookupWith = (...answers) =>
+      jest.fn(() => {
+        const answer = answers.shift();
+        return typeof answer === "string"
+          ? Promise.reject(new Error(answer))
+          : Promise.resolve(answer);
+      });
+
+    test("失敗後不會自己再送；按了先變載入中，再送一次同樣的查詢", async () => {
+      const lookup = lookupWith("boom", { word: "apple" });
+      render({ fn: lookup, arg: "apple" });
+      await act(async () => {});
+      render({ fn: lookup, arg: "apple" });
+      await act(async () => {});
+      expect(lookup).toHaveBeenCalledTimes(1);
+
+      act(() => last().retry());
+      expect(last()).toMatchObject({ data: null, loading: true, error: null });
+
+      await act(async () => {});
+      expect(lookup.mock.calls).toEqual([["apple"], ["apple"]]);
+      expect(last()).toMatchObject({
+        data: { word: "apple" },
+        loading: false,
+        error: null,
+      });
+    });
+
+    test("又失敗時可以再按；連按兩下只送一次，查詢中或查到之後按也不會多送", async () => {
+      const lookup = lookupWith("boom", "again", { word: "apple" });
+      render({ fn: lookup, arg: "apple" });
+      const { retry } = last();
+      act(() => retry());
+      expect(lookup).toHaveBeenCalledTimes(1);
+      await act(async () => {});
+
+      act(() => {
+        retry();
+        retry();
+      });
+      act(() => retry());
+      expect(lookup).toHaveBeenCalledTimes(2);
+      await act(async () => {});
+      expect(last().error).toBe("again");
+
+      act(() => retry());
+      await act(async () => {});
+      expect(last().data).toEqual({ word: "apple" });
+      act(() => retry());
+      await act(async () => {});
+      expect(lookup).toHaveBeenCalledTimes(3);
+    });
+
+    test("重試還沒回來就換字：舊的結果不會蓋掉新的，舊的「重試」也不會再送", async () => {
+      const slow = deferred();
+      const lookup = jest
+        .fn()
+        .mockRejectedValueOnce(new Error("boom"))
+        .mockReturnValueOnce(slow.promise)
+        .mockRejectedValueOnce(new Error("banana failed"));
+      render({ fn: lookup, arg: "apple" });
+      await act(async () => {});
+      const { retry } = last();
+      act(() => retry());
+
+      render({ fn: lookup, arg: "banana" });
+      await act(async () => {});
+      await act(async () => {
+        slow.resolve({ word: "apple" });
+      });
+      expect(last()).toMatchObject({ data: null, error: "banana failed" });
+
+      act(() => retry());
+      expect(lookup).toHaveBeenCalledTimes(3);
+    });
+  });
 });

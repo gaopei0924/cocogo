@@ -29,6 +29,7 @@ jest.mock("./trustedEvent", () => {
 
 const { apiTranslate } = require("../apis");
 const { createHostRelayout } = require("./hostRelayout");
+const { fakeHostRelayout } = require("./hostRelayout.testUtils");
 const { tryDetectLang } = require("./detect");
 const { Translator } = require("./translator");
 const { DEFAULT_API_LIST, OPT_TRANS_OPENAI } = require("../config");
@@ -255,10 +256,7 @@ describe("Translator re-translates the paragraphs on screen", () => {
     });
 
     test("a reader chapter frame re-sends only the current page, not the pages read ahead", async () => {
-      createHostRelayout.mockImplementation(() => ({
-        schedule: jest.fn(),
-        stop: jest.fn(),
-      }));
+      createHostRelayout.mockImplementation(() => fakeHostRelayout());
       const names = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"];
       buildPage(names);
       // 章節 iframe 裡量位置看不出讀者看到哪一頁（外殼移的是整個 iframe）：
@@ -320,10 +318,7 @@ describe("Translator re-translates the paragraphs on screen", () => {
         );
 
       const startHideOriginalChapter = async (rule = {}) => {
-        createHostRelayout.mockImplementation(() => ({
-          schedule: jest.fn(),
-          stop: jest.fn(),
-        }));
+        createHostRelayout.mockImplementation(() => fakeHostRelayout());
         buildPage(NAMES);
         // 章節 iframe 量位置看不出哪一頁在畫面上，照 #viewNodes（目前這一頁）判斷
         NAMES.forEach((name) => placeAt(name, BELOW));
@@ -697,10 +692,7 @@ describe("Translator re-translates the paragraphs on screen", () => {
     });
 
     test("a reader chapter frame counts the current page as urgent", async () => {
-      createHostRelayout.mockImplementation(() => ({
-        schedule: jest.fn(),
-        stop: jest.fn(),
-      }));
+      createHostRelayout.mockImplementation(() => fakeHostRelayout());
       const names = ["Alpha", "Bravo", "Charlie", "Delta"];
       buildPage(names);
       names.forEach((name) => placeAt(name, BELOW));

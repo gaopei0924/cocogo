@@ -2,6 +2,15 @@ import Button from "@mui/material/Button";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import { useI18n } from "../../hooks/I18n";
 
+// 錯誤說明下方的按鈕都用這個樣式（「重試」與 ServiceError 的「打開 API 設定」）。
+// alignSelf：外層是直排的 Stack（字典）時也靠左，不會被拉成一整列、字跑到中間
+export const ERROR_BTN_SX = {
+  mt: 0.5,
+  px: 1,
+  minWidth: 0,
+  alignSelf: "flex-start",
+};
+
 /**
  * 按下後焦點移到按鈕外層：按鈕會跟著錯誤說明一起拿掉，焦點留在按鈕上的話會掉回網頁最上面，
  * 用鍵盤或螢幕閱讀器的人得從頭 Tab 回翻譯框。外層在重試期間一直都在（載入中、譯文都畫在裡面）。
@@ -48,7 +57,7 @@ export default function RetryBtn({ onRetry, serviceName }) {
         onRetry();
       }}
       aria-label={serviceName ? `${label} · ${serviceName}` : undefined}
-      sx={{ mt: 0.5, px: 1, minWidth: 0 }}
+      sx={ERROR_BTN_SX}
     >
       {label}
     </Button>

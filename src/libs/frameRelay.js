@@ -103,7 +103,8 @@ const isFromTab = (sender) => {
  * @param {{action?: unknown, args?: unknown}|undefined} payload 內容腳本送來的 {action, args}
  * @param {{tab?: {id?: number}, frameId?: number}|undefined} sender runtime.onMessage 的 sender
  * @param {(tabId: number, message: Object) => Promise<unknown>} sendToTab 不帶 frameId 的 tabs.sendMessage
- * @returns {Promise<boolean>} 是否已送出
+ * @returns {Promise<boolean|{retranslated: number}>} 是否已送出；
+ *   有 iframe 回報重新翻譯了幾段（MSG_TRANS_REFRESH）時改回傳段數，好幾個 iframe 都有時是先回報的那一個
  */
 export const relayToFrames = async (payload, sender, sendToTab) => {
   if (!isFromTab(sender)) {
@@ -116,8 +117,10 @@ export const relayToFrames = async (payload, sender, sendToTab) => {
     return false;
   }
   try {
-    await sendToTab(sender.tab.id, message);
-    return true;
+    const reply = await sendToTab(sender.tab.id, message);
+    // 🔒 只交回段數，不照轉 frame 的回覆
+    const retranslated = Number(reply?.retranslated);
+    return retranslated > 0 ? { retranslated } : true;
   } catch (err) {
     kissLog("relay to frames", err);
     return false;

@@ -26,7 +26,12 @@ export default function DarkModeButton() {
 
   return (
     <Tooltip title={label}>
-      <IconButton onClick={toggleDarkMode} color="inherit" aria-label={label}>
+      <IconButton
+        onClick={toggleDarkMode}
+        color="inherit"
+        aria-label={label}
+        data-setting="darkMode"
+      >
         <Icon />
       </IconButton>
     </Tooltip>

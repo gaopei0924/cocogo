@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import Options from "./index";
+import { HEADER_HEIGHT } from "./ContentShell";
 import { trySyncRules, trySyncSetting, trySyncWords } from "../../libs/sync";
 import { kissLog } from "../../libs/log";
 import { adaptScript } from "../../libs/gm";
@@ -11,6 +12,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 let mockIsGm = false;
 const mockSettingProvider = jest.fn();
+const mockAlertProvider = jest.fn();
 
 jest.mock("../../libs/client", () => ({
   get isGm() {
@@ -58,6 +60,7 @@ jest.mock("../../hooks/Theme", () => {
 });
 jest.mock("../../hooks/Alert", () => ({
   AlertProvider: function AlertProvider(props) {
+    mockAlertProvider(props);
     return props.children;
   },
 }));
@@ -99,6 +102,7 @@ function mockComponent(testId) {
 
 jest.mock("./Header", () => mockComponent("options-header"));
 jest.mock("./Navigator", () => mockComponent("options-nav"));
+jest.mock("./SettingFocus", () => mockComponent());
 jest.mock("./Rules", () => mockComponent("rules-page"));
 jest.mock("./FavWords", () => mockComponent("words-page"));
 jest.mock("./Apis", () => mockComponent("apis-page"));
@@ -152,6 +156,16 @@ async function flushEffects() {
   });
 }
 
+test("操作後的提示放在標題列下面，不蓋住裡面的搜尋框", async () => {
+  const view = renderOptions("#/");
+  await flushEffects();
+
+  expect(HEADER_HEIGHT).toBeGreaterThan(0);
+  expect(mockAlertProvider.mock.calls[0][0].top).toBeGreaterThan(HEADER_HEIGHT);
+
+  view.unmount();
+});
+
 describe("Options startup sync", () => {
   beforeEach(() => {
     mockIsGm = false;
@@ -168,37 +182,41 @@ describe("Options startup sync", () => {
     delete window.APP_INFO;
   });
 
-  test("renders rules page while waiting for rules sync", async () => {
-    const rulesSync = createDeferred();
-    trySyncRules.mockReturnValueOnce(rulesSync.promise);
+  // 帶著 ?focus= 的連結（搜尋設定、網頁上的「打開設定」）也要認得是哪一頁
+  test.each(["#/rules", "#/rules?focus=transOnly"])(
+    "renders rules page while waiting for rules sync: %s",
+    async (hash) => {
+      const rulesSync = createDeferred();
+      trySyncRules.mockReturnValueOnce(rulesSync.promise);
 
-    const view = renderOptions("#/rules");
-    await flushEffects();
+      const view = renderOptions(hash);
+      await flushEffects();
 
-    expect(view.container.querySelector("[data-testid='rules-page']")).not.toBe(
-      null
-    );
-    expect(
-      view.container.querySelector("[data-testid='options-sync-backdrop']")
-    ).not.toBe(null);
-    expect(trySyncRules).toHaveBeenCalledTimes(1);
-    expect(trySyncSetting).not.toHaveBeenCalled();
-    expect(trySyncWords).not.toHaveBeenCalled();
+      expect(
+        view.container.querySelector("[data-testid='rules-page']")
+      ).not.toBe(null);
+      expect(
+        view.container.querySelector("[data-testid='options-sync-backdrop']")
+      ).not.toBe(null);
+      expect(trySyncRules).toHaveBeenCalledTimes(1);
+      expect(trySyncSetting).not.toHaveBeenCalled();
+      expect(trySyncWords).not.toHaveBeenCalled();
 
-    await act(async () => {
-      rulesSync.resolve();
-      await rulesSync.promise;
-    });
-    await flushEffects();
+      await act(async () => {
+        rulesSync.resolve();
+        await rulesSync.promise;
+      });
+      await flushEffects();
 
-    expect(
-      view.container.querySelector("[data-testid='options-sync-backdrop']")
-    ).toBe(null);
-    expect(trySyncSetting).toHaveBeenCalledTimes(1);
-    expect(trySyncWords).toHaveBeenCalledTimes(1);
+      expect(
+        view.container.querySelector("[data-testid='options-sync-backdrop']")
+      ).toBe(null);
+      expect(trySyncSetting).toHaveBeenCalledTimes(1);
+      expect(trySyncWords).toHaveBeenCalledTimes(1);
 
-    view.unmount();
-  });
+      view.unmount();
+    }
+  );
 
   test("waits for words sync on favorite words page", async () => {
     const wordsSync = createDeferred();
@@ -525,7 +543,9 @@ describe("Options page shell", () => {
     const view = renderOptions("#/rules");
     await flushEffects();
 
-    const shell = view.container.querySelector("[data-testid='options-content']");
+    const shell = view.container.querySelector(
+      "[data-testid='options-content']"
+    );
     expect(shell).not.toBe(null);
     expect(shell.querySelector("[data-testid='rules-page']")).not.toBe(null);
     view.unmount();

@@ -8,6 +8,7 @@ import { DEFAULT_API_LIST, OPT_TRANS_OPENAI, newI18n } from "../config";
 import { MSG_XHR_DATA_YOUTUBE, MSG_XHR_REPLAY_YOUTUBE } from "../config";
 import { formatPageErrorText } from "../libs/pageErrorText";
 import { XMLHttpRequestInjector } from "../injectors/xmlhttp";
+import { moveMouseOnto } from "./mouse.testUtils";
 
 // CRA 的 resetMocks 會清掉 jest.fn 的實作，所以替身工廠裡用普通函式與類別，
 // 對外 API 的行為由每個測試設定下面這幾個變數
@@ -30,7 +31,7 @@ jest.mock("../apis/index.js", () => ({
   apiMicrosoftDict: () => Promise.resolve(null),
 }));
 jest.mock("../apis/history.js", () => ({ clearMsgHistory: () => {} }));
-// jsdom 無法把事件設成 isTrusted：帶 mockTrusted 標記的按鍵視為使用者真的按的（句子快速鍵用）
+// jsdom 無法把事件設成 isTrusted：帶 mockTrusted 標記的按鍵、滑鼠移動視為使用者真的做的（句子快速鍵、停在字幕上用）
 jest.mock("../libs/trustedEvent.js", () => {
   const actual = jest.requireActual("../libs/trustedEvent.js");
   return {
@@ -43,6 +44,10 @@ jest.mock("../libs/trustedEvent.js", () => {
 jest.mock("../libs/storage.js", () => ({
   getSubtitlePos: () => mockReadSubtitlePos(),
   debouncePutSubtitlePos: (pos) => mockSavedSubtitlePos.push(pos),
+  putSubtitlePos: (pos) => {
+    mockSavedSubtitlePos.push({ ...pos, savedAtOnce: true });
+    return Promise.resolve();
+  },
 }));
 jest.mock("../libs/docInfo.js", () => ({
   getDocInfo: () => ({ title: "title", description: "description" }),
@@ -500,6 +505,432 @@ describe("captions that arrive while YouTube's CC is off", () => {
   );
 });
 
+// 選單最下面那一行拿到的狀況。以前不管為什麼沒有雙語字幕，選單都寫「等待字幕中 [0%]」
+describe("字幕選單知道現在有沒有雙語字幕、為什麼沒有", () => {
+  const status = (ui) => ui.getMenuProps().captionStatus;
+  const getCcButton = () =>
+    document.querySelector("button.ytp-subtitles-button");
+
+  // 影片沒有字幕時 YouTube 把 CC 的圖示畫淡，按鈕本身和 CC 關著時一樣（2026-12 在真的 YouTube 上看到的）
+  function dimCcIcon(dimmed) {
+    getCcButton().innerHTML = dimmed
+      ? '<div class="ytp-subtitles-button-icon"><svg fill-opacity="0.3"></svg></div>'
+      : '<div class="ytp-subtitles-button-icon" fill-opacity="1"><svg></svg></div>';
+  }
+
+  // 按 YouTube 的 CC 按鈕會打開或關掉字幕；回傳按了幾次的記錄
+  function makeCcClickable() {
+    const clicks = jest.fn(() =>
+      setCc(getCcButton().getAttribute("aria-pressed") !== "true")
+    );
+    getCcButton().addEventListener("click", clicks);
+    return clicks;
+  }
+
+  const postResponse = (response, lang = "en") =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          type: MSG_XHR_DATA_YOUTUBE,
+          url: `https://www.youtube.com/api/timedtext?v=${VIDEO_ID}&lang=${lang}&fmt=json3`,
+          response,
+        },
+        source: window,
+      })
+    );
+
+  test("CC 關著：說 CC 沒開，不會自己打開；使用者按了才去按 YouTube 的 CC 按鈕，字幕就出來", async () => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    const { ui } = await startProvider();
+    const clicks = makeCcClickable();
+    postTimedText();
+    await flush();
+    expect(status(ui)).toEqual({ kind: "cc_off" });
+    expect(ui.getMenuProps().uiLang).toBe("zh_TW"); // 說明用哪一種語言寫的，換行要看它
+    expect(clicks).not.toHaveBeenCalled();
+    const menuUpdates = ui.menuUpdates;
+
+    ui.getMenuProps().onTurnOnCc();
+    await flush();
+
+    expect(clicks).toHaveBeenCalledTimes(1);
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+    expect(status(ui)).toEqual({ kind: "ready" });
+    expect(ui.menuUpdates).toBeGreaterThan(menuUpdates);
+  });
+
+  test("連按兩下「按這裡打開」不會又把 CC 關掉", async () => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    const { ui } = await startProvider();
+    const clicks = makeCcClickable();
+    const { onTurnOnCc } = ui.getMenuProps();
+
+    onTurnOnCc();
+    onTurnOnCc();
+
+    expect(clicks).toHaveBeenCalledTimes(1);
+    expect(getCcButton().getAttribute("aria-pressed")).toBe("true");
+  });
+
+  test("YouTube 換過 CC 按鈕之後，從選單打開一樣會出現字幕", async () => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    const { ui } = await startProvider();
+    postTimedText();
+    await flush();
+    getCcButton().replaceWith(getCcButton().cloneNode());
+    makeCcClickable();
+
+    ui.getMenuProps().onTurnOnCc();
+    await flush();
+
+    expect(getCaptionLines()).toEqual(["Hello world.", "..."]);
+  });
+
+  test("使用者自己開關 CC 時，選單跟著換說法", async () => {
+    setupPlayerDom({ withCcButton: true });
+    const { ui } = await startProvider();
+    expect(status(ui)).toEqual({ kind: "waiting" });
+    postTimedText();
+    await flush();
+    expect(status(ui)).toEqual({ kind: "ready" });
+
+    const menuUpdates = ui.menuUpdates;
+    setCc(false);
+    await flush();
+    expect(status(ui)).toEqual({ kind: "cc_off" });
+    expect(ui.menuUpdates).toBeGreaterThan(menuUpdates);
+
+    setCc(true);
+    await flush();
+    expect(status(ui)).toEqual({ kind: "ready" });
+  });
+
+  test("影片沒有字幕：說沒有字幕，不叫人去打開 CC；換到有字幕的影片就改說 CC 沒開", async () => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    const clicks = makeCcClickable();
+    dimCcIcon(true);
+    const { ui } = await startProvider();
+
+    expect(status(ui)).toEqual({ kind: "no_captions" });
+    ui.getMenuProps().onTurnOnCc();
+    expect(clicks).not.toHaveBeenCalled();
+
+    dimCcIcon(false);
+    expect(status(ui)).toEqual({ kind: "cc_off" });
+  });
+
+  // 看不出來的時候寧可說「等待字幕中」，也不要說錯
+  test.each([
+    ["找不到 CC 按鈕", () => getCcButton().remove()],
+    ["CC 按鈕藏起來", () => (getCcButton().style.display = "none")],
+    ["CC 按鈕停用", () => (getCcButton().disabled = true)],
+    [
+      "CC 按鈕標成停用",
+      () => getCcButton().setAttribute("aria-disabled", "true"),
+    ],
+    [
+      "CC 按鈕沒有寫開著還是關著",
+      () => getCcButton().removeAttribute("aria-pressed"),
+    ],
+    [
+      // 播廣告時按鈕是廣告的狀態：圖示一律變淡、沒有按下去
+      "正在播廣告",
+      () => {
+        dimCcIcon(true);
+        document
+          .querySelector(".html5-video-player")
+          .classList.add("ad-showing");
+      },
+    ],
+  ])("%s時維持「等待字幕中」", async (_, change) => {
+    setupPlayerDom({ withCcButton: true, ccOn: false });
+    const { ui } = await startProvider();
+
+    change();
+
+    expect(status(ui)).toEqual({ kind: "waiting" });
+  });
+
+  test("處理中：從收到字幕開始，到 AI 斷句完成為止", async () => {
+    const segmented = createDeferred();
+    mockApiSubtitle = jest.fn(() => segmented.promise);
+    setupPlayerDom({ withCcButton: true });
+    const { ui } = await startProvider({
+      segSlug: "openai",
+      chunkLength: 2000,
+    });
+
+    postTimedText();
+    await flush();
+    expect(status(ui)).toEqual({ kind: "processing" });
+
+    segmented.resolve([
+      {
+        start: 0,
+        end: 4000,
+        text: "Hello world. Second line.",
+        translation: "",
+      },
+    ]);
+    await flush();
+    expect(status(ui)).toEqual({ kind: "ready" });
+  });
+
+  test("影片內容分析還沒好也算處理中；換掉 AI 設定重新處理時也是", async () => {
+    const analysis = createDeferred();
+    mockApiSummarizeContext = jest.fn(() => analysis.promise);
+    setupPlayerDom({ withCcButton: true });
+    const { ui, updateSetting } = await startProvider({
+      aiContextSlug: "openai",
+    });
+
+    postTimedText([
+      [0, 2000, "Hello world."],
+      [2000, 2000, `${"word ".repeat(60)}end.`],
+    ]);
+    await flush();
+    expect(mockApiSummarizeContext).toHaveBeenCalledTimes(1);
+    expect(status(ui)).toEqual({ kind: "processing" });
+
+    analysis.resolve("summary");
+    await flush();
+    expect(status(ui)).toEqual({ kind: "ready" });
+
+    const segmented = createDeferred();
+    mockApiSubtitle = jest.fn(() => segmented.promise);
+    updateSetting("segSlug", "openai");
+    await flush();
+    expect(status(ui)).toEqual({ kind: "processing" });
+  });
+
+  // 關掉「字幕載入通知」的人只剩選單看得到原因
+  test.each([true, false])(
+    "字幕已經是目標語言：說出是哪一種語言（載入通知開著：%s）",
+    async (showLoadNotification) => {
+      setupPlayerDom({ withCcButton: true });
+      const { ui } = await startProvider({
+        toLang: "en",
+        showLoadNotification,
+      });
+      const menuUpdates = ui.menuUpdates;
+
+      postTimedText();
+      await flush();
+
+      expect(status(ui)).toEqual({
+        kind: "same_lang",
+        lang: "英文",
+        hasOtherLang: false,
+      });
+      expect(ui.menuUpdates).toBeGreaterThan(menuUpdates);
+    }
+  );
+
+  // 影片本來就講中文、只有中文字幕時，以前也叫人「改選原文」：原文就是現在選的
+  test.each([
+    ["只有同一種語言的幾軌", [{ languageCode: "en-GB" }], false],
+    [
+      "另外一軌是聊天室",
+      [{ languageCode: "ja", name: { simpleText: "Live chat" } }],
+      false,
+    ],
+    ["還有日文字幕", [{ languageCode: "ja" }], true],
+  ])("字幕已經是目標語言，%s", async (_, others, hasOtherLang) => {
+    mockCaptionTracksResult = {
+      captionTracks: [
+        {
+          languageCode: "en",
+          baseUrl: "https://www.youtube.com/api/timedtext?v=abc123&lang=en",
+        },
+        ...others,
+      ],
+    };
+    setupPlayerDom({ withCcButton: true });
+    const { ui } = await startProvider({ toLang: "en" });
+
+    postTimedText();
+    await flush();
+
+    expect(status(ui)).toMatchObject({ kind: "same_lang", hasOtherLang });
+  });
+
+  // 播放器上的通知停 8 秒就收掉、整部影片只說一次：錯過的人以前打開選單，看到的是「字幕已就緒」
+  describe("金鑰、額度這類錯誤，字幕翻譯停了", () => {
+    const reason = [
+      i18n("page_error_hint_auth"),
+      "已停止翻譯這部影片的字幕。問題解決後請重新整理頁面。",
+    ];
+    const startAndFail = async () => {
+      mockApiTranslate = jest.fn(() =>
+        Promise.reject(
+          httpError(401, { error: { message: `Incorrect key ${API_KEY}` } })
+        )
+      );
+      setupPlayerDom({ withCcButton: true });
+      const provider = await startProvider();
+      postTimedText();
+      await flush();
+      return provider;
+    };
+
+    test("選單上也寫著原因，看不到金鑰", async () => {
+      const { ui } = await startAndFail();
+
+      expect(status(ui)).toEqual({ kind: "stopped", lines: reason });
+      expect(ui.menuUpdates).toBeGreaterThan(0);
+    });
+
+    test("沒有提示可以給的時候，寫的是標題", async () => {
+      mockApiTranslate = jest.fn(() =>
+        Promise.reject(
+          Object.assign(new Error('"OpenAI" has no API key'), {
+            name: "MissingApiKeyError",
+            apiName: "OpenAI",
+            canFallback: true,
+          })
+        )
+      );
+      setupPlayerDom({ withCcButton: true });
+      const { ui } = await startProvider();
+
+      postTimedText();
+      await flush();
+
+      expect(status(ui).lines).toEqual([
+        i18n("page_error_missing_key").replace("{name}", "OpenAI"),
+        reason[1],
+      ]);
+    });
+
+    test("只是這一句失敗、還會再翻：不說停了", async () => {
+      mockApiTranslate = jest.fn(() => Promise.reject(httpError(503)));
+      setupPlayerDom({ withCcButton: true });
+      const { ui } = await startProvider();
+
+      postTimedText();
+      await flush();
+
+      expect(errorNotices(ui)).toHaveLength(1);
+      expect(status(ui)).toEqual({ kind: "ready" });
+    });
+
+    test("關掉再打開 CC 會重新試：這次翻得出來，原因就不見了", async () => {
+      const { ui } = await startAndFail();
+      mockApiTranslate = jest.fn(() => Promise.resolve({ trText: "譯文" }));
+
+      setCc(false);
+      await flush();
+      setCc(true);
+      await flush();
+
+      expect(getCaptionLines()).toEqual(["Hello world.", "譯文"]);
+      expect(status(ui)).toEqual({ kind: "ready" });
+    });
+
+    test("關掉再打開 CC 又失敗：通知不再跳，選單上還是寫著原因", async () => {
+      const { ui } = await startAndFail();
+
+      setCc(false);
+      await flush();
+      setCc(true);
+      await flush();
+
+      expect(errorNotices(ui)).toHaveLength(1);
+      expect(status(ui)).toEqual({ kind: "stopped", lines: reason });
+    });
+
+    test("換影片就不說了", async () => {
+      const { ui } = await startAndFail();
+
+      navigateTo("/watch?v=xyz789");
+
+      expect(status(ui)).toEqual({ kind: "waiting" });
+    });
+  });
+
+  test.each([
+    ["not json", "subtitle_load_failed_no_data", true],
+    ["not json", "subtitle_load_failed_no_data", false],
+    ['{"events":[]}', "subtitle_load_failed_empty", true],
+    ['{"events":[]}', "subtitle_load_failed_empty", false],
+  ])(
+    "載入失敗：記下原因（回應是 %s、原因是 %s、載入通知開著：%s）",
+    async (response, reasonKey, showLoadNotification) => {
+      setupPlayerDom({ withCcButton: true });
+      const { ui } = await startProvider({ showLoadNotification });
+      const menuUpdates = ui.menuUpdates;
+
+      postResponse(response);
+      await flush();
+
+      expect(status(ui)).toEqual({ kind: "failed", reasonKey });
+      expect(ui.menuUpdates).toBeGreaterThan(menuUpdates);
+    }
+  );
+
+  test("讀字幕軌清單時出錯也說載入失敗", async () => {
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+    mockCaptionTracksError = new Error("network down");
+    setupPlayerDom({ withCcButton: true });
+    const { ui } = await startProvider();
+
+    postTimedText();
+    await flush();
+
+    expect(status(ui)).toEqual({ kind: "failed" });
+  });
+
+  test("字幕處理好了、接上播放器時出錯，一樣說載入失敗", async () => {
+    setupPlayerDom({ withCcButton: true });
+    const { ui } = await startProvider();
+    ui.hideYtCaption = () => {
+      throw new Error("player changed");
+    };
+
+    postTimedText();
+    await flush();
+
+    expect(status(ui)).toEqual({ kind: "failed" });
+  });
+
+  test("之後收到能用的字幕，舊的原因就不見了", async () => {
+    setupPlayerDom({ withCcButton: true });
+    const { ui } = await startProvider();
+    postResponse('{"events":[]}');
+    await flush();
+    expect(status(ui).kind).toBe("failed");
+
+    postTimedText();
+    await flush();
+
+    expect(status(ui)).toEqual({ kind: "ready" });
+  });
+
+  test("換影片時清掉上一部的原因，上一部晚回來的結果也不會寫到新影片上", async () => {
+    setupPlayerDom({ withCcButton: true });
+    const { ui } = await startProvider({ toLang: "en" });
+    postTimedText();
+    await flush();
+    expect(status(ui).kind).toBe("same_lang");
+
+    navigateTo("/watch?v=xyz789");
+    expect(status(ui)).toEqual({ kind: "waiting" });
+
+    // 第二部的字幕還在處理時又換到第三部
+    const tracks = createDeferred();
+    mockCaptionTracksResult = tracks.promise;
+    postTimedText(LINES, "xyz789");
+    await flush();
+    expect(status(ui)).toEqual({ kind: "processing" });
+    navigateTo("/watch?v=third");
+    tracks.reject(new Error("late"));
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+    await flush();
+
+    expect(status(ui)).toEqual({ kind: "waiting" });
+  });
+});
+
 // 廣告播完時 Cocogo 會再把 YouTube 自己的字幕藏起來，免得和雙語字幕疊在一起
 describe("YouTube's own captions after an ad", () => {
   async function startWithAds(setting) {
@@ -565,9 +996,7 @@ describe("moving on while the mouse rests on the captions", () => {
     });
     postTimedText();
     await flush();
-    document
-      .querySelector(".kiss-caption-window")
-      .dispatchEvent(new Event("pointerenter"));
+    moveMouseOnto(document.querySelector(".kiss-caption-window"));
     expect(video.paused).toBe(true);
     return video;
   }
@@ -1980,6 +2409,127 @@ describe("remembered caption position", () => {
     await flush();
     expect(getCaptionBottom()).toBe(100);
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  // 播放器選單的「字幕大小」：和位置存在同一筆
+  describe("字幕大小", () => {
+    const getZoom = () =>
+      document.querySelector(".kiss-caption-window").style.zoom || "";
+
+    async function startWithCaptions() {
+      setupSizedPlayer();
+      const { ui } = await startProvider();
+      await flush();
+      postTimedText();
+      await flush();
+      return ui;
+    }
+
+    test("沒調過：選單是 100%，字幕照舊", async () => {
+      const ui = await startWithCaptions();
+
+      expect(ui.getMenuProps().captionZoom).toBe(1);
+      expect(getZoom()).toBe("");
+      expect(mockSavedSubtitlePos).toEqual([]);
+    });
+
+    test("上次選的大小和位置一起讀回來", async () => {
+      const read = jest.fn(() =>
+        Promise.resolve({ bottomRatio: 0.25, zoom: 1.5 })
+      );
+      mockReadSubtitlePos = read;
+
+      const ui = await startWithCaptions();
+
+      expect(getZoom()).toBe("1.5");
+      expect(getCaptionBottom()).toBe(100);
+      expect(ui.getMenuProps().captionZoom).toBe(1.5);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(mockSavedSubtitlePos).toEqual([]);
+    });
+
+    test("只調過大小、沒拖過位置：位置維持預設", async () => {
+      mockReadSubtitlePos = () => Promise.resolve({ zoom: 1.3 });
+
+      await startWithCaptions();
+
+      expect(getZoom()).toBe("1.3");
+      expect(getCaptionBottom()).toBe(20);
+    });
+
+    test.each([
+      ["不在固定的幾格裡", { zoom: 3 }],
+      ["不是數字", { zoom: "1.5" }],
+      ["整筆不是物件", "1.5"],
+    ])("存的值不認得（%s）：當成沒調過", async (_, saved) => {
+      mockReadSubtitlePos = () => Promise.resolve(saved);
+
+      const ui = await startWithCaptions();
+
+      expect(getZoom()).toBe("");
+      expect(ui.getMenuProps().captionZoom).toBe(1);
+    });
+
+    test("在選單改大小：字幕馬上變、馬上存起來，只存大小不動位置，下一部影片也一樣大", async () => {
+      const ui = await startWithCaptions();
+      const menuUpdates = ui.menuUpdates;
+
+      ui.getMenuProps().onCaptionZoomChange(1.15);
+
+      expect(getZoom()).toBe("1.15");
+      expect(ui.getMenuProps().captionZoom).toBe(1.15);
+      expect(ui.menuUpdates).toBeGreaterThan(menuUpdates);
+      expect(mockSavedSubtitlePos).toEqual([{ zoom: 1.15, savedAtOnce: true }]);
+
+      window.dispatchEvent(new Event("yt-navigate-finish"));
+      postTimedText();
+      await flush();
+      expect(getZoom()).toBe("1.15");
+    });
+
+    test("還沒有字幕時也能先調，字幕出來就是那個大小", async () => {
+      setupSizedPlayer();
+      const { ui } = await startProvider();
+      await flush();
+
+      ui.getMenuProps().onCaptionZoomChange(1.75);
+      postTimedText();
+      await flush();
+
+      expect(getZoom()).toBe("1.75");
+    });
+
+    test("晚一步才讀到的大小：沒動過就套用，剛調過就不蓋掉", async () => {
+      let pending = createDeferred();
+      mockReadSubtitlePos = () => pending.promise;
+      const ui = await startWithCaptions();
+      pending.resolve({ zoom: 2 });
+      await flush();
+      expect(getZoom()).toBe("2");
+      expect(ui.getMenuProps().captionZoom).toBe(2);
+
+      pending = createDeferred();
+      const next = await startWithCaptions();
+      next.getMenuProps().onCaptionZoomChange(1.3);
+      pending.resolve({ bottomRatio: 0.25, zoom: 2 });
+      await flush();
+      expect(getZoom()).toBe("1.3");
+      // 位置沒有動過，照樣套用
+      expect(getCaptionBottom()).toBe(100);
+    });
+
+    test("拖過位置之後才讀到：位置不蓋掉，大小照樣套用", async () => {
+      const pending = createDeferred();
+      mockReadSubtitlePos = () => pending.promise;
+      await startWithCaptions();
+      dragCaptionTo(200);
+
+      pending.resolve({ bottomRatio: 0.25, zoom: 1.5 });
+      await flush();
+
+      expect(getCaptionBottom()).toBe(200);
+      expect(getZoom()).toBe("1.5");
+    });
   });
 
   test("turning YouTube's CC button off and on keeps the dragged position", async () => {

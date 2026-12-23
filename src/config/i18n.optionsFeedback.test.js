@@ -41,6 +41,9 @@ const NEW_KEYS = [
   "api_option_disabled",
   "api_option_missing_helper",
   "api_option_disabled_helper",
+  "settings_reload_hint",
+  "settings_reload_hint_youtube",
+  "settings_reload_hint_save",
 ];
 
 // 程式會代入的參數：少了任何一個，畫面上就會漏掉服務名稱、網址或數字
@@ -81,6 +84,37 @@ describe("設定頁新增的介面文字", () => {
     const expected = (PLACEHOLDERS[key] || []).slice().sort();
     UI_LANG_CODES.forEach((lang) => {
       expect([lang, placeholdersOf(I18N[key][lang])]).toEqual([lang, expected]);
+    });
+  });
+});
+
+describe("改好設定之後，已經開著的網頁要重新整理", () => {
+  // 規則與大部分設定不會即時套用到開著的網頁（libs/liveSetting.js）：不說的話，回到原本的網頁
+  // 看什麼都沒變，會以為沒存到
+  const RELOAD = {
+    zh: /刷新/,
+    en: /reload/i,
+    zh_TW: /重新整理/,
+    ja: /再読み込み/,
+    ko: /새로고침/,
+  };
+
+  test.each([
+    "rule_saved",
+    "global_rule_saved",
+    "rule_added",
+    "settings_reload_hint",
+    "settings_reload_hint_youtube",
+    "settings_reload_hint_save",
+  ])("%s 五種語言都提到要重新整理", (key) => {
+    UI_LANG_CODES.forEach((lang) => {
+      expect([lang, RELOAD[lang].test(I18N[key][lang])]).toEqual([lang, true]);
+    });
+  });
+
+  test("字幕頁講的是 YouTube 頁面", () => {
+    UI_LANG_CODES.forEach((lang) => {
+      expect(I18N.settings_reload_hint_youtube[lang]).toContain("YouTube");
     });
   });
 });

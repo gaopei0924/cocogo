@@ -24,6 +24,7 @@ jest.mock("./xmlDocument", () => ({
 
 const { apiTranslate } = require("../apis");
 const { createHostRelayout } = require("./hostRelayout");
+const { fakeHostRelayout } = require("./hostRelayout.testUtils");
 const { kissLog } = require("./log");
 const { Translator } = require("./translator");
 const { setElementHtml } = require("./xmlDocument");
@@ -171,10 +172,7 @@ describe("Translator in XHTML book chapters", () => {
       documentImpl._parsingMode = "xml";
       documentImpl.contentType = "application/xhtml+xml";
       // 閱讀器的章節 iframe：段落在不在目前這一頁照 #viewNodes 判斷
-      createHostRelayout.mockImplementation(() => ({
-        schedule: jest.fn(),
-        stop: jest.fn(),
-      }));
+      createHostRelayout.mockImplementation(() => fakeHostRelayout());
     });
 
     afterEach(() => {

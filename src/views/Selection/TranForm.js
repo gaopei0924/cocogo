@@ -33,6 +33,7 @@ import DictCont from "./DictCont";
 import AiDictCont from "./AiDictCont";
 import SugCont from "./SugCont";
 import CopyBtn from "./CopyBtn";
+import FavBtn from "./FavBtn";
 import Zdic from "./Zdic";
 import { isValidWord, isSingleChineseChar } from "../../libs/utils";
 import { publishAddWord } from "../../libs/addWordChannel";
@@ -41,6 +42,7 @@ import { tryDetectLang } from "../../libs/detect";
 import { ignoreSelectAutofill, isTrustedEvent } from "../../libs/trustedEvent";
 import { localizeLangOptions, renderShortLang } from "../../libs/langOptions";
 import { isMacPlatform } from "../../libs/shortcutLabel";
+import { SHADOW_SELECT_PROPS } from "../../libs/shadowMenu";
 
 // 原文欄位的送出快速鍵：Enter 單獨按是換行，Ctrl／⌘ + Enter 翻譯。
 // 🔒 欄位裡的字只有使用者按這個快速鍵或點 ✓ 才送去翻譯，點框外（失焦）不送出：
@@ -65,6 +67,8 @@ export default function TranForm({
   toLang2: initToLang2,
   transApis,
   simpleStyle = false,
+  // 框太矮才自動用的精簡模式（見 TranBox.js 的 autoCompact），不是使用者選的
+  autoCompact = false,
   langDetector: initLangDetector = "-",
   enDict: initEnDict = "-",
   enSug: initEnSug = "-",
@@ -102,6 +106,8 @@ export default function TranForm({
   const [chosenDictTab, setChosenDictTab] = useState(null);
   // 打開過 AI 字典分頁的那一次查詢（見下面 AI 字典的渲染）
   const [aiDictShownKey, setAiDictShownKey] = useState(null);
+  // 預設字典查到的原形 { text, realWord }（見下面 favWord）
+  const [dictFound, setDictFound] = useState(null);
   // 异步自动检测到的源文本语言代码 (例如 "en", "zh")
   const [deLang, setDeLang] = useState("");
   const [deLoading, setDeLoading] = useState(false);
@@ -124,8 +130,10 @@ export default function TranForm({
     input.setSelectionRange(len, len);
   }, []);
 
-  // 精簡模式平常不顯示原文欄位；有還沒送出的草稿時例外，不然框打開是空的，使用者不知道要按什麼
-  const showsField = !simpleStyle || Boolean(draft);
+  // 精簡模式平常不顯示原文欄位；有還沒送出的草稿時例外，不然框打開是空的，使用者不知道要按什麼。
+  // 框太矮才自動精簡、又是從鍵盤打開的：留著欄位，焦點才有地方去（使用者自己選的精簡模式照舊）
+  const showsField =
+    !simpleStyle || Boolean(draft) || (autoCompact && focusOnMountRef.current);
   // 欄位收起來時收不到失焦事件（React 自己拿掉的元素不觸發），編輯狀態要在這裡收：
   // 不然之後切回一般模式，欄位沒有焦點、也沒有要送的字，右邊卻是 ✓ 而不是複製
   useEffect(() => {
@@ -234,8 +242,13 @@ export default function TranForm({
   const fromLangOptions = localizeLangOptions(OPT_LANGS_FROM, i18n);
 
   const isWord = useMemo(() => isValidWord(text), [text]);
+  // AI 字典分頁的收藏按鈕收哪個字：和預設字典收的一樣，查到原形就用原形（habits → habit），
+  // 還沒查過就用選的字，不為了收藏多查一次。連同是查哪個字記下來，換字後不會拿上一個字的來用
+  const favWord = dictFound?.text === text ? dictFound.realWord : text;
   const xs = useMemo(() => (isPlaygound ? 6 : 4), [isPlaygound]);
   const md = useMemo(() => (isPlaygound ? 3 : 4), [isPlaygound]);
+  // 設定頁的試用區是一般網頁，選單照 MUI 的預設；翻譯框畫在網頁的 shadow root 裡
+  const selectProps = isPlaygound ? undefined : SHADOW_SELECT_PROPS;
 
   const activeApiSlugs = useMemo(() => {
     const validSlugs = new Set(optApis.map((api) => api.key));
@@ -306,8 +319,8 @@ export default function TranForm({
   // 網頁上的翻譯框可以放大譯文與字典（設定的「翻譯框文字大小」）。MUI 的字級用 rem，
   // 外層改 font-size 不會跟著變，所以譯文、字典、聯想詞各區塊用 CSS zoom 整塊縮放；
   // 上方的選單與原文欄位不動。標準大小不加任何樣式，版面與以前完全一樣。
-  // 字典的分頁列反向縮回原大小：MUI Tabs 用 getBoundingClientRect 算底線位置，
-  // 在 zoom 裡量到的是放大後的值、再設回去又被放大一次，底線會歪掉
+  // 字典的分頁列（連同旁邊的收藏按鈕）反向縮回原大小：MUI Tabs 用 getBoundingClientRect
+  // 算底線位置，在 zoom 裡量到的是放大後的值、再設回去又被放大一次，底線會歪掉
   const readingZoom = getTranboxTextZoom(textSize);
   const zoomed = readingZoom !== 1;
 
@@ -319,7 +332,7 @@ export default function TranForm({
         zoomed
           ? {
               "& > :not([data-tranform-head])": { zoom: readingZoom },
-              "& .MuiTabs-root": { zoom: 1 / readingZoom },
+              "& [data-dict-tabs]": { zoom: 1 / readingZoom },
             }
           : undefined
       }
@@ -340,7 +353,7 @@ export default function TranForm({
                     select
                     SelectProps={{
                       multiple: true,
-                      MenuProps: { disablePortal: !isPlaygound },
+                      ...selectProps,
                     }}
                     fullWidth
                     size="small"
@@ -364,7 +377,7 @@ export default function TranForm({
                   <TextField
                     select
                     SelectProps={{
-                      MenuProps: { disablePortal: !isPlaygound },
+                      ...selectProps,
                       renderValue: renderShortLang(fromLangOptions),
                     }}
                     fullWidth
@@ -388,7 +401,7 @@ export default function TranForm({
                   <TextField
                     select
                     SelectProps={{
-                      MenuProps: { disablePortal: !isPlaygound },
+                      ...selectProps,
                       renderValue: renderShortLang(OPT_LANGS_TO),
                     }}
                     fullWidth
@@ -415,9 +428,7 @@ export default function TranForm({
                     <Grid item xs={xs} md={md}>
                       <TextField
                         select
-                        SelectProps={{
-                          MenuProps: { disablePortal: !isPlaygound },
-                        }}
+                        SelectProps={selectProps}
                         fullWidth
                         size="small"
                         name="toLang2"
@@ -438,9 +449,7 @@ export default function TranForm({
                     <Grid item xs={xs} md={md}>
                       <TextField
                         select
-                        SelectProps={{
-                          MenuProps: { disablePortal: !isPlaygound },
-                        }}
+                        SelectProps={selectProps}
                         fullWidth
                         size="small"
                         name="enDict"
@@ -462,9 +471,7 @@ export default function TranForm({
                     <Grid item xs={xs} md={md}>
                       <TextField
                         select
-                        SelectProps={{
-                          MenuProps: { disablePortal: !isPlaygound },
-                        }}
+                        SelectProps={selectProps}
                         fullWidth
                         size="small"
                         name="enSug"
@@ -486,9 +493,7 @@ export default function TranForm({
                     <Grid item xs={xs} md={md}>
                       <TextField
                         select
-                        SelectProps={{
-                          MenuProps: { disablePortal: !isPlaygound },
-                        }}
+                        SelectProps={selectProps}
                         fullWidth
                         size="small"
                         name="langDetector"
@@ -631,6 +636,8 @@ export default function TranForm({
           fromLang={fromLang}
           toLang={realToLang}
           simpleStyle={simpleStyle}
+          // 使用者沒有選精簡模式，只是框太矮：譯文的「複製」不能跟著不見
+          showCopy={autoCompact}
           apiSlug={slug}
           transApis={transApis}
         />
@@ -641,32 +648,48 @@ export default function TranForm({
         <Box>
           {aiDictAvailable ? (
             <>
-              <Tabs
-                value={dictTab}
-                onChange={(_, value) => {
-                  setChosenDictTab(value);
-                }}
-                variant="scrollable"
-                allowScrollButtonsMobile
-                sx={{ minHeight: 36, mb: 1 }}
+              <Stack
+                direction="row"
+                alignItems="center"
+                data-dict-tabs=""
+                sx={{ mb: 1 }}
               >
-                {defaultDictAvailable && (
+                <Tabs
+                  value={dictTab}
+                  onChange={(_, value) => {
+                    setChosenDictTab(value);
+                  }}
+                  variant="scrollable"
+                  allowScrollButtonsMobile
+                  sx={{ flex: 1, minWidth: 0, minHeight: 36 }}
+                >
+                  {defaultDictAvailable && (
+                    <Tab
+                      value="default"
+                      label={i18n("default_dict", "默认词典")}
+                      sx={{ minHeight: 36, py: 0.5 }}
+                    />
+                  )}
                   <Tab
-                    value="default"
-                    label={i18n("default_dict", "默认词典")}
+                    value="ai"
+                    label={i18n("ai_dict", "AI词典")}
                     sx={{ minHeight: 36, py: 0.5 }}
                   />
+                </Tabs>
+                {/* 預設字典的內容裡自己有收藏按鈕，AI 字典沒有，才在這裡補一顆。
+                    放在分頁列而不是 AI 字典裡：還在寫、查詢失敗時也按得到 */}
+                {aiDictTabShown && (isWord || isSingleChineseChar(text)) && (
+                  <FavBtn word={favWord} alias={text} title={i18n("collect")} />
                 )}
-                <Tab
-                  value="ai"
-                  label={i18n("ai_dict", "AI词典")}
-                  sx={{ minHeight: 36, py: 0.5 }}
-                />
-              </Tabs>
+              </Stack>
               {defaultDictAvailable && dictTab === "default" && (
                 <>
                   {isWord && OPT_DICT_MAP.has(enDict) && (
-                    <DictCont text={text} enDict={enDict} />
+                    <DictCont
+                      text={text}
+                      enDict={enDict}
+                      onRealWord={setDictFound}
+                    />
                   )}
                   {isSingleChineseChar(text) && <Zdic text={text} />}
                 </>
@@ -701,7 +724,11 @@ export default function TranForm({
       {showLookupPausedNotice && (
         <Box
           role="note"
-          sx={{ fontSize: "0.8125rem", color: "text.secondary" }}
+          sx={{
+            // 用主題換算：直接寫 rem 會跟著網頁的根字級走，在 Kobo 的書上變成大字
+            fontSize: (theme) => theme.typography.pxToRem(13),
+            color: "text.secondary",
+          }}
         >
           {i18n("third_party_lookup_paused")}
         </Box>

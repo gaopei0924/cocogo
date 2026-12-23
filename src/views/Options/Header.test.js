@@ -8,6 +8,11 @@ jest.mock("../../hooks/I18n", () => ({
   useI18n: () => (key) => key,
 }));
 
+// 搜尋框要讀設定；真的 hooks/Setting 會載入只能在擴充功能裡跑的程式
+jest.mock("../../hooks/Setting", () => ({
+  useSetting: () => ({ setting: {} }),
+}));
+
 jest.mock(
   "./DarkModeButton",
   () =>
@@ -27,6 +32,21 @@ describe("Options Header", () => {
     expect(menu.getAttribute("aria-label")).toBe("options_open_navigation");
     act(() => menu.click());
     expect(onDrawerToggle).toHaveBeenCalledTimes(1);
+
+    act(() => root.unmount());
+  });
+
+  test("標題和按鈕中間有搜尋設定", () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(<Header onDrawerToggle={jest.fn()} />));
+
+    const title = container.querySelector("a");
+    const search = container.querySelector('[role="search"] input');
+    expect(search.getAttribute("aria-label")).toBe("settings_search");
+    expect(
+      title.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
 
     act(() => root.unmount());
   });

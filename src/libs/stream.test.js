@@ -18,6 +18,11 @@ import {
   parseStreamingSegments,
 } from "./stream";
 import { OPT_TRANS_EPHONEAI } from "../config";
+import {
+  extractProviderMessage,
+  isQuotaExhausted,
+  parseHttpError,
+} from "./httpError";
 
 describe("createRealtimeStreamParser", () => {
   test("streams partial text from wrapped JSON objects without duplicates", () => {
@@ -243,6 +248,32 @@ describe("createStreamError", () => {
     expect(error.status).toBe(503);
     expect(JSON.parse(error.message).response.error.status).toBe("UNAVAILABLE");
   });
+
+  // OpenAI 相容服務把「額度用完」夾帶在 HTTP 200 裡：當成 429，後面才不會再送一次、會請讀者去儲值
+  test.each([
+    ["code", "insufficient_quota"],
+    ["type", "insufficient_quota"],
+    ["code", "billing_not_active"],
+    ["code", "billing_hard_limit_reached"],
+  ])(
+    "額度用完或還沒付款（error.%s 是 %s）沒附狀態碼時當成 429",
+    (field, value) => {
+      const error = createStreamError({
+        error: {
+          message: "You exceeded your current quota.",
+          [field]: value,
+        },
+      });
+
+      const detail = parseHttpError(error);
+      expect(error.status).toBe(429);
+      expect(isQuotaExhausted(detail)).toBe(true);
+      expect(extractProviderMessage(detail.response)).toBe(
+        "You exceeded your current quota."
+      );
+      expect(error.isAIStreamTerminal).toBe(true);
+    }
+  );
 
   test("業務代碼不當成 HTTP 狀態碼", () => {
     const error = createStreamError({

@@ -1,5 +1,5 @@
 /**
- * 翻譯框的位置與大小在視窗大小一變就寫一次（debouncePutTranBox），沒有人等結果。
+ * 使用者拖動翻譯框時會寫下位置與大小（debouncePutTranBox），沒有人等結果。
  * 擴充功能更新後舊分頁裡 storage 已經是 undefined，以前每寫一次就多一筆沒人處理的錯誤
  * （擴充功能「錯誤」頁的「Cannot read properties of undefined (reading 'local')」）；
  * 現在安靜略過，並通知管理器提示重新整理。

@@ -31,6 +31,7 @@ jest.mock("./syncPolyfill", () => ({ trySyncRulesPolyfill: jest.fn() }));
 const { apiTranslate } = require("../apis");
 const { kissLog } = require("./log");
 const { createHostRelayout } = require("./hostRelayout");
+const { fakeHostRelayout } = require("./hostRelayout.testUtils");
 const { getRulesWithDefault, getDisabledSubRules } = require("./storage");
 const { loadOrFetchSubRules } = require("./subRules");
 const { matchRule } = require("./rules");
@@ -367,10 +368,7 @@ describe("ignored inline elements that show nothing", () => {
         };
         documentImpl._parsingMode = "xml";
         documentImpl.contentType = "application/xhtml+xml";
-        createHostRelayout.mockImplementation(() => ({
-          schedule: jest.fn(),
-          stop: jest.fn(),
-        }));
+        createHostRelayout.mockImplementation(() => fakeHostRelayout());
       });
 
       afterEach(() => {
