@@ -24,6 +24,11 @@ Cocogo は Gabe 氏の [KISS Translator](https://github.com/fishjar/kiss-transla
 
 詳しくは[プライバシーポリシー](https://gaopei0924.github.io/cocogo-rules/privacy.html)をご覧ください。
 
+## インストール
+
+- [Chrome ウェブストアからインストール](https://chromewebstore.google.com/detail/cocogo/oeafhcjagkjibcijbhppcjagfpcehddd)（自動で更新されます）
+- 自分でビルドする場合は、次の手順で `build/chrome` を作り、`chrome://extensions` で「デベロッパー モード」をオンにして、「パッケージ化されていない拡張機能を読み込む」からそのフォルダを選んでください。
+
 ## ビルド
 
 ```sh

@@ -34,7 +34,7 @@ Cocogo 以 [KISS Translator](https://github.com/fishjar/kiss-translator)（原�
 
 ## 安裝
 
-- Chrome 線上應用程式商店：上架後補上連結。
+- [從 Chrome 線上應用程式商店安裝](https://chromewebstore.google.com/detail/cocogo/oeafhcjagkjibcijbhppcjagfpcehddd)，之後會自動更新。
 - 自己建置：見下一節。
 
 ## 從原始碼建置

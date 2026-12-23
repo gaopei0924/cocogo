@@ -34,7 +34,7 @@ See the full [privacy policy](https://gaopei0924.github.io/cocogo-rules/privacy.
 
 ## Install
 
-- Chrome Web Store: link coming once the listing is published.
+- [Install from the Chrome Web Store](https://chromewebstore.google.com/detail/cocogo/oeafhcjagkjibcijbhppcjagfpcehddd). It updates automatically.
 - Build it yourself: see the next section.
 
 ## Build from source

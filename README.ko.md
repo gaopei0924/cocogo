@@ -24,6 +24,11 @@ Cocogo는 Gabe의 [KISS Translator](https://github.com/fishjar/kiss-translator)�
 
 자세한 내용은 [개인정보처리방침](https://gaopei0924.github.io/cocogo-rules/privacy.html)을 참고하세요.
 
+## 설치
+
+- [Chrome 웹 스토어에서 설치](https://chromewebstore.google.com/detail/cocogo/oeafhcjagkjibcijbhppcjagfpcehddd)(자동으로 업데이트됩니다)
+- 직접 빌드하려면 아래 절차대로 `build/chrome` 폴더를 만든 다음, `chrome://extensions`에서 ‘개발자 모드’를 켜고 ‘압축해제된 확장 프로그램 로드’를 눌러 그 폴더를 선택하세요.
+
 ## 빌드
 
 ```sh

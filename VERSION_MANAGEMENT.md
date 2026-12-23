@@ -1,6 +1,11 @@
 # 版本號管理與發布指南
 
-這份說明寫的是 Cocogo 目前實際的做法。Cocogo 是自用的分支版本，平常只建 Chrome 版、以「載入未封裝項目」的方式安裝，不經過商店，也不會自動更新。
+這份說明寫的是 Cocogo 目前實際的做法。Cocogo 是 KISS Translator 的分支版本，只發佈 Chrome 版，有兩種裝法：
+
+- 從 [Chrome 線上應用程式商店](https://chromewebstore.google.com/detail/cocogo/oeafhcjagkjibcijbhppcjagfpcehddd) 安裝（2.1.0 起）：新版通過審查後，Chrome 會自動更新。
+- 自己建置，或拿到更新包之後，以「載入未封裝項目」的方式安裝：不會自動更新。自己建置的照下面的步驟換版；拿到更新包的照 ZIP 旁邊的「如何更新」說明做，新資料夾要放回原來的位置、名稱也要一樣：不然 Chrome 會當成另一個擴充功能，設定和 API 金鑰不會跟過去。
+
+兩種不要同時開著：會重複翻譯，YouTube 也會出現兩層字幕。
 
 ## 版本號放在哪裡
 
@@ -47,9 +52,10 @@ pnpm sync-version
 
 ## Git 分支與 tag
 
-- 遠端 `origin` 只有 `dev` 分支，沒有 `master`。修改先在自己的分支完成，再合併回 `dev`。
+- 遠端 `origin` 的開發分支是 `dev`，沒有 `master`。修改先在自己的分支完成，再合併回 `dev`。
+- 送到商店的每一版都打標籤 `cocogo-v<版本號>`（例如 `cocogo-v2.3.1`），讓人找得到那一版的原始碼（GPL-3.0）。上游原專案用的是 `v*`。
 - **打 tag 目前不會觸發任何事。** 自動發布的 `release.yml` 暫置在 `.github/workflows-pending/`，因為推送用的 token 沒有 `workflow` 權限。要啟用時照 [`.github/workflows-pending/README.md`](.github/workflows-pending/README.md) 把它移回 `.github/workflows/`。
-- 啟用之後，推送 `v*` tag 會：建置並打包 → 上傳產物 → 把 `build/web` 部署到 GitHub Pages → 用 `CHANGELOG.md` 第一個 `## ` 段落建立 GitHub Release。
+- 啟用之後，推送 `v*` tag（`cocogo-v*` 不算）會：建置並打包 → 上傳產物 → 把 `build/web` 部署到 GitHub Pages → 用 `CHANGELOG.md` 第一個 `## ` 段落建立 GitHub Release。
 
 ## CHANGELOG
 
@@ -60,13 +66,20 @@ pnpm sync-version
 
 設定頁開啟時會讀取 `.env` 的 `REACT_APP_VERSION_URL`（目前是 cocogo-rules 的 `version.txt`），內容必須是單純的版本號，例如 `2.0.29`。
 
-- 只有未封裝載入的 Cocogo（開發人員模式，`chrome.management.getSelf()` 的 `installType` 是 `development`）會檢查。從商店或管理政策安裝的會由 Chrome 自動更新，不讀版本檔、不提示（2.2.2 起；送審的商店版 2.1.0 還沒有這個判斷，版本檔比 2.1.0 新時它也會提示）。
+- 只有未封裝載入的 Cocogo（開發人員模式，`chrome.management.getSelf()` 的 `installType` 是 `development`）會檢查。從商店或管理政策安裝的會由 Chrome 自動更新，不讀版本檔、不提示（2.2.2 起；商店最早的 2.1.0 沒有這個判斷，Chrome 還沒把它更新到新版之前，打開設定頁也可能看到提示）。
 - 只有遠端版本號**比目前版本新**時才顯示提示；相同、比較舊、讀取失敗（例如 404）或內容不是版本號時都不顯示。
 - 想讓已安裝的舊版看到提示：給其他電腦的更新包做好之後，把 cocogo-rules 的 `version.txt` 改成那個版本號。版本檔不要比更新包新，不然提示了卻拿不到新版。cocogo-rules 推上去就是正式上線，推送前要先確認。
 - `REACT_APP_VERSION_URL` 留空就完全不檢查。
 - 提示裡的「下載更新」連結指向 `REACT_APP_RELEASES_URL`，留空時只顯示文字、不放連結。目前是留空的：cocogo-rules 的 Releases 頁沒有任何版本，`release.yml` 啟用後也是發布到主 repo，不會發布到那裡。有實際下載頁時再填入。
 
-## 發布檢查清單（自用）
+## 發布檢查清單（商店版）
+
+1. 測試通過（`CI=true pnpm test --watchAll=false`；`e2e/` 的要先 `pnpm build:chrome` 再跑）、改好版本號與 `CHANGELOG.md` 之後提交
+2. 沒有未提交的修改時重新建置：`pnpm build:chrome`，再 `pnpm zip`，得到 `build/chrome.zip`。`build/chrome/manifest.json` 的 `version_name` 括號裡不能有 `dirty`
+3. 推送 `dev` 與標籤 `cocogo-v<版本號>`（商店上的每一版都要找得到對應的原始碼）；隱私權政策有改時，一起推送 cocogo-rules 的 `privacy.html`（推上去就是正式上線，推送前要先確認）
+4. 到商店後台上傳 `build/chrome.zip`、提交審查；通過之後 Chrome 會自動更新
+
+## 發布檢查清單（自己建置與更新包）
 
 1. 在 `dev`（或你的分支）上確認測試通過：`CI=true pnpm test --watchAll=false`
 2. 改版本號：`pnpm version:patch`（或其他 `version:*`）
