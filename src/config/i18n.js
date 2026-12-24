@@ -1486,6 +1486,14 @@ export const I18N = {
     ja: `{0} 件のルールをインポートしました。グローバルルールが含まれていたため、これまでのグローバルルールは置き換えられました。`,
     ko: `규칙 {0}개를 가져왔습니다. 전역 규칙이 포함되어 있어 기존 전역 규칙이 바뀌었습니다.`,
   },
+  // 接在上面幾則後面：匯入的規則和訂閱的規則一樣，樣式裡會載入檔案的寫法不留
+  import_rules_styles_cleaned: {
+    zh: `已移除规则样式中会加载外部资源的写法（例如背景图片）；如确需使用，请在该规则中手动重新填写。`,
+    en: `Parts of the rule styles that load external resources, such as background images, were removed. If you need them, re-enter them manually in the rule.`,
+    zh_TW: `已移除規則樣式中會載入外部資源的寫法（例如背景圖片）；若確定需要，請到該規則手動重新填寫。`,
+    ja: `ルールのスタイルから、背景画像など外部リソースを読み込む記述を削除しました。必要な場合はルールに手動で再入力してください。`,
+    ko: `규칙 스타일에서 배경 이미지처럼 외부 리소스를 불러오는 부분을 제거했습니다. 필요하면 해당 규칙에 직접 다시 입력하세요.`,
+  },
   import_rules_none: {
     zh: `没有导入任何规则：文件里找不到可用的规则，请确认是从「规则设置」导出的 JSON 文件。`,
     en: `Nothing was imported: no usable rules were found in the file. Make sure it is a JSON file exported from Rule Settings.`,
@@ -1653,7 +1661,7 @@ export const I18N = {
   clear_cache_restart: {
     zh: `重启浏览器时清除缓存`,
     en: `Clear cache when restarting browser`,
-    zh_TW: `關閉瀏覽器時清除`,
+    zh_TW: `下次開啟瀏覽器時清除`,
     ja: `ブラウザ再起動時にキャッシュをクリア`,
     ko: `브라우저 재시작 시 캐시 지우기`,
   },
@@ -3033,6 +3041,22 @@ export const I18N = {
     zh_TW: `模型清單網址`,
     ja: `モデル一覧URL`,
     ko: `모델 목록 URL`,
+  },
+  // 「API 網址」不是預設的那個主機、「模型清單網址」還留著預設值時，欄位下面的說明；{url} 是實際讀的網址。
+  // 只說網址不一樣，不說「別家」：同一家的代理或中轉網址也會走到這裡
+  model_list_url_other_api: {
+    zh: `「API 地址」不是默认地址，模型列表会改从 {url} 读取，密钥不会发送到上面这个默认地址。`,
+    en: `Your API URL is not the default one, so the model list is loaded from {url}. Your key is not sent to the default address above.`,
+    zh_TW: `「API 網址」不是預設的網址，模型清單會改從 {url} 讀取，金鑰不會送到上面這個預設網址。`,
+    ja: `「API の URL」が既定の URL ではないため、モデル一覧は {url} から読み込みます。上の既定の URL に API キーは送信しません。`,
+    ko: `API URL이 기본 주소가 아니므로 모델 목록은 {url}에서 불러옵니다. 위의 기본 주소로는 API 키를 보내지 않습니다.`,
+  },
+  model_list_url_unknown: {
+    zh: `「API 地址」不是默认地址，所以上面的默认地址不会用到，密钥也不会发送过去。想从列表选择模型，请改填这个服务的模型列表 URL；也可以直接输入模型名称。`,
+    en: `Your API URL is not the default one, so the default address above is not used and your key is not sent to it. To pick a model from a list, enter this service's Model List URL here, or just type the model name.`,
+    zh_TW: `「API 網址」不是預設的網址，所以上面的預設網址不會用到，金鑰也不會送過去。想從清單選模型，請改填這個服務的模型清單網址；也可以直接輸入模型名稱。`,
+    ja: `「API の URL」が既定の URL ではないため、上の既定の URL は使わず、API キーも送信しません。一覧からモデルを選ぶには、このサービスのモデル一覧 URL を入力してください。モデル名を直接入力することもできます。`,
+    ko: `API URL이 기본 주소가 아니므로 위의 기본 주소는 사용하지 않으며 API 키도 보내지 않습니다. 목록에서 모델을 고르려면 이 서비스의 모델 목록 URL을 입력하세요. 모델 이름을 직접 입력해도 됩니다.`,
   },
   model_list_loading: {
     zh: `正在加载模型列表...`,

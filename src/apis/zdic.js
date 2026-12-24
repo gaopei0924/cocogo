@@ -16,12 +16,18 @@ const getOwnText = (node) =>
       .join("")
   ) || cleanText(node?.textContent);
 
-const toAbsoluteUrl = (url) => {
-  if (!url) return "";
-  if (/^https?:\/\//.test(url)) return url;
-  if (url.startsWith("//")) return `https:${url}`;
-  if (url.startsWith("/")) return `${ZDIC_HOST}${url}`;
-  return url;
+// 🔒 發音檔的網址是網頁寫的：只向漢典自己的網站（zdic.net、img.zdic.net 這類）要，寫成別的網站就當作沒有
+const toAudioUrl = (link) => {
+  if (!link) return "";
+  try {
+    const url = new URL(link, ZDIC_HOST);
+    // 內建的線上服務一律用 https（隱私權政策第 12 節）
+    if (url.protocol === "http:") url.protocol = "https:";
+    const isZdic = /^(?:[a-z0-9-]+\.)*zdic\.net$/.test(url.hostname);
+    return isZdic && url.protocol === "https:" ? url.href : "";
+  } catch {
+    return "";
+  }
 };
 
 const getNextMetaValue = (doc, label) => {
@@ -55,7 +61,7 @@ const parseNewResults = (doc) =>
 
       return {
         pinyin,
-        audioUrl: toAbsoluteUrl(audioNode?.getAttribute("data-audio")),
+        audioUrl: toAudioUrl(audioNode?.getAttribute("data-audio")),
         definitions,
       };
     })
@@ -88,7 +94,7 @@ const parseOldResults = (doc) => {
 
     results.push({
       pinyin,
-      audioUrl: toAbsoluteUrl(
+      audioUrl: toAudioUrl(
         audioNode?.getAttribute("data-src-mp3") ||
           audioNode?.getAttribute("data-audio")
       ),

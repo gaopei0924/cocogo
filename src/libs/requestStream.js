@@ -260,7 +260,12 @@ export async function* fetchStreamNative(input, init = {}, opts = {}) {
   let reader;
   startIdleTimer();
   try {
-    const response = await fetch(input, { ...init, signal });
+    // 🔒 不附 Cookie、也不存對方給的 Cookie，理由見 request.js 的 fetchPatcher
+    const response = await fetch(input, {
+      ...init,
+      signal,
+      credentials: "omit",
+    });
 
     if (!response.ok) {
       // 讀出回應內容，上層才分辨得出「模型已停用」這類可處理的錯誤；

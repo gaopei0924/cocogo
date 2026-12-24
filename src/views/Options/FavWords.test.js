@@ -15,6 +15,7 @@ import {
   DEFAULT_TRANBOX_SETTING,
   I18N,
   OPT_DICT_BING,
+  OPT_SUG_YOUDAO,
   OPT_TRANS_OPENAI,
 } from "../../config";
 
@@ -84,7 +85,7 @@ jest.mock("../Selection/DictHandler", () => {
   };
 });
 
-// 展開單字後才會出現的字典、AI 字典與輸入建議：這裡不測它們，換成空元件。
+// 展開單字後才會出現的字典、AI 字典與輸入建議：這裡不測它們，換成替身。輸入建議的替身寫出它要拿去問的字。
 // AI 字典的替身只記下掛載、卸載幾次：真正的元件卸載時會取消還在生成的查詢（releasePending）
 const mockAiDictLife = { mounts: 0, unmounts: 0 };
 jest.mock("../Selection/DictCont", () => () => null);
@@ -100,7 +101,16 @@ jest.mock("../Selection/AiDictCont", () => {
     return React.createElement("div", { "data-mock": "ai-dict" });
   };
 });
-jest.mock("../Selection/SugCont", () => () => null);
+jest.mock("../Selection/SugCont", () => {
+  const React = jest.requireActual("react");
+  return function MockSugCont({ text, enSug }) {
+    return React.createElement(
+      "div",
+      { "data-mock": "suggest" },
+      `${enSug}: ${text}`
+    );
+  };
+});
 jest.mock("../Selection/Zdic", () => () => null);
 
 const zh = (key) => I18N[key].zh_TW;
@@ -639,6 +649,136 @@ describe("展開的單字切換字典分頁", () => {
     await click(summaryOf("apple"));
     expect(mockAiDictLife).toEqual({ mounts: 1, unmounts: 1 });
     expect(aiDictBox()).toBeNull();
+  });
+});
+
+// 🔒 隱私權政策寫的是英文單字才查輸入建議。以前這一頁不分中英文，展開收藏的中文字會把它送到有道或百度
+describe("展開的單字查輸入建議", () => {
+  const suggested = () =>
+    [...container.querySelectorAll('[data-mock="suggest"]')].map(
+      (node) => node.textContent
+    );
+
+  beforeEach(() => {
+    setFavWords({
+      apple: { createdAt: 1 },
+      "ice cream": { createdAt: 2 },
+      港: { createdAt: 3 },
+    });
+  });
+
+  test("只有單一英文單字才查，中文字和片語都不查", async () => {
+    await render();
+    await click(summaryOf("港"));
+    await click(summaryOf("ice cream"));
+    expect(suggested()).toEqual([]);
+
+    // 對照：英文單字照舊查，上面的斷言才有意義
+    await click(summaryOf("apple"));
+    expect(suggested()).toEqual([`${OPT_SUG_YOUDAO}: apple`]);
+  });
+
+  test("沒同意使用第三方服務，或把輸入建議停用時，英文單字也不查", async () => {
+    mockSetting.thirdPartyConsent = "denied";
+    await render();
+    await click(summaryOf("apple"));
+    expect(suggested()).toEqual([]);
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    mockSetting = {
+      ...mockSetting,
+      thirdPartyConsent: "granted",
+      tranboxSetting: { ...mockSetting.tranboxSetting, enSug: "-" },
+    };
+    await render();
+    await click(summaryOf("apple"));
+    expect(suggested()).toEqual([]);
+  });
+});
+
+// 展開之後沒有任何字典可以查時要說原因：以前是一塊空白，看起來像壞掉
+describe("展開的單字沒有字典可以查", () => {
+  const panelText = (word) =>
+    summaryOf(word)
+      .closest(".MuiAccordion-root")
+      .querySelector(".MuiAccordionDetails-root").textContent;
+
+  beforeEach(() => {
+    setFavWords({
+      apple: { createdAt: 1 },
+      "ice cream": { createdAt: 2 },
+      港: { createdAt: 3 },
+      港口: { createdAt: 4 },
+    });
+  });
+
+  test("片語和兩個字以上的中文：內建字典查不到", async () => {
+    await render();
+    await click(summaryOf("ice cream"));
+    await click(summaryOf("港口"));
+    expect(panelText("ice cream")).toBe(zh("dict_not_found"));
+    expect(panelText("港口")).toBe(zh("dict_not_found"));
+
+    // 查得到的不顯示
+    await click(summaryOf("港"));
+    await click(summaryOf("apple"));
+    expect(panelText("港")).toBe("");
+    expect(panelText("apple")).not.toContain(zh("dict_not_found"));
+  });
+
+  // 還沒同意時也一樣：都停用了，同意之後也沒有東西可以查，不必請使用者去同意
+  test.each(["granted", "unset"])(
+    "英文字典和輸入建議都停用：英文單字說查不到，不留空白（第三方服務 %s）",
+    async (thirdPartyConsent) => {
+      mockSetting.thirdPartyConsent = thirdPartyConsent;
+      mockSetting.tranboxSetting = {
+        ...mockSetting.tranboxSetting,
+        enDict: "-",
+        enSug: "-",
+      };
+      await render();
+      await click(summaryOf("apple"));
+      await click(summaryOf("港"));
+      expect(panelText("apple")).toBe(zh("dict_not_found"));
+      // 單一中文字查漢典，和這兩個設定無關
+      expect(panelText("港")).toBe(
+        thirdPartyConsent === "granted" ? "" : zh("third_party_lookup_paused")
+      );
+    }
+  );
+
+  test("只停用英文字典：照舊查輸入建議，不說查不到", async () => {
+    mockSetting.tranboxSetting = { ...mockSetting.tranboxSetting, enDict: "-" };
+    await render();
+    await click(summaryOf("apple"));
+    expect(panelText("apple")).toBe(`${OPT_SUG_YOUDAO}: apple`);
+  });
+
+  test("還沒同意使用第三方服務：說要先同意，不說查不到", async () => {
+    mockSetting.thirdPartyConsent = "unset";
+    await render();
+    await click(summaryOf("apple"));
+    await click(summaryOf("港"));
+    expect(panelText("apple")).toBe(zh("third_party_lookup_paused"));
+    expect(panelText("港")).toBe(zh("third_party_lookup_paused"));
+  });
+
+  test("設定了 AI 字典就直接查，不顯示說明", async () => {
+    const aiApi = DEFAULT_SETTING.transApis.find(
+      (api) => api.apiType === OPT_TRANS_OPENAI
+    );
+    mockSetting.transApis = [{ ...aiApi, dictPrompt: "Explain {{text}}" }];
+    mockSetting.tranboxSetting = {
+      ...mockSetting.tranboxSetting,
+      aiDictApiSlug: aiApi.apiSlug,
+    };
+    await render();
+    await click(summaryOf("ice cream"));
+    expect(container.querySelector('[data-mock="ai-dict"]')).not.toBeNull();
+    expect(panelText("ice cream")).not.toContain(zh("dict_not_found"));
   });
 });
 

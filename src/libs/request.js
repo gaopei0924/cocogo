@@ -227,6 +227,11 @@ const fetchKissGM = async (
 /**
  * 执行底层普通请求，自动选择 GM 或 native fetch。
  *
+ * 🔒 一律不附 Cookie（隱私權政策的承諾）：擴充功能有 <all_urls> 權限，fetch 沒指定時，瀏覽器會把使用者在那個
+ * 網站的 Cookie 一起送出去，連登入用的也是，翻譯服務和字典就能把送去的文字和帳號連在一起。
+ * 對方回覆時要瀏覽器存的 Cookie 也不會存。呼叫端給的 credentials 不算數。
+ * YouTube 字幕在它自己的頁面裡拿（subtitle/youtubeCaptionTracks.js），不經過這裡。
+ *
  * @param {string} input 请求 URL。
  * @param {Object} [init={}] Fetch 初始化参数。
  * @param {Object} [opts] 请求选项。
@@ -257,7 +262,7 @@ export const fetchPatcher = async (input, init = {}, opts) => {
     });
   }
 
-  return fetch(input, requestInit);
+  return fetch(input, { ...requestInit, credentials: "omit" });
 };
 
 /**

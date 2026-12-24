@@ -36,6 +36,30 @@ describe("fetchStreamNative", () => {
     global.TextDecoder = originalTextDecoder;
   });
 
+  test("never attaches cookies, whatever the caller asks for", async () => {
+    global.TextDecoder = originalTextDecoder;
+    const reader = {
+      read: jest.fn(() => Promise.resolve({ done: true })),
+      cancel: jest.fn(() => Promise.resolve()),
+    };
+    global.fetch = jest.fn(() =>
+      Promise.resolve({ ok: true, body: { getReader: () => reader } })
+    );
+
+    for (const init of [
+      undefined,
+      { method: "POST", credentials: "include" },
+    ]) {
+      await fetchStreamNative("https://example.test", init, 1000).next();
+    }
+
+    expect(global.fetch.mock.calls[0][1].credentials).toBe("omit");
+    expect(global.fetch.mock.calls[1][1]).toMatchObject({
+      method: "POST",
+      credentials: "omit",
+    });
+  });
+
   test("cancels the reader when stream consumption stops early", async () => {
     global.TextDecoder = class {
       decode() {

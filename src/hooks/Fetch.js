@@ -112,7 +112,8 @@ export const useFetch = () => {
 
   // 内部默认的请求器实现，负责处理响应 HTTP 状态及 Content-Type 识别
   const requester = useCallback(async (url, options) => {
-    const response = await fetch(url, options);
+    // 🔒 不附 Cookie，理由見 libs/request.js 的 fetchPatcher
+    const response = await fetch(url, { ...options, credentials: "omit" });
     // 请求失败时抛出详细 Error
     if (!response.ok) {
       const errorInfo = await response.text();

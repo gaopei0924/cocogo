@@ -101,6 +101,8 @@ describe("fetchLatestVersion", () => {
     expect(fetchImpl.mock.calls[0][0]).toMatch(
       /^https:\/\/example\.com\/cocogo\/version\.txt\?t=\d+$/
     );
+    // 隱私權政策寫了：下載這些檔案不附 Cookie
+    expect(fetchImpl.mock.calls[0][1]).toEqual({ credentials: "omit" });
   });
 
   test("keeps an existing query string when adding the cache buster", async () => {

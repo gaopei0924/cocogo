@@ -33,7 +33,9 @@ import {
   genEventName,
   parseAITerms,
 } from "./utils";
-import { escapeHTML } from "./html";
+import { escapeAttribute, escapeHTML } from "./html";
+import { cleanServiceHtml, hasVisibleText, RESTORE_ATTR } from "./serviceHtml";
+import { createMissingTranslationError } from "./httpError";
 import { apiTranslate } from "../apis";
 import { getKeyFallbackInfo } from "../apis/keyFallback";
 import { TEXT_FORMAT_HTML, TEXT_FORMAT_TEXT } from "../apis/textFormat";
@@ -3457,6 +3459,13 @@ export class Translator {
         translatedText,
         placeholderMap
       );
+      // 沒有字（例如回覆的只是一張圖片，已經拿掉了）：和沒有收到譯文一樣，留著原文、畫重試圖示。
+      // 照樣寫進去的話，「隱藏原文」時這一段會整段不見；只拿掉容器的話，讀者看不出這一段沒翻，
+      // 「重新翻譯畫面上的段落」也找不到它。這份回覆已經在快取裡，重試時不能再讀它
+      if (!hasVisibleText(htmlString)) {
+        refresh = true;
+        throw createMissingTranslationError("the reply has no visible text");
+      }
 
       // REVIEW: 高安全标准的 Trusted Types 注入机制。
       // 在页面插入 innerHTML 很容易遭受 DOM-based XSS 跨站脚本攻击。
@@ -4209,8 +4218,13 @@ overflow-wrap: anywhere !important;`;
             const termValue = this.#termValues[matchedIndex];
             hasTerms = true;
 
+            // 🔒 術語和它的樣式可能來自別人分享的規則清單，fullMatch 是網頁上的文字：都當純文字，
+            //    裡面寫到的 <img …>、引號、&#117;rl( 才不會變成真的標籤和樣式（瀏覽器會去載那個網址）
+            const style = escapeAttribute(
+              `${this.#fontSizeStyle}${termsStyle}`
+            );
             return pushReplace(
-              `<i class="${Translator.KISS_CLASS.term}" style="${this.#fontSizeStyle}${termsStyle}">${termValue || fullMatch}</i>`
+              `<i class="${Translator.KISS_CLASS.term}" style="${style}">${escapeHTML(termValue || fullMatch)}</i>`
             );
           });
         }
@@ -4333,10 +4347,9 @@ overflow-wrap: anywhere !important;`;
     };
 
     function buildOpeningTag(node) {
-      const escapeAttr = (str) => str.replace(/"/g, "&quot;");
       let tag = `<${node.tagName.toLowerCase()}`;
       for (const attr of node.attributes) {
-        tag += ` ${attr.name}="${escapeAttr(attr.value)}"`;
+        tag += ` ${attr.name}="${escapeAttribute(attr.value)}"`;
       }
       tag += ">";
       return tag;
@@ -4354,20 +4367,21 @@ overflow-wrap: anywhere !important;`;
   }
 
   // 将翻译后的文本与之前序列化时抽离的 HTML 占位符、标签和术语映射进行合并还原，恢复原网页的富文本格式与 DOM 结构
+  // 🔒 服務自己寫的圖片、影音、樣式一律不要，瀏覽器會去別的網站抓檔案（見 libs/serviceHtml.js）。
+  // 每一條路徑都要在換回網頁自己的標籤和圖片「之前」清理：換回來之後就分不出是誰的了
   #restoreFromTranslation(translatedText, placeholderMap) {
     // 閱讀器裡，服務自己加的標籤也要寫明字級（見下面的 3a），所以譯文帶標籤時照樣往下走
     const sizesOwnTags =
       Boolean(this.#fontSizeStyle) && /<[a-z]/i.test(translatedText || "");
     if (!placeholderMap.size && !sizesOwnTags) {
-      return translatedText;
+      return cleanServiceHtml(translatedText);
     }
 
     if (!translatedText) return "";
 
     const { safeTag, openRegex, closeRegex } = this.#placeholderConfig;
-    const restoreAttr = "data-kiss-restore";
     let textToParse = translatedText;
-    let result = translatedText;
+    let result = "";
 
     try {
       // 1. 规范化占位符：将不同翻译源返回的不同占位标签（如 <a1>... </a1> 或 <span i=1>...）统一替换为统一的临时标记格式 `<span data-kiss-restore="序号">`
@@ -4376,7 +4390,7 @@ overflow-wrap: anywhere !important;`;
       if (placeholderMap.size) {
         textToParse = textToParse.replace(
           openRegex,
-          `<${safeTag} ${restoreAttr}="$1">`
+          `<${safeTag} ${RESTORE_ATTR}="$1">`
         );
         textToParse = textToParse.replace(closeRegex, `</${safeTag}>`);
       }
@@ -4384,12 +4398,12 @@ overflow-wrap: anywhere !important;`;
       // 2. DOM 静态解析：使用 DOMParser 将规范后的 HTML 字符串解析成一个虚拟 DOM 树，以便精确操作和避免正则嵌套标签还原出错的问题
       const parser = new DOMParser();
       const doc = parser.parseFromString(
-        trustedTypesHelper.createHTML(textToParse),
+        trustedTypesHelper.createHTML(cleanServiceHtml(textToParse)),
         "text/html"
       );
 
       // 3. 查找所有临时标记节点
-      const selector = `${safeTag}[${restoreAttr}]`;
+      const selector = `${safeTag}[${RESTORE_ATTR}]`;
       const placeholders = Array.from(doc.querySelectorAll(selector));
 
       // 3a. 閱讀器：這時譯文裡的標籤都是服務寫的，編號對得上的等一下會換回書裡的標籤。對不上的、服務自己加的
@@ -4404,7 +4418,7 @@ overflow-wrap: anywhere !important;`;
       // 4. 自底向上倒序还原：为了保证嵌套标签的父子包含层级不被破坏，必须从最深处的子节点开始依次向外层父节点还原。
       // 这里的 placeholders.reverse() 正是实现了自底向上（倒序）替换 DOM 节点，逻辑非常严密！
       placeholders.reverse().forEach((node) => {
-        const index = node.getAttribute(restoreAttr);
+        const index = node.getAttribute(RESTORE_ATTR);
         if (index) {
           const tagPair = placeholderMap.get(`TAG_${index}`);
           if (tagPair) {
@@ -4421,6 +4435,7 @@ overflow-wrap: anywhere !important;`;
     } catch (e) {
       kissLog("DOMParser restore failed, fallback to raw", e);
       // 如果 DOMParser 解析出错（比如翻译源返回了破碎的 HTML 片段），则回退，继续尝试用正则直接替换普通占位符
+      result = cleanServiceHtml(translatedText);
     }
 
     // 5. 还原普通无语义占位符（如术语、换行符、行内图片或不可翻译标记 {{1}}、{{2}} 等）

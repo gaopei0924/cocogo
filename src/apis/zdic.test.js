@@ -47,6 +47,29 @@ describe("apiZdic", () => {
     });
   });
 
+  // 🔒 發音檔的網址是網頁寫的：不能讓它指定別的網站，隱私權政策寫的對象只有漢典
+  test.each([
+    ["//img.zdic.net/audio/hao3.mp3", "https://img.zdic.net/audio/hao3.mp3"],
+    ["http://img.zdic.net/hao3.mp3", "https://img.zdic.net/hao3.mp3"],
+    ["https://zdic.net/hao3.mp3", "https://zdic.net/hao3.mp3"],
+    ["https://evil.example.test/hao3.mp3", ""],
+    ["//evil.example.test/hao3.mp3", ""],
+    ["https://evilzdic.net/hao3.mp3", ""],
+    ["https://zdic.net.evil.example.test/hao3.mp3", ""],
+    ["https://zdic.net@evil.example.test/hao3.mp3", ""],
+    ["data:audio/mpeg;base64,AAAA", ""],
+    ["https://", ""],
+  ])("asks only zdic.net for the audio: %s", async (link, expected) => {
+    fetchData.mockResolvedValueOnce(
+      ZDIC_PAGE.replace("/audio/hao3.mp3", () => link)
+    );
+
+    const entry = await apiZdic("好");
+
+    expect(entry.results[0].audioUrl).toBe(expected);
+    expect(entry.results[0].pinyin).toBe("hǎo");
+  });
+
   test("returns null for an empty page", async () => {
     fetchData.mockResolvedValueOnce("");
 

@@ -189,6 +189,17 @@ export function sanitizeRemoteCss(input) {
   return out;
 }
 
+/**
+ * CSS 裡有沒有會載入外部資源的寫法。只有換行格式不同（例如 Windows 的 \r\n）不算。
+ * @param {unknown} input
+ * @returns {boolean}
+ */
+export function hasExternalResources(input) {
+  return (
+    typeof input === "string" && sanitizeRemoteCss(input) !== preprocess(input)
+  );
+}
+
 // 註解換成一個空白：@emotion/css 組 CSS 時會刪掉註解，ur/**/l( 就會被接成 url(；
 // 換成空白後，兩邊都讀成分開的兩個字
 const replaceComments = (css) => {

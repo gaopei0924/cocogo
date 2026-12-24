@@ -504,6 +504,41 @@ describe("Translator re-translates the paragraphs on screen", () => {
       expect(requests[sentBefore].args.refreshCache).toBe(true);
     });
 
+    // 回覆拿掉圖片之後沒有字。這份回覆已經在快取裡：找不到這一段、或重送時又讀快取，都會一直翻不出來
+    test.each(["the button", "its retry icon"])(
+      "a paragraph whose reply had nothing to show is re-sent without the cache: %s",
+      async (way) => {
+        const translator = await startOrdinaryPage();
+        await settle(["Alpha", "Charlie", "Delta"]);
+        await settle(["Bravo"], () => '<img src="https://pics.test/a.png">');
+        const icon = retryIconOf(host("Bravo"));
+        expect(icon).not.toBeNull();
+
+        const sentBefore = requests.length;
+        if (way === "the button") {
+          expect(translator.retranslateVisible()).toBe(2);
+        } else {
+          const click = new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+          });
+          click.mockTrusted = true;
+          icon.dispatchEvent(click);
+        }
+        await flushAsync();
+        expect(sentSince(sentBefore).sort()).toEqual(
+          way === "the button" ? ["Bravo", "Charlie"] : ["Bravo"]
+        );
+        requests
+          .slice(sentBefore)
+          .forEach(({ args }) => expect(args.refreshCache).toBe(true));
+
+        await settleAll((name) => `${name} 新譯文`);
+        expect(translationOf("Bravo")).toBe("Bravo 新譯文");
+        expect(wrappersOf(host("Bravo"))).toHaveLength(1);
+      }
+    );
+
     test("a paragraph whose translation was dropped (same as the original) is not re-sent", async () => {
       const translator = await startOrdinaryPage();
       await settle(["Alpha", "Charlie", "Delta"]);

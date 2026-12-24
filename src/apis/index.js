@@ -329,6 +329,17 @@ export const apiMicrosoftDict = async (text) => {
     }
   });
 
+  // 🔒 發音檔的網址是網頁寫的：只向 Bing 要，寫成別的網站就當作沒有
+  const toAudioUrl = (link) => {
+    if (!link) return "";
+    try {
+      const { origin, href } = new URL(link, host);
+      return origin === host ? href : "";
+    } catch {
+      return "";
+    }
+  };
+
   // 7. 提取英汉真人发音音频和国际音标 (aus)
   const aus = [];
   const $audioUK = doc.querySelector("#bigaud_uk");
@@ -336,7 +347,7 @@ export const apiMicrosoftDict = async (text) => {
 
   // 提取英国音标与发音 mp3 路径
   if ($audioUK) {
-    const audioUK = host + $audioUK?.dataset?.mp3link;
+    const audioUK = toAudioUrl($audioUK.dataset?.mp3link);
     const $phoneticUK = $audioUK.parentElement?.previousElementSibling;
     const phoneticUK = $phoneticUK?.textContent
       ?.trim()
@@ -346,7 +357,7 @@ export const apiMicrosoftDict = async (text) => {
 
   // 提取美国音标与发音 mp3 路径
   if ($audioUS) {
-    const audioUS = host + $audioUS?.dataset?.mp3link;
+    const audioUS = toAudioUrl($audioUS.dataset?.mp3link);
     const $phoneticUS = $audioUS.parentElement?.previousElementSibling;
     const phoneticUS = $phoneticUS?.textContent
       ?.trim()

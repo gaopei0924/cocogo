@@ -711,12 +711,14 @@ export class WordTooltipController {
       (dictResult.trs || dictResult.aus || dictResult.sentences)
     ) {
       let content = "";
+      // 字典網頁上的文字：先跳脫，裡面寫到的 <img …> 才不會變成真的標籤（瀏覽器會去載那張圖）
+      const plain = (text) => escapeHTML(text || "");
 
       if (dictResult.aus && dictResult.aus.length > 0) {
         content += "<div>";
         dictResult.aus.forEach((au) => {
           if (au.phonetic) {
-            content += `<span class="kiss-word-phonetic">${au.phonetic}</span>`;
+            content += `<span class="kiss-word-phonetic">${plain(au.phonetic)}</span>`;
           }
         });
         content += "</div>";
@@ -724,7 +726,7 @@ export class WordTooltipController {
 
       if (dictResult.trs) {
         dictResult.trs.slice(0, 3).forEach((tr) => {
-          content += `<div class="kiss-word-definition">${tr.pos ? '<span class="kiss-word-pos">' + tr.pos + "</span> " : ""}${tr.def}</div>`;
+          content += `<div class="kiss-word-definition">${tr.pos ? '<span class="kiss-word-pos">' + plain(tr.pos) + "</span> " : ""}${plain(tr.def)}</div>`;
         });
       }
 
@@ -732,8 +734,8 @@ export class WordTooltipController {
         content += `<div class="kiss-word-example">
             <div class="kiss-word-example-title">${this.#text("dict_examples")}</div>`;
         dictResult.sentences.slice(0, 2).forEach((sentence) => {
-          content += `<div class="kiss-word-example-sentence">${sentence.eng}</div>
-              <div class="kiss-word-example-translation">${sentence.chs}</div>`;
+          content += `<div class="kiss-word-example-sentence">${plain(sentence.eng)}</div>
+              <div class="kiss-word-example-translation">${plain(sentence.chs)}</div>`;
         });
         content += "</div>";
       }

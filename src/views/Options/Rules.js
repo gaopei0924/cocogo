@@ -55,9 +55,14 @@ import { useSubRules } from "../../hooks/SubRules";
 import { syncSubRules } from "../../libs/subRules";
 import { loadOrFetchSubRules } from "../../libs/subRules";
 import { useAlert } from "../../hooks/Alert";
-import { hasRuleScripts, stripRuleScripts } from "../../libs/ruleSecurity";
-import { checkRules } from "../../libs/rules";
+import { hasRuleScripts } from "../../libs/ruleSecurity";
+import {
+  checkRules,
+  loadsExternalFiles,
+  sanitizeRemoteRule,
+} from "../../libs/rules";
 import { syncShareRules } from "../../libs/sync";
+import { joinSentences } from "../../libs/uiLanguage";
 import { debounce } from "../../libs/utils";
 import {
   delSubRules,
@@ -1219,11 +1224,12 @@ function UserRules({ subRules, rules }) {
       return;
     }
     try {
-      // 🔒 匯入的規則檔來源不可信（可能是別人傳來的）：一律剝除腳本欄位，
-      //    否則其中的 injectJs / Hook 會被當成個人規則信任並執行。見 libs/ruleSecurity.js。
+      // 🔒 匯入的規則檔來源不可信（可能是別人傳來的），和訂閱的規則一樣清理：剝除腳本欄位，
+      //    否則其中的 injectJs / Hook 會被當成個人規則信任並執行；CSS 裡會載入檔案的寫法（url() 這類）也拿掉，
+      //    不然一打開網頁就會連到規則寫的網址。見 libs/rules.js 的 sanitizeRemoteRule。
       const imported = Array.isArray(parsed) ? parsed : [];
       const scriptedCount = imported.filter(hasRuleScripts).length;
-      const cleaned = imported.map(stripRuleScripts);
+      const cleaned = imported.map(sanitizeRemoteRule);
       // 實際會匯入幾條：和 hooks/Rules.js 的 merge 用同一個檢查。一條都沒有（不是規則檔、空的清單）
       // 就明說沒有匯入，不讓使用者以為成功了
       const validRules = checkRules(cleaned);
@@ -1236,20 +1242,29 @@ function UserRules({ subRules, rules }) {
       const replacesGlobal = validRules.some(
         (item) => item.pattern === GLOBAL_KEY
       );
-      if (scriptedCount > 0) {
+      const done =
+        scriptedCount > 0
+          ? i18n(
+              replacesGlobal
+                ? "import_rules_scripts_removed_global"
+                : "import_rules_scripts_removed"
+            ).replace("{0}", scriptedCount)
+          : i18n(
+              replacesGlobal ? "import_rules_done_global" : "import_rules_done"
+            ).replace("{0}", validRules.length);
+      // 樣式少了一部分也要說：自己匯出的規則再匯入，裡面自己寫的背景圖片一樣會被拿掉
+      const stylesCleaned = imported.some(loadsExternalFiles);
+      if (stylesCleaned) {
         alert.warning(
-          i18n(
-            replacesGlobal
-              ? "import_rules_scripts_removed_global"
-              : "import_rules_scripts_removed"
-          ).replace("{0}", scriptedCount)
+          joinSentences(
+            [done, i18n("import_rules_styles_cleaned")],
+            setting?.uiLang
+          )
         );
+      } else if (scriptedCount > 0) {
+        alert.warning(done);
       } else {
-        alert.success(
-          i18n(
-            replacesGlobal ? "import_rules_done_global" : "import_rules_done"
-          ).replace("{0}", validRules.length)
-        );
+        alert.success(done);
       }
     } catch (err) {
       kissLog("import rules", err);

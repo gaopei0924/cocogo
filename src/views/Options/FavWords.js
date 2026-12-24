@@ -46,6 +46,7 @@ import {
   DEFAULT_SETTING,
   DEFAULT_TRANBOX_SETTING,
   OPT_DICT_MAP,
+  OPT_SUG_MAP,
   PROMPT_MODE_FOLLOW_API,
   SYNC_FILE_PREFIX,
   findPromptBySlug,
@@ -144,6 +145,15 @@ function FavAccordion({
     [aiDictApiSlug, aiDictPromptSlug, prompts, transApis]
   );
   const aiDictAvailable = Boolean(word?.trim() && aiDictApiSetting);
+  // 什麼都沒得查時說明原因，不留一塊空白：片語這類內建字典查不到，或英文字典和輸入建議都停用了；
+  // 有得查、只是還沒同意使用第三方服務的，說要先同意
+  const lookupHint = (() => {
+    if (aiDictAvailable) return "";
+    const canAskWord =
+      isWord && (OPT_DICT_MAP.has(enDict) || OPT_SUG_MAP.has(enSug));
+    if (!canAskWord && !isChineseChar) return "dict_not_found";
+    return allowLookups ? "" : "third_party_lookup_paused";
+  })();
   // AI 字典打開過一次之後，切到預設字典只藏起來、不卸載（同 Selection/TranForm.js）：
   // 卸載會取消還在生成的查詢（見 AiDictCont 的 releasePending），切回來又要重送、多花一次額度。
   // 這些值變了就卸載，舊的查詢才會取消，也不在背景替沒打開的分頁送請求
@@ -296,7 +306,15 @@ function FavAccordion({
                 )}
               </Box>
             )}
-            {allowLookups && <SugCont text={word} enSug={enSug} />}
+            {/* 🔒 和選字翻譯框一樣，只有單一英文單字才查輸入建議：中文字送過去沒有用，隱私權政策也是這樣寫的 */}
+            {allowLookups && isWord && OPT_SUG_MAP.has(enSug) && (
+              <SugCont text={word} enSug={enSug} />
+            )}
+            {lookupHint && (
+              <Typography variant="body2" color="text.secondary">
+                {i18n(lookupHint)}
+              </Typography>
+            )}
           </Stack>
         )}
       </AccordionDetails>

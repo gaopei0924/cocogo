@@ -32,6 +32,14 @@ export function escapeHTML(str) {
 }
 
 /**
+ * Escape plain text for use inside a double-quoted HTML attribute.
+ * @param {string} str
+ * @returns {string}
+ */
+export const escapeAttribute = (str) =>
+  str.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+
+/**
  * Decode HTML entities back to plain text.
  * @param {string} str
  * @returns {string}

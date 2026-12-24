@@ -332,6 +332,275 @@ describe("Apis model list", () => {
     view.unmount();
   });
 
+  // 「API 網址」改成別家、「模型清單網址」還留著原本那一家的預設值
+  test("never sends another provider's key to the default model list", async () => {
+    fetchModelList.mockResolvedValue(["llama-4"]);
+    const view = await renderApis(
+      createApi({ url: "https://api.groq.com/openai/v1/chat/completions" })
+    );
+
+    await act(async () => {
+      Simulate.focus(getInput(view.container, "model"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fetchModelList).toHaveBeenCalledTimes(1);
+    expect(fetchModelList.mock.calls[0][0]).toMatchObject({
+      modelListUrl: "https://api.groq.com/openai/v1/models",
+      key: "sk-test",
+    });
+    // 欄位裡寫的還是預設值，所以下面說明實際從哪裡讀
+    expect(getInput(view.container, "modelListUrl").value).toBe(
+      "https://api.openai.com/v1/models"
+    );
+    expect(view.container.textContent).toContain("model_list_url_other_api");
+    expect(view.container.textContent).not.toContain("model_list_url_unknown");
+
+    view.unmount();
+  });
+
+  test("asks for the model list URL when it cannot tell where the list is", async () => {
+    const view = await renderApis(
+      createApi({ url: "https://gateway.example/translate" })
+    );
+
+    await act(async () => {
+      Simulate.focus(getInput(view.container, "model"));
+      await Promise.resolve();
+    });
+
+    expect(fetchModelList).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain("model_list_url_unknown");
+
+    // 填了那一家的清單網址就照填的讀，說明也收起來
+    await act(async () => {
+      Simulate.change(getInput(view.container, "modelListUrl"), {
+        target: { name: "modelListUrl", value: "https://gateway.example/list" },
+      });
+      await Promise.resolve();
+    });
+    expect(view.container.textContent).not.toContain("model_list_url_unknown");
+    fetchModelList.mockResolvedValue(["m"]);
+    await act(async () => {
+      Simulate.focus(getInput(view.container, "model"));
+      await Promise.resolve();
+    });
+    expect(fetchModelList.mock.calls.map(([params]) => params)).toEqual([
+      expect.objectContaining({
+        modelListUrl: "https://gateway.example/list",
+      }),
+    ]);
+
+    view.unmount();
+  });
+
+  // 還不知道要連去哪裡，就不說清單會從哪裡讀
+  test.each(["", "   ", "api.example.com/v1/chat/completions", "https://"])(
+    "says nothing about the model list while the API URL is %p",
+    async (url) => {
+      const view = await renderApis(createApi({ url }));
+
+      await act(async () => {
+        Simulate.focus(getInput(view.container, "model"));
+        await Promise.resolve();
+      });
+
+      expect(fetchModelList).not.toHaveBeenCalled();
+      expect(view.container.textContent).not.toContain("model_list_url_");
+
+      view.unmount();
+    }
+  );
+
+  test("reads the new provider's list after the API URL is changed in the form", async () => {
+    fetchModelList.mockResolvedValue(["a"]);
+    const view = await renderApis();
+    const focusModel = () =>
+      act(async () => {
+        Simulate.focus(getInput(view.container, "model"));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+    await focusModel();
+    expect(view.container.textContent).not.toContain("model_list_url_");
+    await act(async () => {
+      Simulate.change(getInput(view.container, "url"), {
+        target: {
+          name: "url",
+          value: "https://api.groq.com/openai/v1/chat/completions",
+        },
+      });
+      await Promise.resolve();
+    });
+    await focusModel();
+
+    expect(
+      fetchModelList.mock.calls.map(([params]) => params.modelListUrl)
+    ).toEqual([
+      "https://api.openai.com/v1/models",
+      "https://api.groq.com/openai/v1/models",
+    ]);
+
+    view.unmount();
+  });
+
+  // 換了一家（或換了金鑰）以後，選單裡不該還留著上一家的型號：選下去一翻譯就會失敗
+  test("drops the previous provider's models when the API URL is changed", async () => {
+    fetchModelList.mockResolvedValue(["only-on-the-old-one"]);
+    const view = await renderApis();
+    const modelInput = getInput(view.container, "model");
+
+    await act(async () => {
+      Simulate.focus(modelInput);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(modelInput.getAttribute("data-options")).toBe("only-on-the-old-one");
+
+    await act(async () => {
+      Simulate.change(getInput(view.container, "url"), {
+        target: {
+          name: "url",
+          value: "https://api.groq.com/openai/v1/chat/completions",
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(modelInput.getAttribute("data-options")).not.toContain(
+      "only-on-the-old-one"
+    );
+
+    view.unmount();
+  });
+
+  test("ignores a late answer from the previous provider", async () => {
+    let answer;
+    fetchModelList.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+    const view = await renderApis();
+    const modelInput = getInput(view.container, "model");
+
+    await act(async () => {
+      Simulate.focus(modelInput);
+      await Promise.resolve();
+    });
+    expect(view.container.textContent).toContain("model_list_loading");
+
+    await act(async () => {
+      Simulate.change(getInput(view.container, "url"), {
+        target: {
+          name: "url",
+          value: "https://api.groq.com/openai/v1/chat/completions",
+        },
+      });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      answer(["only-on-the-old-one"]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(modelInput.getAttribute("data-options")).not.toContain(
+      "only-on-the-old-one"
+    );
+    expect(view.container.textContent).not.toContain("model_list_loading");
+
+    // 接著讀新的這一家，照樣讀得到
+    fetchModelList.mockResolvedValue(["on-the-new-one"]);
+    await act(async () => {
+      Simulate.focus(modelInput);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(modelInput.getAttribute("data-options")).toBe("on-the-new-one");
+
+    view.unmount();
+  });
+
+  // 舊的那一次比新的還晚回來：畫面上要留著新的
+  test("ignores the previous provider's answer that arrives after the new one's", async () => {
+    const answers = {};
+    fetchModelList.mockImplementation(
+      ({ modelListUrl }) =>
+        new Promise((resolve) => {
+          answers[modelListUrl] = resolve;
+        })
+    );
+    const change = (value) =>
+      act(async () => {
+        Simulate.change(getInput(view.container, "url"), {
+          target: { name: "url", value },
+        });
+        await Promise.resolve();
+      });
+    const focus = () =>
+      act(async () => {
+        Simulate.focus(getInput(view.container, "model"));
+        await Promise.resolve();
+      });
+    const answer = (url, names) =>
+      act(async () => {
+        answers[url](names);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    const view = await renderApis(
+      createApi({ url: "https://a.example/v1/chat/completions" })
+    );
+    const modelInput = getInput(view.container, "model");
+    await focus();
+    await change("https://b.example/v1/chat/completions");
+    await focus();
+    expect(Object.keys(answers)).toEqual([
+      "https://a.example/v1/models",
+      "https://b.example/v1/models",
+    ]);
+    await answer("https://b.example/v1/models", ["from-b"]);
+    await answer("https://a.example/v1/models", ["from-a"]);
+    expect(modelInput.getAttribute("data-options")).toBe("from-b");
+    view.unmount();
+  });
+
+  test("ignores a late failure from the previous provider", async () => {
+    let fail;
+    fetchModelList.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      })
+    );
+    const view = await renderApis();
+    const modelInput = getInput(view.container, "model");
+
+    await act(async () => {
+      Simulate.focus(modelInput);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      Simulate.change(getInput(view.container, "url"), {
+        target: {
+          name: "url",
+          value: "https://api.groq.com/openai/v1/chat/completions",
+        },
+      });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fail(new Error("old provider failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(view.container.textContent).not.toContain("old provider failed");
+    expect(modelInput.getAttribute("aria-invalid")).toBe("false");
+
+    view.unmount();
+  });
+
   test("resets model list error when url or key changes", async () => {
     fetchModelList.mockRejectedValue(new Error("network failed"));
     const view = await renderApis();

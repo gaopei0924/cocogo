@@ -2,8 +2,8 @@ import Box from "@mui/material/Box";
 import CircularProgress from "@mui/material/CircularProgress";
 import Typography from "@mui/material/Typography";
 import { useEffect, useState } from "react";
-import ReactMarkdown from "react-markdown";
 import { apiDict } from "../../apis";
+import SafeMarkdown from "../../components/SafeMarkdown";
 import { useI18n } from "../../hooks/I18n";
 import { kissLog } from "../../libs/log";
 import { formatServiceErrorLog } from "../../libs/pageErrorText";
@@ -243,7 +243,7 @@ export default function AiDictCont({
       </Box>
       {loading && <CircularProgress size={12} sx={{ mr: 1 }} />}
       <Typography component="div">
-        <ReactMarkdown>{markdown}</ReactMarkdown>
+        <SafeMarkdown>{markdown}</SafeMarkdown>
       </Typography>
     </Box>
   );

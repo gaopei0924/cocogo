@@ -4,7 +4,7 @@
  */
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { useAsyncNow } from "./Fetch";
+import { useAsyncNow, useGet } from "./Fetch";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -197,5 +197,44 @@ describe("useAsyncNow", () => {
       act(() => retry());
       expect(lookup).toHaveBeenCalledTimes(3);
     });
+  });
+});
+
+describe("useGet（設定頁「關於」下載說明文件）", () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  test("下載時不附 Cookie", async () => {
+    global.fetch = jest.fn(() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => "text/plain" },
+        text: () => Promise.resolve("# Cocogo"),
+      })
+    );
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    let state;
+    function Probe() {
+      state = useGet("https://example.test/README.md");
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Probe />);
+    });
+
+    expect(global.fetch.mock.calls).toEqual([
+      [
+        "https://example.test/README.md",
+        { method: "GET", credentials: "omit" },
+      ],
+    ]);
+    expect(state.data).toBe("# Cocogo");
+    act(() => root.unmount());
   });
 });

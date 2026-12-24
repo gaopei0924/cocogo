@@ -86,7 +86,10 @@ export async function fetchLatestVersion(url, fetchImpl = globalThis.fetch) {
   try {
     // 加上時間戳避開瀏覽器與 GitHub Pages CDN 的快取
     const separator = url.includes("?") ? "&" : "?";
-    const res = await fetchImpl(`${url}${separator}t=${Date.now()}`);
+    // 🔒 不附 Cookie，理由見 request.js 的 fetchPatcher
+    const res = await fetchImpl(`${url}${separator}t=${Date.now()}`, {
+      credentials: "omit",
+    });
     if (!res.ok) {
       kissLog(`version check failed: HTTP ${res.status}`);
       return null;

@@ -83,6 +83,28 @@ describe("fetchPatcher", () => {
     expect(global.fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
   });
 
+  test("never attaches cookies, whatever the caller asks for", async () => {
+    global.fetch = jest.fn(() =>
+      Promise.resolve(new Response("{}", { status: 200 }))
+    );
+
+    await fetchPatcher("https://example.test");
+    await fetchPatcher("https://example.test", {
+      method: "POST",
+      headers: { Authorization: "Bearer test" },
+      body: "{}",
+      credentials: "include",
+    });
+
+    expect(global.fetch.mock.calls[0][1].credentials).toBe("omit");
+    expect(global.fetch.mock.calls[1][1]).toMatchObject({
+      method: "POST",
+      headers: { Authorization: "Bearer test" },
+      body: "{}",
+      credentials: "omit",
+    });
+  });
+
   test("merged signal aborts when external signal aborts", async () => {
     const controller = new AbortController();
     let capturedSignal;

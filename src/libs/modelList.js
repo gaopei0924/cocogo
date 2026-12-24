@@ -1,4 +1,6 @@
 import {
+  DEFAULT_API_LIST,
+  INPUT_PLACE_MODEL,
   KEYLESS_MODEL_LIST_URLS,
   OPT_TRANS_CLAUDE,
   OPT_TRANS_GEMINI,
@@ -102,6 +104,71 @@ const pickFirstKey = (key) =>
     .split(/\n|,/)
     .map((item) => item.trim())
     .find(Boolean) || "";
+
+// 「API 網址」結尾的端點：換成 /models 就是同一家的模型清單。
+// OpenAI 相容格式是 chat/completions，Claude 是 messages，Gemini 原生是 models/<模型>:generateContent
+const API_ENDPOINT_RE =
+  /\/(?:chat\/completions|messages|models\/[^/]+:\w+)\/?$/;
+
+/**
+ * 取出 http(s) 網址的來源（協定、主機、連接埠）；不是網址時回傳空字串。
+ *
+ * @param {string} url 使用者填的網址。
+ * @returns {string} 例如 `https://api.openai.com`。
+ */
+const httpOrigin = (url) => {
+  try {
+    const { protocol, origin } = new URL(url);
+    return /^https?:$/.test(protocol) ? origin : "";
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * 使用者填的是不是完整的 http(s) 網址；空白、還沒填完、不是網址時都不算。
+ *
+ * @param {string} url 使用者填的網址。
+ * @returns {boolean}
+ */
+export const isHttpUrl = (url) => Boolean(httpOrigin((url || "").trim()));
+
+/**
+ * 決定模型清單實際要從哪裡讀。
+ *
+ * 🔒 金鑰只能送給它所屬的服務，也就是「API 網址」那一家（隱私權政策的承諾）。新增服務時「模型清單網址」已經填好
+ * 那個類型的預設值；使用者把「API 網址」改成別家（例如類型選 OpenAI、網址填別家的相容服務）、沒動清單網址的話，
+ * 照著它讀就會把別家的金鑰送給原本那一家。這時改從「API 網址」推算同一家的清單；推算不出來就不讀。
+ * 使用者自己填的清單網址照用。
+ *
+ * @param {Object} params 参数对象。
+ * @param {string} params.apiType 当前 API 类型。
+ * @param {string} params.url 使用者填的「API 網址」。
+ * @param {string} params.modelListUrl 使用者填的「模型清單網址」。
+ * @returns {string} 實際要讀的網址；不該讀時是空字串。
+ */
+export function resolveModelListUrl({ apiType, url, modelListUrl }) {
+  const listUrl = (modelListUrl || "").trim();
+  const defaults = DEFAULT_API_LIST.find((api) => api.apiType === apiType);
+  if (!listUrl || listUrl !== defaults?.modelListUrl) {
+    return listUrl;
+  }
+
+  const apiUrl = (url || "").trim();
+  const apiOrigin = httpOrigin(apiUrl);
+  if (apiOrigin === httpOrigin(defaults.url)) {
+    return listUrl;
+  }
+
+  const endpoint = apiUrl.replace(/[?#].*$/, "");
+  if (!apiOrigin || !API_ENDPOINT_RE.test(endpoint)) {
+    return "";
+  }
+  // 預設清單網址帶的參數（一次取滿、只列對話模型）照樣帶上，同一種 API 都認得
+  const sameServiceUrl =
+    endpoint.replace(API_ENDPOINT_RE, "/models") + new URL(listUrl).search;
+  return sameServiceUrl.includes(INPUT_PLACE_MODEL) ? "" : sameServiceUrl;
+}
 
 /**
  * 沒填金鑰時的模型列表請求：只對公開清單（或本機服務）發出，不帶任何驗證資訊。

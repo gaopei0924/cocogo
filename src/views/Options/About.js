@@ -1,6 +1,6 @@
 import Box from "@mui/material/Box";
 import CircularProgress from "@mui/material/CircularProgress";
-import ReactMarkdown from "react-markdown";
+import SafeMarkdown from "../../components/SafeMarkdown";
 import { useI18n, useI18nMd } from "../../hooks/I18n";
 
 /**
@@ -19,8 +19,8 @@ export default function About() {
           <CircularProgress />
         </center>
       ) : (
-        /* 成功后，使用 ReactMarkdown 渲染排版。若拉取失败，展示后备的纯文本说明 */
-        <ReactMarkdown children={error ? i18n("about_md_local") : data} />
+        /* 成功后，按 Markdown 渲染排版。若拉取失败，展示后备的纯文本说明 */
+        <SafeMarkdown>{error ? i18n("about_md_local") : data}</SafeMarkdown>
       )}
     </Box>
   );

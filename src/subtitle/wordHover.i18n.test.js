@@ -275,3 +275,25 @@ describe("兩個建立查字氣泡的地方都把介面語言帶進去", () => {
     manager.destroy();
   });
 });
+
+// 字典網頁上的內容（例如 HTML 術語的例句）是文字：當成標籤寫進去的話，瀏覽器會去載裡面的圖片
+describe("字典的內容只當文字", () => {
+  test("音標、詞性、解釋、例句裡的標籤照原樣顯示，不會變成真的圖片", async () => {
+    const tag = '<img src="https://pics.example.test/pixel.png">';
+    apiMicrosoftDict.mockResolvedValue({
+      aus: [{ key: "美", phonetic: `phonetic ${tag}` }],
+      trs: [{ pos: `pos ${tag}`, def: `def ${tag}` }, { pos: "n." }],
+      sentences: [{ eng: `eng ${tag}`, chs: `chs ${tag}` }],
+    });
+    const controller = new WordTooltipController({ uiLang: "zh_TW" });
+
+    await controller.showWordTooltip("hello");
+
+    expect(tooltip().querySelector("img")).toBeNull();
+    ["phonetic", "pos", "def", "eng", "chs"].forEach((name) =>
+      expect(tooltip().textContent).toContain(`${name} ${tag}`)
+    );
+    // 沒有解釋的詞條留白，不寫 undefined
+    expect(tooltip().textContent).not.toContain("undefined");
+  });
+});

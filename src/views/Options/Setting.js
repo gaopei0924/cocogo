@@ -589,7 +589,7 @@ export default function Settings() {
                 <MenuItem value={true}>{i18n("clear_cache_restart")}</MenuItem>
               </TextField>
 
-              {/* 翻譯快取保留幾天（預設 7 天）。選了「關閉瀏覽器時清除」就用不到，所以停用。
+              {/* 翻譯快取保留幾天（預設 7 天）。選了「下次開啟瀏覽器時清除」就用不到，所以停用。
                   選項以外的舊值顯示成預設，和背景頁實際採用的一致（config/setting.js normalizeCacheDays） */}
               <TextField
                 select

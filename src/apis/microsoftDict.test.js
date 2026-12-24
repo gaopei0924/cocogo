@@ -46,6 +46,44 @@ describe("apiMicrosoftDict", () => {
     );
   });
 
+  // 🔒 發音檔的網址是網頁寫的：不能讓它指定別的網站，隱私權政策寫的對象只有 www.bing.com
+  test.each([
+    [
+      "/dict/mediamp3?blob=hello",
+      "https://www.bing.com/dict/mediamp3?blob=hello",
+    ],
+    ["https://www.bing.com/hello.mp3", "https://www.bing.com/hello.mp3"],
+    [
+      ".evil.example.test/hello.mp3",
+      "https://www.bing.com/.evil.example.test/hello.mp3",
+    ],
+    [
+      "@evil.example.test/hello.mp3",
+      "https://www.bing.com/@evil.example.test/hello.mp3",
+    ],
+    ["//evil.example.test/hello.mp3", ""],
+    ["https://evil.example.test/hello.mp3", ""],
+    ["http://www.bing.com/hello.mp3", ""],
+    ["https://", ""],
+    ["", ""],
+  ])("asks only www.bing.com for the audio: %s", async (link, expected) => {
+    fetchData.mockResolvedValue(
+      BING_PAGE.replace(
+        "</body>",
+        () =>
+          `<div><div>UK [həˈləʊ]</div><div><a id="bigaud_uk" data-mp3link="${link}"></a></div></div>
+           <div><div>US [həˈloʊ]</div><div><a id="bigaud_us" data-mp3link="${link}"></a></div></div></body>`
+      )
+    );
+
+    const { aus } = await apiMicrosoftDict("hello");
+
+    expect(aus).toEqual([
+      { key: "英", audio: expected, phonetic: "həˈləʊ" },
+      { key: "美", audio: expected, phonetic: "həˈloʊ" },
+    ]);
+  });
+
   test("encodes the word so it cannot add other query parameters", async () => {
     await apiMicrosoftDict("a&cc=us#x");
 

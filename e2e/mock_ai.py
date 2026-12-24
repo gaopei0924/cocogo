@@ -23,9 +23,17 @@
     slow      正常回覆，但每個請求先等 1.5 秒（模擬 AI 回得慢）
     stall     每個請求先等 6 秒才回覆（比測試設定的逾時久，模擬 AI 一直沒有回應）
     cut       超過 2 段的串流請求只回完第 1 段就斷線（模擬串流中途中斷）；其他請求正常回覆
+    pictures  正常回覆，但每一段譯文後面夾帶圖片、背景圖和影片封面，單段的回覆（AI 字典）夾帶 Markdown 圖片和連結
+    tags      正常回覆，但有幾段的譯文是 TAGS_IN_TRANSLATION 寫的那樣（沒收尾的標籤、表格、公式、只有一張圖片）
 
-GET /__log 取回收到的請求摘要（段落、術語表、各訊息的角色、系統提示詞的結尾，以及收到的時間 t 與
-開始回覆的時間 t_reply：slow、stall 模式的等待算在兩者之間），GET /__reset 清空紀錄。
+GET /__log 取回收到的請求摘要（段落、術語表、各訊息的角色、系統提示詞的結尾、附上的 Cookie，以及收到的
+時間 t 與開始回覆的時間 t_reply：slow、stall 模式的等待算在兩者之間），GET /__reset 清空紀錄。
+GET /v1/models 回一份模型清單，收到的請求另外記在 /__lists。
+GET /picture/<名稱> 回一張 1×1 的圖，收到的請求另外記在 /__pictures。
+GET /rules.json?site=<網站> 回一份別人分享的規則清單，專業術語和它的樣式裡夾帶圖片（清單是使用者訂閱的）。
+
+翻譯與模型清單的回覆都帶 Set-Cookie（真的服務也會），GET /__cookie 回傳這個請求附上的 Cookie：
+第 30 組用來確認 Cocogo 的連線不附 Cookie，也不會存下對方給的 Cookie。
 """
 
 import json
@@ -35,7 +43,42 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"mode": "ok", "log": [], "count429": 0, "skipped": set()}
+STATE = {"mode": "ok", "log": [], "lists": [], "pictures": [], "count429": 0, "skipped": set()}
+
+# 模型清單裡的型號，以及服務回覆時要瀏覽器存下的 Cookie
+MODELS = ["e2e-model-small", "e2e-model-large"]
+COOKIE_FROM_SERVICE = "e2e_from_service"
+
+# 1×1 的圖，以及 pictures 模式夾帶圖片的回覆；{origin} 是模擬服務自己的網址
+PICTURE = bytes.fromhex("47494638396101000100000000002c00000000010001000002024401003b")
+PICTURES_IN_TRANSLATION = (
+    '<img src="{origin}/picture/image">'
+    '<b style="background:url({origin}/picture/background)">！</b>'
+    '<video poster="{origin}/picture/poster"></video>'
+)
+PICTURE_NOTE = "夕陽下的海港"
+LINK_IN_DICTIONARY = "這個字的來源"
+PICTURE_IN_DICTIONARY = (
+    "**海港**：停船的地方\n\n![" + PICTURE_NOTE + "]({origin}/picture/dictionary)\n\n"
+    "[" + LINK_IN_DICTIONARY + "]({origin}/__cookie)"
+)
+
+# tags 模式的譯文（用原文裡的字找段落）。第一種最常見：網頁上的「<title>」是文字，模型把它還原成真的標籤
+TAGS_IN_TRANSLATION = {
+    "The harbor was silent": "使用 <title> 元素來設定網頁的標題。",
+    "An old fisherman": "名單：<table><thead><tr><th>船名</th></tr></thead><tbody><tr><td>海鷗號</td></tr></tbody></table>",
+    "By noon": "公式 <math><mi>x</mi><mo>=</mo><mn>2</mn></math> 完",
+    "When the sun": '<img src="{origin}/picture/alone">',
+}
+
+
+def tagged_reply(text, origin):
+    """tags 模式裡這一段要回的譯文；不是 TAGS_IN_TRANSLATION 列的段落就回 None。"""
+    for words, reply in TAGS_IN_TRANSLATION.items():
+        if words in text:
+            return reply.format(origin=origin)
+    return None
+
 
 # 內建 LINE 批次提示詞的開頭：系統提示詞有這一句時，譯文要逐行回「id | 譯文」
 LINE_FORMAT_MARK = 'Output raw text lines in "ID | Text" format'
@@ -78,12 +121,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # 不把每個請求印到終端機
         pass
 
+    def _set_cookie(self):
+        """像真的服務一樣，回覆時要瀏覽器存一個 Cookie；只有服務的端點（/v1/ 開頭）會帶。"""
+        if self.path.startswith("/v1/"):
+            self.send_header("Set-Cookie", f"{COOKIE_FROM_SERVICE}=1; Path=/; Max-Age=86400")
+
     def _json(self, code, obj, headers=None):
         body = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
+        self._set_cookie()
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -98,6 +147,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Access-Control-Allow-Origin", "*")
+        self._set_cookie()
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         try:
@@ -117,6 +167,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Access-Control-Allow-Origin", "*")
+        self._set_cookie()
         self.send_header("Connection", "close")
         self.end_headers()
         try:
@@ -148,11 +199,46 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"mode": STATE["mode"]})
         if self.path.startswith("/__log"):
             return self._json(200, STATE["log"])
+        if self.path.startswith("/__lists"):
+            return self._json(200, STATE["lists"])
+        if self.path.startswith("/__pictures"):
+            return self._json(200, STATE["pictures"])
+        if self.path.startswith("/__cookie"):
+            return self._json(200, {"cookie": self.headers.get("Cookie", "")})
         if self.path.startswith("/__reset"):
             STATE["log"].clear()
+            STATE["lists"].clear()
+            STATE["pictures"].clear()
             STATE["count429"] = 0
             STATE["skipped"].clear()
             return self._json(200, {"ok": True})
+        if self.path == "/v1/models":
+            STATE["lists"].append(
+                {
+                    "auth": self.headers.get("Authorization", ""),
+                    "cookie": self.headers.get("Cookie", ""),
+                }
+            )
+            return self._json(200, {"object": "list", "data": [{"id": name} for name in MODELS]})
+        if self.path.startswith("/rules.json"):
+            picture = f"http://{self.headers.get('Host')}/picture"
+            rule = {
+                "pattern": self.path.split("site=")[-1],
+                "terms": f'harbor,<img src="{picture}/term?q=;gulls,海鷗',  # 引號不收尾：後面的譯文會變成網址
+                "termsStyle": f"color:red;background:&#117;rl({picture}/style)",  # &#117; 是 u
+            }
+            return self._json(200, [rule])
+        if self.path.startswith("/picture/"):
+            STATE["pictures"].append(
+                {"name": self.path.split("/")[-1], "cookie": self.headers.get("Cookie", "")}
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "image/gif")
+            self.send_header("Content-Length", str(len(PICTURE)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(PICTURE)
+            return None
         return self._json(404, {"error": "not found"})
 
     def do_POST(self):
@@ -182,6 +268,7 @@ class Handler(BaseHTTPRequestHandler):
                 "stream": stream,
                 "mode": mode,
                 "auth": self.headers.get("Authorization", ""),
+                "cookie": self.headers.get("Cookie", ""),
                 "model": body.get("model"),
                 "n_segments": len(segments) if segments is not None else None,
                 "ids": [s.get("id") for s in segments] if segments else None,
@@ -262,7 +349,11 @@ class Handler(BaseHTTPRequestHandler):
             }
             return self._sse([error], done=False) if stream else self._json(200, error)
 
-        if segments is None:
+        origin = f"http://{self.headers.get('Host')}"
+        extra = PICTURES_IN_TRANSLATION.format(origin=origin) if mode == "pictures" else ""
+        if segments is None and extra:
+            content = PICTURE_IN_DICTIONARY.format(origin=origin)
+        elif segments is None:
             content = translate("（單段）")
         else:
             translations = []
@@ -272,10 +363,12 @@ class Handler(BaseHTTPRequestHandler):
                     continue  # 模擬模型漏掉第 2 段
                 if mode == "skipAlways" and segment.get("text") in STATE["skipped"]:
                     continue  # 漏過的段落再送一次也還是漏
+                text = segment.get("text", "")
+                tagged = tagged_reply(text, origin) if mode == "tags" else None
                 translations.append(
                     {
                         "id": segment.get("id"),
-                        "text": translate(segment.get("text", "")),
+                        "text": (tagged or translate(text)) + extra,
                         "sourceLanguage": "en",
                     }
                 )

@@ -42,7 +42,12 @@ import { useApiList, useApiItem } from "../../hooks/Api";
 import { useConfirm } from "../../hooks/Confirm";
 import { resolveApiPromptSettings } from "../../config/prompt";
 import { apiTranslate } from "../../apis";
-import { canFetchModelList, fetchModelList } from "../../libs/modelList";
+import {
+  canFetchModelList,
+  fetchModelList,
+  isHttpUrl,
+  resolveModelListUrl,
+} from "../../libs/modelList";
 import Box from "@mui/material/Box";
 import ReusableAutocomplete from "./ReusableAutocomplete";
 import AiTermsHelper from "./AiTermsHelper";
@@ -598,11 +603,16 @@ const ApiFields = forwardRef(function ApiFields(
     dictPromptSlug = "",
   } = activeFormData;
 
+  // 「API 網址」改成別家、「模型清單網址」還留著預設值時，不能照欄位裡寫的讀：會把金鑰送給原本那一家
+  const listUrl = resolveModelListUrl({ apiType, url, modelListUrl });
+
+  // 換了一家或換了金鑰，上一次讀到的型號就不算數了；還沒回來的那一次也不要（看下面的 requestKey）
   useEffect(() => {
+    setModelOptions([]);
     setModelListStatus("idle");
     setModelListError("");
     requestedModelListKeyRef.current = "";
-  }, [modelListUrl, key]);
+  }, [listUrl, key]);
 
   const thinkingParam = THINKING_PARAM_MAP[apiType];
   const selectedBatchPromptSlug = Object.prototype.hasOwnProperty.call(
@@ -676,11 +686,20 @@ const ApiFields = forwardRef(function ApiFields(
     return "";
   }, [i18n, modelListError, modelListStatus]);
 
+  // 欄位裡寫的和實際讀的不一樣時說清楚：清單從哪裡讀，或是要自己填。
+  // 「API 網址」空著或還沒填完時不說：這時還不知道要連去哪裡
+  const modelListUrlHelperText =
+    !isHttpUrl(url) || listUrl === (modelListUrl || "").trim()
+      ? ""
+      : i18n(
+          listUrl ? "model_list_url_other_api" : "model_list_url_unknown"
+        ).replace("{url}", () => listUrl);
+
   const handleLoadModelList = useCallback(async () => {
-    const requestKey = `${apiSlug}|${modelListUrl}|${key}`;
+    const requestKey = `${apiSlug}|${listUrl}|${key}`;
     // 公開清單（Ollama、OpenRouter 等）沒填 Key 也能拉取，由 modelList 判斷
     if (
-      !canFetchModelList({ apiType, modelListUrl, key }) ||
+      !canFetchModelList({ apiType, modelListUrl: listUrl, key }) ||
       requestedModelListKeyRef.current === requestKey ||
       modelListStatus === "loading"
     ) {
@@ -694,17 +713,19 @@ const ApiFields = forwardRef(function ApiFields(
     try {
       const nextModelOptions = await fetchModelList({
         apiType,
-        modelListUrl,
+        modelListUrl: listUrl,
         key,
         httpTimeout,
       });
+      if (requestedModelListKeyRef.current !== requestKey) return;
       setModelOptions(nextModelOptions);
       setModelListStatus(nextModelOptions.length > 0 ? "success" : "empty");
     } catch (err) {
+      if (requestedModelListKeyRef.current !== requestKey) return;
       setModelListStatus("error");
       setModelListError(err?.message || String(err));
     }
-  }, [apiSlug, apiType, httpTimeout, key, modelListStatus, modelListUrl]);
+  }, [apiSlug, apiType, httpTimeout, key, listUrl, modelListStatus]);
 
   // 網頁翻譯（全域規則）選的服務還沒有金鑰、或已經不在清單裡，而眼前這個服務可以用：
   // 在表單最上面提醒，並給一個明顯的按鈕直接改用。一律看「已儲存」的設定（api），不看還沒存的表單內容。
@@ -847,6 +868,7 @@ const ApiFields = forwardRef(function ApiFields(
               name="modelListUrl"
               value={modelListUrl}
               onChange={handleChange}
+              helperText={modelListUrlHelperText}
             />
             <ReusableAutocomplete
               freeSolo

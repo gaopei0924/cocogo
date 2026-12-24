@@ -1,4 +1,8 @@
-import { sanitizeImportedStyleCode, sanitizeRemoteCss } from "./cssSanitize";
+import {
+  hasExternalResources,
+  sanitizeImportedStyleCode,
+  sanitizeRemoteCss,
+} from "./cssSanitize";
 
 // 預設訂閱規則（cocogo-rules_v2.json）實際使用的 injectCss：只有版面修正，不可被改動
 const DEFAULT_SUBSCRIPTION_CSS = `.ytLockupMetadataViewModelStandard.ytLockupMetadataViewModelRichGridLegacyTypography .ytLockupMetadataViewModelTitle {
@@ -174,6 +178,32 @@ describe("sanitizeRemoteCss is not fooled by escapes, comments or broken syntax"
 
   test.each([undefined, null, 42, {}])("treats %p as no CSS", (value) => {
     expect(sanitizeRemoteCss(value)).toBe("");
+  });
+});
+
+describe("hasExternalResources", () => {
+  test.each([
+    "p { background: url(https://evil.example/a.png) }",
+    "p { background: u\\72l(https://evil.example/a.png) }",
+    '@import "https://evil.example/a.css";',
+    "p {\r\n  background: url(https://evil.example/a.png);\r\n}",
+  ])("finds what sanitizeRemoteCss removes: %j", (css) => {
+    expect(hasExternalResources(css)).toBe(true);
+  });
+
+  // 換行和 NUL 會被 sanitizeRemoteCss 換掉，但那不是「載入外部檔案」，不能這樣告訴使用者
+  test.each([
+    "",
+    "p { color: red }",
+    "p {\r\n  color: red;\r\n}",
+    "p { color: red }\f",
+    "p { color: red }\0",
+    'p::before { content: "url(not a file)" }',
+    undefined,
+    null,
+    5,
+  ])("nothing to report: %j", (css) => {
+    expect(hasExternalResources(css)).toBe(false);
   });
 });
 

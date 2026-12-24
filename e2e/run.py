@@ -10570,6 +10570,371 @@ async def scenario_youtube_menu_and_list(playwright, opts):
     await env["context"].close()
 
 
+# 背景頁與設定頁：記下每個對外請求的網址，以及請求指定的 Cookie 處理方式（fetch 的 credentials）。
+# 測試環境連不到外部網站，Bing 字典由這裡回一筆帶發音的詞條（音檔要等查到了才會去拿），其他的照樣送出、連線失敗。
+RECORD_CREDENTIALS = """() => {
+  if (globalThis.__e2eCredentials) return;
+  globalThis.__e2eCredentials = [];
+  const entry = `<html><body>
+    <div class="qdef"><div class="hd_area"><div id="headword"><h1><strong>word</strong></h1></div></div>
+    <ul><li><span class="pos">n.</span><span class="def">解釋</span></li></ul></div>
+    <div><div>US [wɜrd]</div><div><a id="bigaud_us" data-mp3link="/dict/mediamp3?blob=word"></a></div></div>
+  </body></html>`;
+  const original = globalThis.fetch;
+  globalThis.fetch = function (input, init, ...rest) {
+    const url = new URL(String((input && input.url) || input), location.href);
+    if (url.protocol.startsWith("http")) {
+      globalThis.__e2eCredentials.push([url.origin + url.pathname, (init && init.credentials) || "沒有指定"]);
+    }
+    if (url.hostname === "www.bing.com" && url.pathname === "/dict/search") {
+      return Promise.resolve(new Response(entry, { headers: { "content-type": "text/html; charset=utf-8" } }));
+    }
+    return original.call(this, input, init, ...rest);
+  };
+}"""
+
+RECORDED_CREDENTIALS = "() => globalThis.__e2eCredentials || []"
+
+# 每一段加幾個字：翻過的文字會直接用快取，不會再問服務。第一段再放一張網頁自己的圖
+FRESH_PARAGRAPHS = """(picture) => {
+  document.querySelectorAll("h1, p").forEach((el, index) => el.append(` Boat ${index + 1} is back.`));
+  document.querySelector("#p1").insertAdjacentHTML("beforeend", `<img alt="map" src="${picture}">`);
+}"""
+
+# 所有譯文裡的圖片、影片，以及服務自己加的粗體字
+IN_TRANSLATIONS = """() => {
+  const all = (selector) => [...document.querySelectorAll("cocogo-t")].flatMap((el) => [...el.querySelectorAll(selector)]);
+  return {
+    pictures: all("img").map((img) => img.getAttribute("src")),
+    videos: all("video").length,
+    bold: all("b").filter((b) => b.textContent === "！").length,
+  };
+}"""
+
+
+async def scenario_no_cookies(playwright, opts):
+    print(
+        "30. 連線不附 Cookie、不存對方給的 Cookie，回覆、訂閱的規則、匯入的規則檔裡夾帶的圖片一張都不載入；"
+        "讀模型清單時，金鑰只送給「API 網址」那一家；收藏的中文字不送去查輸入建議"
+    )
+    article = URLS["web"] + "/article.html"
+
+    # 使用者開過（或登入過）那個服務的網站，瀏覽器裡就會有它的 Cookie
+    known = [
+        {"name": "e2e_login", "value": "1", "url": URLS["ai"], "httpOnly": True, "sameSite": "Lax"},
+        {"name": "e2e_strict", "value": "1", "url": URLS["ai"], "sameSite": "Strict"},
+    ]
+
+    async def cookie_names(context):
+        return sorted(cookie["name"] for cookie in await context.cookies(URLS["ai"]))
+
+    for stream in (True, False):
+        label = "串流" if stream else "非串流"
+        env = await start(playwright, opts, "ok", stream)
+        page, context, worker = env["page"], env["context"], env["worker"]
+        await context.add_cookies(known)
+        await page.goto(URLS["ai"] + "/__cookie")
+        attached = json.loads(await page.evaluate("document.body.innerText"))["cookie"]
+        check(
+            f"{label}：先確認瀏覽器裡有這個服務的 Cookie（自己打開它的網址時會附上）",
+            "e2e_login=1" in attached and "e2e_strict=1" in attached,
+            attached,
+        )
+        await page.goto(article)
+        await asyncio.sleep(1.0)  # 等內容腳本啟動
+        await send_action(worker, URLS["web"], "toggle_translate")
+        items = await settled_paragraphs(page)
+        log = mock("/__log")
+        check(
+            f"{label}：翻譯照常，送到服務的每個請求都沒有附 Cookie",
+            len(items) == 7
+            and all(i["own"] and not i["retry"] for i in items)
+            and bool(log)
+            and all(e["cookie"] == "" and e["stream"] == stream for e in log),
+            [(e["stream"], e["cookie"]) for e in log],
+        )
+        names = await cookie_names(context)
+        check(
+            f"{label}：服務回覆時要瀏覽器存的 Cookie 沒有存下來，原本的也沒有被動到",
+            names == ["e2e_login", "e2e_strict"],
+            names,
+        )
+
+        # 瀏覽器載入圖片一定會附上 Cookie，網址裡還能夾帶翻譯的內容，所以服務自己寫的圖片根本不能出現在網頁裡
+        mock("/__mode?m=pictures")
+        await page.goto(article)
+        await page.evaluate(FRESH_PARAGRAPHS, pages.GIF)
+        await asyncio.sleep(1.0)
+        await send_action(worker, URLS["web"], "toggle_translate")
+        items = await settled_paragraphs(page)
+        await asyncio.sleep(0.5)  # 要載入的話，這時已經送出去了
+        shown, loaded = await page.evaluate(IN_TRANSLATIONS), mock("/__pictures")
+        check(
+            f"{label}：譯文裡夾帶的圖片、背景圖、影片封面一個都沒有載入；文字格式和網頁自己的圖照舊",
+            len(items) == 7
+            and all(i["own"] and not i["retry"] for i in items)
+            and shown == {"pictures": [pages.GIF], "videos": 0, "bold": 7}
+            and loaded == [],
+            {"譯文裡": shown, "載入了": loaded},
+        )
+        mock("/__mode?m=ok")
+        if stream:
+            await env["context"].close()
+
+    options = find_options_page(context)
+    site = URLS["web"].split("//", 1)[1]
+
+    async def translated_text(paragraph_ids, added):
+        """重新開一次文章再翻譯，回傳這幾段畫面上的字。每段後面加一句：翻過的文字會直接用快取，不會再問服務。"""
+        mock("/__reset")
+        await page.goto(article)
+        await page.evaluate("(text) => document.querySelectorAll('p').forEach((p) => p.append(text))", added)
+        await asyncio.sleep(1.0)
+        await send_action(worker, URLS["web"], "toggle_translate")
+
+        async def quiet():
+            return await page.evaluate(
+                "() => document.querySelectorAll('cocogo-t').length > 3 && !document.querySelector('cocogo-t [aria-busy]')"
+            )
+
+        await until(quiet, timeout=10)
+        await asyncio.sleep(0.5)
+        return {
+            name: re.sub(r"\s+", " ", await page.locator(f"#{name}").inner_text()).strip()
+            for name in paragraph_ids
+        }
+
+    # --- 回覆裡的標籤：拿掉會載入檔案的，但字不能跟著不見 ---
+    hidden = await options.evaluate(PATCH_GLOBAL_RULE, ["Cocogo_rules_v", {"transOnly": "true"}])
+    mock("/__mode?m=tags")
+    shown = await translated_text(["p1", "p2", "p5", "p6"], " Come and see.")
+    loaded = mock("/__pictures")
+    failed = await page.evaluate("() => [...document.querySelectorAll('.cocogo-retry')].map((icon) => icon.closest('p').id)")
+    mock("/__mode?m=ok")
+    again = None
+    if failed == ["p6"]:
+
+        async def retried():
+            text = re.sub(r"\s+", " ", await page.locator("#p6").inner_text()).strip()
+            return text if text.startswith("譯：") else None
+
+        # 只有一張圖片的那份回覆已經在快取裡：重試要重新問服務，不能又拿到它
+        await page.locator("#p6 .cocogo-retry").click()
+        again = await until(retried, timeout=8)
+    check(
+        "回覆裡寫了標籤：沒收尾的 <title> 後面、表頭、公式的字都在；只回一張圖片的那一段留著原文，按重試圖示就重新翻好",
+        hidden == 1
+        and shown
+        == {
+            "p1": "使用 <title> 元素來設定網頁的標題。",
+            "p2": "名單： 船名 海鷗號",
+            "p5": "公式 x=2 完",
+            "p6": "When the sun went down, lanterns were lit along the narrow streets. Come and see.",
+        }
+        and loaded == []
+        and again == "譯：When the sun went down, lanterns were lit along the narrow streets. Come and see.",
+        {"畫面上": shown, "載入了": loaded, "有重試圖示的": failed, "重試之後": again},
+    )
+    await options.evaluate(PATCH_GLOBAL_RULE, ["Cocogo_rules_v", {"transOnly": "false"}])
+
+    # --- 訂閱的規則：專業術語和它的樣式是別人寫的，不能讓瀏覽器去抓檔案，也不能把後面的譯文當成網址送出去 ---
+    setting = await get_setting(options)
+    setting["thirdPartyConsent"] = "granted"  # 沒選過的話，設定頁一打開就先問這件事，按不到後面的東西
+    own_lists = setting["subrulesList"]
+    setting["subrulesList"] = [{"url": f"{URLS['ai']}/rules.json?site={site}", "selected": True}]
+    await put_setting(options, setting)
+    shown = await translated_text(["p1", "p2"], " Come back soon.")
+    loaded = mock("/__pictures")
+    check(
+        "訂閱的規則：專業術語照樣替換，裡面夾帶的標籤只是文字，沒有載入任何東西",
+        f'<img src="{URLS["ai"]}/picture/term?q= was silent before dawn' in shown["p1"]
+        and "while the 海鷗 circled" in shown["p2"]
+        and loaded == [],
+        {"譯文": shown, "載入了": loaded},
+    )
+
+    # --- 匯入的規則檔也可能是別人給的：樣式裡會載入檔案的寫法不留，而且要說 ---
+    await options.goto("about:blank")
+    await options.goto(f"chrome-extension://{env['ext_id']}/options.html#/rules")
+    await options.get_by_role("tab", name="個人規則").click()
+    rule = {"pattern": site, "injectCss": f"p{{line-height:2;background:url({URLS['ai']}/picture/imported)}}"}
+    await options.set_input_files(
+        'input[type="file"]',
+        files=[{"name": "rules.json", "mimeType": "application/json", "buffer": json.dumps([rule]).encode()}],
+    )
+    told = options.get_by_text("已移除規則樣式中會載入外部資源的寫法", exact=False)
+    said = bool(await until(told.count, timeout=4))
+    mock("/__reset")
+    await page.goto(article)
+    await asyncio.sleep(1.5)
+    line_height = await page.evaluate(
+        "() => { const s = getComputedStyle(document.querySelector('#p1')); return parseFloat(s.lineHeight) / parseFloat(s.fontSize); }"
+    )
+    loaded = mock("/__pictures")
+    check(
+        "匯入的規則檔：樣式裡的背景圖片沒有載入，其他樣式照用，也告訴使用者拿掉了什麼",
+        said and loaded == [] and line_height == 2,
+        {"有說": said, "行高": line_height, "載入了": loaded},
+    )
+    setting = await get_setting(options)
+    setting["subrulesList"] = own_lists  # 後面的項目不用那份清單
+    await put_setting(options, setting)
+
+    # --- 查單字：字典、發音音檔、英文建議都指定不附 Cookie（要同意使用第三方服務才查，前面已經同意了） ---
+    await page.goto(article)
+    await asyncio.sleep(1.0)
+    await worker.evaluate(RECORD_CREDENTIALS)
+    word = await page.evaluate(FIND_WORD, [r"\b[a-z]{6,}\b", 0, 0, 10000, 10000])
+    await page.mouse.dblclick(word["x"], word["y"])
+    await asyncio.sleep(0.5)
+    await worker.evaluate(PRESS_OPEN_TRANBOX)
+
+    async def audio_requested():
+        recorded = await worker.evaluate(RECORDED_CREDENTIALS)
+        return any("mediamp3" in url for url, _ in recorded)
+
+    await until(audio_requested, timeout=8)
+    await asyncio.sleep(0.5)
+    recorded = await worker.evaluate(RECORDED_CREDENTIALS)
+    asked = {url for url, _ in recorded}
+    check(
+        "查單字：字典、發音音檔、英文建議和翻譯服務的請求，每一個都指定不附 Cookie",
+        {
+            "https://www.bing.com/dict/search",
+            "https://www.bing.com/dict/mediamp3",
+            "https://dict.youdao.com/suggest",
+            URLS["ai"] + "/v1/chat/completions",
+        }
+        <= asked
+        and all(credentials == "omit" for _, credentials in recorded),
+        recorded,
+    )
+
+    # --- AI 字典：回覆是 Markdown，裡面的圖片也不能載入 ---
+    setting = await get_setting(options)
+    setting["tranboxSetting"]["aiDictApiSlug"] = "OpenAI"
+    await put_setting(options, setting)
+    mock("/__reset")
+    mock("/__mode?m=pictures")
+    await page.goto(article)
+    await asyncio.sleep(1.0)
+    word = await page.evaluate(FIND_WORD, [r"\b[a-z]{6,}\b", 0, 0, 10000, 10000])
+    await page.mouse.dblclick(word["x"], word["y"])
+    await asyncio.sleep(0.5)
+    await worker.evaluate(PRESS_OPEN_TRANBOX)
+    box = page.locator("#cocogo-box")
+    await box.get_by_role("tab", name="AI 字典").click()
+    note = box.get_by_text(mock_ai.PICTURE_NOTE)
+    answered = await until(note.count, timeout=8) or await box.get_by_text("停船的地方").count()
+    await asyncio.sleep(0.5)
+    loaded = mock("/__pictures")
+    check(
+        "AI 字典：回覆裡的圖片沒有載入，寫出它的說明文字",
+        answered == 1 and loaded == [] and await box.locator('img[src*="/picture/"]').count() == 0,
+        {"說明文字": answered, "載入了": loaded},
+    )
+    opened = len(context.pages)
+    await box.get_by_text(mock_ai.LINK_IN_DICTIONARY).click()
+
+    async def new_tab():
+        return len(context.pages) > opened
+
+    in_new_tab = await until(new_tab, timeout=4)
+    check(
+        "AI 字典：點回覆裡的連結開新分頁，正在讀的網頁還在",
+        in_new_tab and page.url == article,
+        {"分頁數": (opened, len(context.pages)), "這個分頁": page.url},
+    )
+    for extra_page in context.pages[opened:]:
+        await extra_page.close()
+    mock("/__mode?m=ok")
+
+    # --- 模型清單：服務類型選 OpenAI、「API 網址」改成別家，「模型清單網址」還是預設的那一個 ---
+    await options.goto("about:blank")
+    await options.goto(f"chrome-extension://{env['ext_id']}/options.html#/apis?api=OpenAI")
+    await options.locator('input[name="model"]').click()
+
+    async def listed():
+        return mock("/__lists")
+
+    lists = await until(listed, timeout=5) or []
+    recorded = await worker.evaluate(RECORDED_CREDENTIALS)
+    check(
+        "讀模型清單：金鑰送到「API 網址」那一家，沒有附 Cookie",
+        [(e["auth"], e["cookie"]) for e in lists] == [(f"Bearer {TEST_API_KEY}", "")],
+        lists,
+    )
+    check(
+        "讀模型清單：沒有把金鑰送到服務類型原本的那一家（api.openai.com）",
+        not [url for url, _ in recorded if "openai.com" in url],
+        [url for url, _ in recorded if url.endswith("/models")],
+    )
+    listing = options.get_by_role("option", name=mock_ai.MODELS[0])
+    check("讀到的是那一家的型號", await until(listing.count, timeout=4) == 1)
+    names = await cookie_names(context)
+    check("讀過模型清單之後，也沒有存下對方給的 Cookie", names == ["e2e_login", "e2e_strict"], names)
+
+    # --- 收藏詞彙：展開中文字只查漢典；輸入建議只問英文單字（隱私權政策是這樣寫的） ---
+    await options.add_init_script(f"({RECORD_CREDENTIALS})()")
+    await options.evaluate(
+        "(words) => chrome.storage.local.set({ Cocogo_words: words })",
+        json.dumps({"港": {"createdAt": 1}, "lantern": {"createdAt": 2}, "old harbor": {"createdAt": 3}}),
+    )
+    setting = await get_setting(options)
+    setting["tranboxSetting"]["aiDictApiSlug"] = "-"  # 只看內建字典
+    await put_setting(options, setting)
+    await options.goto("about:blank")
+    await options.goto(f"chrome-extension://{env['ext_id']}/options.html#/words")
+    await asyncio.sleep(1.5)  # 設定頁打開時會檢查新版本，等它問完
+
+    async def asked_when_opened(saved_word):
+        """展開收藏的這個字之後，設定頁和背景頁連去的網站。"""
+        contexts = (worker, options)
+        before = [len(await context.evaluate(RECORDED_CREDENTIALS)) for context in contexts]
+        await options.locator(".MuiAccordionSummary-root").filter(has_text=saved_word).click()
+        await asyncio.sleep(1.5)
+        return sorted(
+            {
+                url.split("/")[2]
+                for context, seen in zip(contexts, before)
+                for url, _ in (await context.evaluate(RECORDED_CREDENTIALS))[seen:]
+            }
+        )
+
+    chinese, english = await asked_when_opened("港"), await asked_when_opened("lantern")
+    check(
+        "收藏詞彙：展開「港」只問漢典，沒有送到有道；展開英文單字才問 Bing 字典和有道的輸入建議",
+        chinese == ["zdic.net"] and english == ["dict.youdao.com", "www.bing.com"],
+        {"港": chinese, "lantern": english},
+    )
+    phrase = await asked_when_opened("old harbor")
+    panel = options.locator(".MuiAccordion-root").filter(has_text="old harbor").locator(".MuiAccordionDetails-root")
+    said = (await panel.inner_text()).strip()
+    check(
+        "收藏詞彙：片語沒有字典可以查，寫出「查不到」，不是一塊空白，也沒有送出去",
+        phrase == [] and said == "查不到這個字。",
+        {"送到": phrase, "寫著": said},
+    )
+
+    # --- 設定頁自己抓的檔案（「關於」的說明、檢查新版本） ---
+    await options.goto("about:blank")
+    await options.goto(f"chrome-extension://{env['ext_id']}/options.html#/about")
+
+    async def both_files():
+        recorded = await options.evaluate(RECORDED_CREDENTIALS)
+        kinds = {url.rsplit(".", 1)[-1] for url, _ in recorded}
+        return recorded if {"md", "txt"} <= kinds else None
+
+    recorded = await until(both_files, timeout=6) or await options.evaluate(RECORDED_CREDENTIALS)
+    check(
+        "設定頁下載說明文件、檢查新版本：都指定不附 Cookie",
+        len(recorded) >= 2 and all(credentials == "omit" for _, credentials in recorded),
+        recorded,
+    )
+    check("頁面沒有 JS 錯誤", not env["errors"], env["errors"])
+    await env["context"].close()
+
+
 SCENARIOS = {
     "1": scenario_page_translation,
     "2": scenario_skipped_segment,
@@ -10600,6 +10965,7 @@ SCENARIOS = {
     "27": scenario_youtube_menu_and_list,
     "28": scenario_settings_search_and_menus,
     "29": scenario_reading_place,
+    "30": scenario_no_cookies,
 }
 
 

@@ -24,6 +24,7 @@ const NEW_KEYS = [
   "import_rules_scripts_removed_global",
   "import_rules_done",
   "import_rules_done_global",
+  "import_rules_styles_cleaned",
   "import_rules_none",
   "rule_saved",
   "global_rule_saved",
@@ -44,6 +45,8 @@ const NEW_KEYS = [
   "settings_reload_hint",
   "settings_reload_hint_youtube",
   "settings_reload_hint_save",
+  "model_list_url_other_api",
+  "model_list_url_unknown",
 ];
 
 // 程式會代入的參數：少了任何一個，畫面上就會漏掉服務名稱、網址或數字
@@ -58,6 +61,7 @@ const PLACEHOLDERS = {
   import_rules_done: ["{0}"],
   import_rules_done_global: ["{0}"],
   rule_saved: ["{0}"],
+  model_list_url_other_api: ["{url}"],
   rule_added: ["{0}"],
   cache_days_default: ["{0}"],
   cache_days_option: ["{0}"],
@@ -123,6 +127,11 @@ describe("跟著行為改掉的舊文案", () => {
   // 保留時間現在可以自己選（7／30／90 天），選項名稱不能再寫死 7 天
   test.each(UI_LANG_CODES)("翻譯快取的名稱（%s）不再寫 7 天", (lang) => {
     expect(I18N.if_clear_cache[lang]).not.toMatch(/7|７/);
+  });
+
+  // 快取是下一次開啟瀏覽器時才清的：寫「關閉時清除」，會以為關掉瀏覽器電腦裡就沒有了
+  test("重開瀏覽器時清除快取的選項（繁中）寫的是開啟，不是關閉", () => {
+    expect(I18N.clear_cache_restart.zh_TW).toBe("下次開啟瀏覽器時清除");
   });
 
   // 測試連線用的是畫面上還沒儲存的值；原本的說法讓人以為按了「儲存」網頁就會改用這個服務，

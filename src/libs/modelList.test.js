@@ -2,6 +2,7 @@ import {
   canFetchModelList,
   createModelListRequest,
   parseModelListResponse,
+  resolveModelListUrl,
 } from "./modelList";
 import {
   OPT_TRANS_CEREBRAS,
@@ -12,6 +13,8 @@ import {
   OPT_TRANS_OPENAI,
   OPT_TRANS_OPENCODEGO,
   OPT_TRANS_OPENROUTER,
+  OPT_TRANS_SILICONFLOW,
+  DEFAULT_API_LIST,
 } from "../config/api";
 
 describe("modelList", () => {
@@ -271,5 +274,116 @@ describe("modelList", () => {
         key: "sk-test",
       })
     ).toBe(false);
+  });
+});
+
+// 金鑰只能送給「API 網址」那一家：新增服務時「模型清單網址」已經填好那個類型的預設值，
+// 只把「API 網址」改成別家、沒動它的話，照著它讀就會把別家的金鑰送給原本那一家
+describe("resolveModelListUrl", () => {
+  const defaultsOf = (apiType) =>
+    DEFAULT_API_LIST.find((api) => api.apiType === apiType);
+
+  // 「模型清單網址」留著預設值，只改「API 網址」
+  const withApiUrl = (apiType, url) =>
+    resolveModelListUrl({
+      apiType,
+      url,
+      modelListUrl: defaultsOf(apiType).modelListUrl,
+    });
+
+  const listTypes = DEFAULT_API_LIST.filter((api) => api.modelListUrl).map(
+    (api) => api.apiType
+  );
+
+  test.each(listTypes)("%s 的預設設定照用預設的清單網址", (apiType) => {
+    const { url, modelListUrl } = defaultsOf(apiType);
+    expect(withApiUrl(apiType, url)).toBe(modelListUrl);
+  });
+
+  test.each([
+    ["大小寫與預設的連接埠", "HTTPS://API.OPENAI.COM:443/v1/chat/completions"],
+    ["同一家的別的路徑", "https://api.openai.com/v1/responses"],
+    ["前後有空白", " https://api.openai.com/v1/chat/completions\n"],
+  ])("還是同一家（%s）：照用預設的清單網址", (_label, url) => {
+    expect(withApiUrl(OPT_TRANS_OPENAI, url)).toBe(
+      "https://api.openai.com/v1/models"
+    );
+  });
+
+  test.each([
+    [
+      OPT_TRANS_OPENAI,
+      "https://api.groq.com/openai/v1/chat/completions",
+      "https://api.groq.com/openai/v1/models",
+    ],
+    [
+      OPT_TRANS_OPENAI,
+      " https://gateway.example/v1/chat/completions/?api-version=1#x ",
+      "https://gateway.example/v1/models",
+    ],
+    [
+      OPT_TRANS_OLLAMA,
+      "http://192.168.1.5:11434/v1/chat/completions",
+      "http://192.168.1.5:11434/v1/models",
+    ],
+    [
+      OPT_TRANS_CLAUDE,
+      "https://claude.example/v1/messages",
+      "https://claude.example/v1/models?limit=1000",
+    ],
+    [
+      OPT_TRANS_SILICONFLOW,
+      "https://api.siliconflow.com/v1/chat/completions",
+      "https://api.siliconflow.com/v1/models?sub_type=chat",
+    ],
+    [
+      OPT_TRANS_GEMINI,
+      "https://gemini.example/v1beta/models/{{model}}:generateContent",
+      "https://gemini.example/v1beta/models",
+    ],
+    [
+      OPT_TRANS_GEMINI,
+      "https://gemini.example/{{key}}/v1beta/models/gemini-x:generateContent",
+      "https://gemini.example/{{key}}/v1beta/models",
+    ],
+  ])("%s 的 API 網址換成別家：改用那一家的清單（%s）", (apiType, url, list) => {
+    expect(withApiUrl(apiType, url)).toBe(list);
+  });
+
+  test.each([
+    ["認不得的結尾", "https://gateway.example/translate"],
+    ["只填到版本號", "https://gateway.example/v1"],
+    ["模型寫在前面的路徑裡", "https://g.example/{{model}}/chat/completions"],
+    ["不是網址", "gateway.example/v1/chat/completions"],
+    ["別的協定", "ftp://gateway.example/v1/chat/completions"],
+    ["空白", ""],
+    ["沒有這個欄位", undefined],
+  ])("推算不出那一家的清單在哪裡（%s）：不讀", (_label, url) => {
+    expect(withApiUrl(OPT_TRANS_OPENAI, url)).toBe("");
+  });
+
+  test("自己填的模型清單網址照用，不管 API 網址是哪一家", () => {
+    expect(
+      resolveModelListUrl({
+        apiType: OPT_TRANS_OPENAI,
+        url: "https://api.groq.com/openai/v1/chat/completions",
+        modelListUrl: " https://my-list.example/models ",
+      })
+    ).toBe("https://my-list.example/models");
+  });
+
+  test("清空了就不讀，類型不認得時照填的用", () => {
+    const url = "https://api.groq.com/openai/v1/chat/completions";
+    expect(
+      resolveModelListUrl({ apiType: OPT_TRANS_OPENAI, url, modelListUrl: "" })
+    ).toBe("");
+    expect(resolveModelListUrl({ apiType: OPT_TRANS_OPENAI, url })).toBe("");
+    expect(
+      resolveModelListUrl({
+        apiType: "SomethingElse",
+        url,
+        modelListUrl: "https://my-list.example/models",
+      })
+    ).toBe("https://my-list.example/models");
   });
 });

@@ -23,7 +23,7 @@ import {
 import { trySyncRulesPolyfill } from "./syncPolyfill";
 import { kissLog } from "./log";
 import { stripRuleScripts } from "./ruleSecurity";
-import { sanitizeRemoteCss } from "./cssSanitize";
+import { hasExternalResources, sanitizeRemoteCss } from "./cssSanitize";
 import { getDomainOptions } from "./url";
 
 // 規則中會注入網頁的 CSS：injectCss 是整份樣式表，其餘是加在譯文或目標元素上的宣告
@@ -42,6 +42,14 @@ const unsafeCssFields = (rule) =>
   RULE_CSS_KEYS.filter((key) => typeof rule[key] === "string" && rule[key])
     .map((key) => [key, sanitizeRemoteCss(rule[key])])
     .filter(([key, css]) => css !== rule[key]);
+
+/**
+ * 規則的 CSS 裡有沒有會載入外部資源的寫法（匯入規則檔時，用來告訴使用者少了什麼）
+ * @param {object|null|undefined} rule
+ * @returns {boolean}
+ */
+export const loadsExternalFiles = (rule) =>
+  RULE_CSS_KEYS.some((key) => hasExternalResources(rule?.[key]));
 
 /**
  * 移除遠端規則 CSS 中會載入外部資源的寫法（url()、@import 等，見 libs/cssSanitize.js）。
